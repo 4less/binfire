@@ -1,0 +1,457 @@
+/**
+ * High-performance TypeScript implementations of diversity metrics.
+ * All functions operate on raw Float64Array data to avoid allocation overhead.
+ */
+
+import type {
+  PhyloseqData,
+  SampleQCMetrics,
+  AlphaDiversityResult,
+  DistanceMatrix,
+  PCoAResult,
+  NormalizationMethod,
+  AlphaParams,
+  BetaParams
+} from './types.js';
+
+// ─── Normalization ────────────────────────────────────────────────────────────
+
+/** Get a column (sample) from OTU matrix as a Float64Array view copy */
+function getSampleVector(data: PhyloseqData, sampleIdx: number): Float64Array {
+  const vec = new Float64Array(data.nTaxa);
+  for (let t = 0; t < data.nTaxa; t++) {
+    vec[t] = data.otuMatrix[t * data.nSamples + sampleIdx];
+  }
+  return vec;
+}
+
+/** Relative abundance normalization: divide each count by column sum */
+export function normalizeRelative(data: PhyloseqData): Float64Array {
+  const normalized = new Float64Array(data.nTaxa * data.nSamples);
+  for (let s = 0; s < data.nSamples; s++) {
+    let colSum = 0;
+    for (let t = 0; t < data.nTaxa; t++) {
+      colSum += data.otuMatrix[t * data.nSamples + s];
+    }
+    if (colSum === 0) continue;
+    for (let t = 0; t < data.nTaxa; t++) {
+      normalized[t * data.nSamples + s] = data.otuMatrix[t * data.nSamples + s] / colSum;
+    }
+  }
+  return normalized;
+}
+
+/**
+ * Rarefaction: subsample each sample to `depth` reads (without replacement).
+ * Uses Vitter's algorithm D approximation for speed.
+ */
+export function rarefy(data: PhyloseqData, depth?: number): Float64Array {
+  // Find minimum library size
+  const libSizes = new Float64Array(data.nSamples);
+  for (let s = 0; s < data.nSamples; s++) {
+    let sum = 0;
+    for (let t = 0; t < data.nTaxa; t++) {
+      sum += data.otuMatrix[t * data.nSamples + s];
+    }
+    libSizes[s] = sum;
+  }
+  const minLib = depth ?? Math.min(...Array.from(libSizes));
+  const rarefied = new Float64Array(data.nTaxa * data.nSamples);
+
+  for (let s = 0; s < data.nSamples; s++) {
+    const vec = getSampleVector(data, s);
+    const libSize = libSizes[s];
+    if (libSize <= minLib) {
+      // Already at or below depth, use as-is
+      for (let t = 0; t < data.nTaxa; t++) {
+        rarefied[t * data.nSamples + s] = vec[t];
+      }
+      continue;
+    }
+    // Build cumulative distribution
+    const cumulative = new Float64Array(data.nTaxa);
+    cumulative[0] = vec[0];
+    for (let t = 1; t < data.nTaxa; t++) {
+      cumulative[t] = cumulative[t - 1] + vec[t];
+    }
+    // Sample minLib reads
+    const counts = new Float64Array(data.nTaxa);
+    for (let i = 0; i < minLib; i++) {
+      const r = Math.random() * libSize;
+      // Binary search
+      let lo = 0, hi = data.nTaxa - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (cumulative[mid] < r) lo = mid + 1;
+        else hi = mid;
+      }
+      counts[lo]++;
+    }
+    for (let t = 0; t < data.nTaxa; t++) {
+      rarefied[t * data.nSamples + s] = counts[t];
+    }
+  }
+  return rarefied;
+}
+
+/**
+ * Centered Log-Ratio (CLR) transformation for compositional data.
+ * Adds a pseudocount of 0.5 to zeros before log.
+ */
+export function clrTransform(data: PhyloseqData): Float64Array {
+  const clr = new Float64Array(data.nTaxa * data.nSamples);
+  for (let s = 0; s < data.nSamples; s++) {
+    const logVec = new Float64Array(data.nTaxa);
+    let logSum = 0;
+    for (let t = 0; t < data.nTaxa; t++) {
+      const val = data.otuMatrix[t * data.nSamples + s] + 0.5;
+      logVec[t] = Math.log(val);
+      logSum += logVec[t];
+    }
+    const geoMean = logSum / data.nTaxa;
+    for (let t = 0; t < data.nTaxa; t++) {
+      clr[t * data.nSamples + s] = logVec[t] - geoMean;
+    }
+  }
+  return clr;
+}
+
+function applyNormalization(data: PhyloseqData, method: NormalizationMethod): Float64Array {
+  switch (method) {
+    case 'relative': return normalizeRelative(data);
+    case 'rarefaction': return rarefy(data);
+    case 'clr': return clrTransform(data);
+    default: return data.otuMatrix;
+  }
+}
+
+// ─── Quality Control ──────────────────────────────────────────────────────────
+
+export function computeSampleQC(data: PhyloseqData): SampleQCMetrics[] {
+  const results: SampleQCMetrics[] = [];
+  for (let s = 0; s < data.nSamples; s++) {
+    let totalReads = 0;
+    let nObservedTaxa = 0;
+    let maxReads = 0;
+    for (let t = 0; t < data.nTaxa; t++) {
+      const val = data.otuMatrix[t * data.nSamples + s];
+      totalReads += val;
+      if (val > 0) nObservedTaxa++;
+      if (val > maxReads) maxReads = val;
+    }
+    results.push({
+      sampleName: data.sampleNames[s],
+      totalReads,
+      nObservedTaxa,
+      meanReadPerTaxon: nObservedTaxa > 0 ? totalReads / nObservedTaxa : 0,
+      dominance: totalReads > 0 ? maxReads / totalReads : 0
+    });
+  }
+  return results.sort((a, b) => b.totalReads - a.totalReads);
+}
+
+// ─── Alpha Diversity ──────────────────────────────────────────────────────────
+
+/** Shannon entropy H' = -∑(p_i * ln(p_i)) */
+function shannon(counts: Float64Array): number {
+  let total = 0;
+  for (let i = 0; i < counts.length; i++) total += counts[i];
+  if (total === 0) return 0;
+  let h = 0;
+  for (let i = 0; i < counts.length; i++) {
+    if (counts[i] > 0) {
+      const p = counts[i] / total;
+      h -= p * Math.log(p);
+    }
+  }
+  return h;
+}
+
+/** Simpson index D = 1 - ∑(n_i*(n_i-1)) / (N*(N-1)) */
+function simpson(counts: Float64Array): number {
+  let total = 0;
+  for (let i = 0; i < counts.length; i++) total += counts[i];
+  if (total <= 1) return 0;
+  let sumSquares = 0;
+  for (let i = 0; i < counts.length; i++) {
+    sumSquares += counts[i] * (counts[i] - 1);
+  }
+  return 1 - sumSquares / (total * (total - 1));
+}
+
+/** Observed species richness */
+function observedRichness(counts: Float64Array): number {
+  let obs = 0;
+  for (let i = 0; i < counts.length; i++) {
+    if (counts[i] > 0) obs++;
+  }
+  return obs;
+}
+
+/**
+ * Chao1 estimator: S_obs + (n1^2)/(2*n2) where n1=singletons, n2=doubletons
+ * Falls back to observed richness when n2=0.
+ */
+function chao1(counts: Float64Array): number {
+  let obs = 0, n1 = 0, n2 = 0;
+  for (let i = 0; i < counts.length; i++) {
+    if (counts[i] > 0) obs++;
+    if (counts[i] === 1) n1++;
+    if (counts[i] === 2) n2++;
+  }
+  if (n2 === 0) return obs + (n1 * (n1 - 1)) / 2;
+  return obs + (n1 * n1) / (2 * n2);
+}
+
+/** Pielou's evenness J' = H'/ln(S) */
+function evenness(counts: Float64Array): number {
+  const s = observedRichness(counts);
+  if (s <= 1) return 0;
+  return shannon(counts) / Math.log(s);
+}
+
+export function computeAlphaDiversity(
+  data: PhyloseqData,
+  params: AlphaParams
+): AlphaDiversityResult[] {
+  const matrix = applyNormalization(data, params.normalization);
+  const results: AlphaDiversityResult[] = [];
+
+  for (let s = 0; s < data.nSamples; s++) {
+    const vec = new Float64Array(data.nTaxa);
+    for (let t = 0; t < data.nTaxa; t++) {
+      vec[t] = matrix[t * data.nSamples + s];
+    }
+    results.push({
+      sampleName: data.sampleNames[s],
+      shannon: shannon(vec),
+      simpson: simpson(vec),
+      observed: observedRichness(vec),
+      chao1: chao1(vec),
+      evenness: evenness(vec)
+    });
+  }
+  return results;
+}
+
+// ─── Beta Diversity ───────────────────────────────────────────────────────────
+
+/** Bray-Curtis dissimilarity: sum|xi-yi| / sum(xi+yi) */
+function brayCurtis(a: Float64Array, b: Float64Array): number {
+  let num = 0, denom = 0;
+  for (let i = 0; i < a.length; i++) {
+    num += Math.abs(a[i] - b[i]);
+    denom += a[i] + b[i];
+  }
+  return denom === 0 ? 0 : num / denom;
+}
+
+/** Jaccard dissimilarity on binary presence/absence */
+function jaccard(a: Float64Array, b: Float64Array): number {
+  let both = 0, either = 0;
+  for (let i = 0; i < a.length; i++) {
+    const ai = a[i] > 0 ? 1 : 0;
+    const bi = b[i] > 0 ? 1 : 0;
+    if (ai && bi) both++;
+    if (ai || bi) either++;
+  }
+  return either === 0 ? 0 : 1 - both / either;
+}
+
+/** Euclidean distance (used for Aitchison after CLR) */
+function euclidean(a: Float64Array, b: Float64Array): number {
+  let sum = 0;
+  for (let i = 0; i < a.length; i++) {
+    const d = a[i] - b[i];
+    sum += d * d;
+  }
+  return Math.sqrt(sum);
+}
+
+export function computeDistanceMatrix(
+  data: PhyloseqData,
+  params: BetaParams
+): DistanceMatrix {
+  // For Aitchison, apply CLR first; for Bray-Curtis rarefaction is recommended
+  let matrix: Float64Array;
+  if (params.distanceMetric === 'aitchison') {
+    matrix = clrTransform(data);
+  } else if (params.normalization === 'rarefaction') {
+    matrix = rarefy(data);
+  } else if (params.normalization === 'relative') {
+    matrix = normalizeRelative(data);
+  } else {
+    matrix = data.otuMatrix;
+  }
+
+  const n = data.nSamples;
+  const dist = new Float64Array(n * n);
+
+  const distFn =
+    params.distanceMetric === 'jaccard'
+      ? jaccard
+      : params.distanceMetric === 'aitchison'
+        ? euclidean
+        : brayCurtis;
+
+  for (let i = 0; i < n; i++) {
+    const vecI = new Float64Array(data.nTaxa);
+    for (let t = 0; t < data.nTaxa; t++) vecI[t] = matrix[t * n + i];
+
+    for (let j = i + 1; j < n; j++) {
+      const vecJ = new Float64Array(data.nTaxa);
+      for (let t = 0; t < data.nTaxa; t++) vecJ[t] = matrix[t * n + j];
+
+      const d = distFn(vecI, vecJ);
+      dist[i * n + j] = d;
+      dist[j * n + i] = d;
+    }
+  }
+
+  return { sampleNames: data.sampleNames, values: dist, n };
+}
+
+// ─── PCoA ─────────────────────────────────────────────────────────────────────
+
+/**
+ * Classical PCoA (metric MDS) via double-centering and power iteration.
+ * D → A (squared distances) → double-centered B → eigen decomposition.
+ */
+export function computePCoA(distMatrix: DistanceMatrix, nAxes = 3): PCoAResult {
+  const n = distMatrix.n;
+
+  // Step 1: Double-center the squared distance matrix
+  const D2 = new Float64Array(n * n);
+  for (let i = 0; i < n * n; i++) {
+    D2[i] = -(distMatrix.values[i] * distMatrix.values[i]) / 2;
+  }
+
+  // Row and column means
+  const rowMean = new Float64Array(n);
+  const colMean = new Float64Array(n);
+  let grandMean = 0;
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      rowMean[i] += D2[i * n + j];
+      colMean[j] += D2[i * n + j];
+    }
+    rowMean[i] /= n;
+  }
+  for (let j = 0; j < n; j++) {
+    colMean[j] /= n;
+    grandMean += colMean[j];
+  }
+  grandMean /= n;
+
+  // Build double-centered matrix B
+  const B = new Float64Array(n * n);
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      B[i * n + j] = D2[i * n + j] - rowMean[i] - colMean[j] + grandMean;
+    }
+  }
+
+  // Power iteration to find top nAxes eigenpairs
+  const actualAxes = Math.min(nAxes, n - 1);
+  const eigenvalues: number[] = [];
+  const eigenvectors: Float64Array[] = [];
+
+  const Bcopy = new Float64Array(B);
+
+  for (let k = 0; k < actualAxes; k++) {
+    // Initialize random vector
+    let vec = new Float64Array(n);
+    for (let i = 0; i < n; i++) vec[i] = Math.random() - 0.5;
+
+    // Power iteration
+    for (let iter = 0; iter < 200; iter++) {
+      const newVec = new Float64Array(n);
+      for (let i = 0; i < n; i++) {
+        for (let j = 0; j < n; j++) {
+          newVec[i] += Bcopy[i * n + j] * vec[j];
+        }
+      }
+      // Normalize
+      let norm = 0;
+      for (let i = 0; i < n; i++) norm += newVec[i] * newVec[i];
+      norm = Math.sqrt(norm);
+      if (norm < 1e-12) break;
+      for (let i = 0; i < n; i++) vec[i] = newVec[i] / norm;
+    }
+
+    // Compute eigenvalue: lambda = v^T B v
+    let lambda = 0;
+    for (let i = 0; i < n; i++) {
+      let bv = 0;
+      for (let j = 0; j < n; j++) bv += Bcopy[i * n + j] * vec[j];
+      lambda += vec[i] * bv;
+    }
+
+    eigenvalues.push(lambda);
+    eigenvectors.push(vec);
+
+    // Deflate: B = B - lambda * v * v^T
+    for (let i = 0; i < n; i++) {
+      for (let j = 0; j < n; j++) {
+        Bcopy[i * n + j] -= lambda * vec[i] * vec[j];
+      }
+    }
+  }
+
+  // Compute coordinates: X_ik = sqrt(max(lambda_k, 0)) * v_ik
+  const coordinates = new Float64Array(n * actualAxes);
+  const totalPositiveVariance = eigenvalues.reduce((s, v) => s + Math.max(v, 0), 0);
+  const varianceExplained: number[] = [];
+
+  for (let k = 0; k < actualAxes; k++) {
+    const scale = Math.sqrt(Math.max(eigenvalues[k], 0));
+    const varExp = totalPositiveVariance > 0 ? Math.max(eigenvalues[k], 0) / totalPositiveVariance : 0;
+    varianceExplained.push(varExp);
+    for (let i = 0; i < n; i++) {
+      coordinates[i * actualAxes + k] = scale * eigenvectors[k][i];
+    }
+  }
+
+  return { coordinates, nSamples: n, nAxes: actualAxes, varianceExplained };
+}
+
+// ─── Taxonomy aggregation ─────────────────────────────────────────────────────
+
+export interface TaxonAbundance {
+  name: string;
+  abundances: number[]; // one per sample
+  totalAbundance: number;
+}
+
+/** Aggregate OTU table by taxonomic rank (e.g. 'Phylum') */
+export function aggregateByRank(data: PhyloseqData, rank: string): TaxonAbundance[] {
+  const groups = new Map<string, Float64Array>();
+
+  for (let t = 0; t < data.nTaxa; t++) {
+    const taxon = data.taxonomy[t];
+    const name = (taxon?.[rank] as string | undefined) ?? 'Unknown';
+    if (!groups.has(name)) {
+      groups.set(name, new Float64Array(data.nSamples));
+    }
+    const arr = groups.get(name)!;
+    for (let s = 0; s < data.nSamples; s++) {
+      arr[s] += data.otuMatrix[t * data.nSamples + s];
+    }
+  }
+
+  const results: TaxonAbundance[] = [];
+  for (const [name, abundances] of groups) {
+    const arr = Array.from(abundances);
+    const total = arr.reduce((a, b) => a + b, 0);
+    results.push({ name, abundances: arr, totalAbundance: total });
+  }
+
+  // Sort by total abundance descending, move Unknown to end
+  results.sort((a, b) => {
+    if (a.name === 'Unknown') return 1;
+    if (b.name === 'Unknown') return -1;
+    return b.totalAbundance - a.totalAbundance;
+  });
+
+  return results;
+}

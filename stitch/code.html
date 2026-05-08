@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+
+<html class="dark" lang="en"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>binfire - Report Builder</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;400;500;600;700&amp;family=Inter:wght@300;400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+        tailwind.config = {
+            darkMode: "class",
+            theme: {
+                extend: {
+                    colors: {
+                        "secondary-fixed": "#d7e4ec",
+                        "on-surface-variant": "#bec8c9",
+                        "surface-variant": "#333537",
+                        "on-surface": "#e2e2e5",
+                        "on-tertiary-fixed-variant": "#572e99",
+                        "on-secondary-fixed-variant": "#3c494f",
+                        "secondary-fixed-dim": "#bbc8d0",
+                        "on-secondary-container": "#aab7bf",
+                        "secondary": "#bbc8d0",
+                        "on-secondary": "#263238",
+                        "on-primary-fixed-variant": "#004e59",
+                        "surface-container": "#1e2022",
+                        "outline-variant": "#3f4949",
+                        "primary": "#55d7ed",
+                        "surface-dim": "#121416",
+                        "outline": "#889393",
+                        "on-primary": "#00363e",
+                        "on-secondary-fixed": "#111d23",
+                        "tertiary": "#d4bbff",
+                        "on-primary-fixed": "#001f24",
+                        "inverse-surface": "#e2e2e5",
+                        "surface": "#121416",
+                        "secondary-container": "#3c494f",
+                        "on-tertiary": "#3f0f81",
+                        "error": "#ffb4ab",
+                        "tertiary-fixed-dim": "#d4bbff",
+                        "inverse-on-surface": "#2f3133",
+                        "primary-fixed-dim": "#55d7ed",
+                        "primary-fixed": "#9eefff",
+                        "on-tertiary-container": "#d8c1ff",
+                        "on-background": "#e2e2e5",
+                        "surface-tint": "#55d7ed",
+                        "on-tertiary-fixed": "#260058",
+                        "surface-container-lowest": "#0c0e10",
+                        "error-container": "#93000a",
+                        "on-error-container": "#ffdad6",
+                        "surface-container-highest": "#333537",
+                        "surface-container-high": "#282a2c",
+                        "on-error": "#690005",
+                        "tertiary-container": "#663fa9",
+                        "on-primary-container": "#5bdcf2",
+                        "primary-container": "#005f6b",
+                        "surface-container-low": "#1a1c1e",
+                        "tertiary-fixed": "#ebdcff",
+                        "inverse-primary": "#006876",
+                        "surface-bright": "#38393c",
+                        "background": "#121416"
+                    },
+                    fontFamily: {
+                        "headline": ["Space Grotesk"],
+                        "body": ["Inter"],
+                        "label": ["Inter"],
+                        "mono": ["JetBrains Mono"]
+                    },
+                    borderRadius: {"DEFAULT": "0.125rem", "lg": "0.25rem", "xl": "0.5rem", "full": "0.75rem"},
+                },
+            },
+        }
+    </script>
+<style>
+        .material-symbols-outlined {
+            font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+        }
+        .glass-panel {
+            background: rgba(30, 32, 34, 0.6);
+            backdrop-filter: blur(12px);
+        }
+        .custom-scrollbar::-webkit-scrollbar {
+            width: 4px;
+        }
+        .custom-scrollbar::-webkit-scrollbar-track {
+            background: #121416;
+        }
+        .custom-scrollbar::-webkit-scrollbar-thumb {
+            background: #3f4949;
+            border-radius: 10px;
+        }
+    </style>
+</head>
+<body class="bg-surface text-on-surface font-body selection:bg-primary/30 selection:text-primary">
+<!-- Top Navigation Bar -->
+<header class="fixed top-0 w-full z-50 h-16 bg-[#121416] flex justify-between items-center px-8 border-b border-cyan-900/20 shadow-[0_24px_40px_-4px_rgba(226,226,229,0.04)]">
+<div class="flex items-center gap-8">
+<span class="text-xl font-bold tracking-tighter text-cyan-400 font-headline"><span class="lowercase">binfire</span></span>
+<nav class="hidden md:flex items-center space-x-6 font-['Space_Grotesk'] text-sm tracking-tight">
+<a class="text-slate-400 hover:text-cyan-200 transition-colors cursor-pointer active:scale-95" href="#">Project Settings</a>
+<a class="text-slate-400 hover:text-cyan-200 transition-colors cursor-pointer active:scale-95" href="#">Collaborators</a>
+<a class="text-slate-400 hover:text-cyan-200 transition-colors cursor-pointer active:scale-95" href="#">History</a>
+<a class="text-cyan-400 border-b-2 border-cyan-400 pb-1 cursor-pointer active:scale-95" href="#">Report Builder</a>
+</nav>
+</div>
+<div class="flex items-center space-x-4">
+<div class="flex items-center space-x-2 mr-4">
+<span class="material-symbols-outlined text-slate-400 hover:bg-cyan-900/20 p-2 rounded-full transition-all duration-200 cursor-pointer">notifications</span>
+<span class="material-symbols-outlined text-slate-400 hover:bg-cyan-900/20 p-2 rounded-full transition-all duration-200 cursor-pointer">settings</span>
+</div>
+<button class="bg-surface-container-lowest border border-outline-variant text-primary px-4 py-2 text-sm font-medium hover:bg-surface-container transition-all cursor-pointer active:scale-95">Export PDF</button>
+<button class="bg-gradient-to-r from-primary to-primary-container text-on-primary px-5 py-2 text-sm font-bold uppercase tracking-wider rounded-md hover:opacity-90 transition-all cursor-pointer active:scale-95">Share Report</button>
+<div class="w-8 h-8 rounded-full bg-surface-container-high border border-outline-variant flex items-center justify-center overflow-hidden">
+<img alt="User Profile" class="w-full h-full object-cover" data-alt="professional portrait of a research scientist with a clean minimalist background" src="https://lh3.googleusercontent.com/aida-public/AB6AXuB_X0EUaPE1fdvT830b3PtjxRSQ8_UtlUkr5QvJcwZSQx5bInasGmbw3PYFTXHLe0jxmcYARtzTGarrl2nWY5dRVzYF918pDX-hSqLT1Bc7jJfqOf5h6Uc35gSkm4deXm_vY90SgGQja0PNxnkHPcXaG8wHXN10EeX3AchD5Id-PS5F3zOOLuK7ksori88-URkdn5k3JfBdeNkphpt4c1ifzumbkYQBKEXmBUEc9ImPF7xwV7GlGTRX1av7bY7k5NoBaDCgMjABzz-L"/>
+</div>
+</div>
+</header>
+<!-- Side Navigation Bar (Library) -->
+<aside class="fixed left-0 top-16 h-[calc(100vh-64px-32px)] w-64 z-40 bg-[#1a1c1e] flex flex-col py-6 overflow-y-auto custom-scrollbar">
+<div class="px-6 mb-8">
+<div class="flex items-center gap-3 mb-1">
+<div class="w-8 h-8 bg-primary/10 rounded flex items-center justify-center">
+<span class="material-symbols-outlined text-primary text-sm">science</span>
+</div>
+<div>
+<h2 class="text-on-surface font-semibold text-sm leading-none">Metagenome v1.0</h2>
+<p class="text-[10px] text-primary/60 font-mono mt-1">WASM Runtime: Active</p>
+</div>
+</div>
+</div>
+<div class="px-6 mb-4">
+<button class="w-full bg-primary/10 border border-primary/20 text-primary py-2 px-4 rounded text-xs font-bold uppercase tracking-widest hover:bg-primary/20 transition-all">
+                New Analysis
+            </button>
+</div>
+<nav class="flex-grow font-['Inter'] text-sm font-medium">
+<div class="px-6 py-2 text-[10px] uppercase tracking-widest text-slate-500 mb-2">Analysis Library</div>
+<a class="flex items-center gap-3 text-slate-400 px-6 py-3 hover:text-cyan-200 hover:bg-[#1e2022] transition-all cursor-pointer" href="#">
+<span class="material-symbols-outlined text-lg">fact_check</span>
+<span>Quality Check</span>
+</a>
+<a class="flex items-center gap-3 bg-gradient-to-r from-cyan-500/20 to-transparent border-l-4 border-cyan-400 text-cyan-400 px-6 py-3 transition-all" href="#">
+<span class="material-symbols-outlined text-lg">architecture</span>
+<span>Report Builder</span>
+</a>
+<a class="flex items-center gap-3 text-slate-400 px-6 py-3 hover:text-cyan-200 hover:bg-[#1e2022] transition-all cursor-pointer" href="#">
+<span class="material-symbols-outlined text-lg">query_stats</span>
+<span>Alpha Diversity</span>
+</a>
+<a class="flex items-center gap-3 text-slate-400 px-6 py-3 hover:text-cyan-200 hover:bg-[#1e2022] transition-all cursor-pointer" href="#">
+<span class="material-symbols-outlined text-lg">scatter_plot</span>
+<span>Beta Diversity</span>
+</a>
+<a class="flex items-center gap-3 text-slate-400 px-6 py-3 hover:text-cyan-200 hover:bg-[#1e2022] transition-all cursor-pointer" href="#">
+<span class="material-symbols-outlined text-lg">hub</span>
+<span>Ordination</span>
+</a>
+</nav>
+<div class="mt-auto px-6 space-y-2 pb-4">
+<a class="flex items-center gap-3 text-slate-400 py-2 hover:text-cyan-200 text-sm transition-all" href="#">
+<span class="material-symbols-outlined text-lg">menu_book</span>
+<span>Documentation</span>
+</a>
+<a class="flex items-center gap-3 text-slate-400 py-2 hover:text-cyan-200 text-sm transition-all" href="#">
+<span class="material-symbols-outlined text-lg">help_outline</span>
+<span>Support</span>
+</a>
+</div>
+</aside>
+<!-- Main Workspace Area -->
+<main class="ml-64 mr-72 pt-20 px-8 pb-12 min-h-screen bg-surface-dim">
+<div class="max-w-6xl mx-auto">
+<header class="flex justify-between items-end mb-10">
+<div>
+<span class="text-[10px] font-mono text-tertiary uppercase tracking-[0.2em] mb-2 block">Synthesis Pipeline</span>
+<h1 class="text-4xl font-headline font-bold text-on-surface leading-none tracking-tight">Analysis Workbench</h1>
+</div>
+<div class="flex gap-4">
+<button class="flex items-center gap-2 bg-surface-container px-4 py-2 text-xs font-medium text-slate-300 hover:bg-surface-container-high transition-all">
+<span class="material-symbols-outlined text-sm">history</span>
+                        Revert
+                    </button>
+<button class="flex items-center gap-2 bg-surface-container px-4 py-2 text-xs font-medium text-slate-300 hover:bg-surface-container-high transition-all">
+<span class="material-symbols-outlined text-sm">save</span>
+                        Save Draft
+                    </button>
+</div>
+</header>
+<div class="grid grid-cols-1 gap-8">
+<!-- Module: Sample QC -->
+<section class="bg-surface-container rounded-none p-6 shadow-[0_24px_40px_-4px_rgba(0,0,0,0.2)] group hover:bg-surface-container-high transition-all duration-300">
+<div class="flex justify-between items-start mb-6">
+<div>
+<div class="flex items-center gap-2 mb-1">
+<span class="material-symbols-outlined text-primary text-sm" style="font-variation-settings: 'FILL' 1;">check_circle</span>
+<h3 class="text-lg font-headline font-bold text-on-surface">Sample QC</h3>
+</div>
+<p class="text-xs text-slate-400">Read quality distribution and filtering metrics</p>
+</div>
+<div class="flex gap-2">
+<span class="material-symbols-outlined text-slate-500 hover:text-primary transition-colors cursor-pointer text-sm">drag_indicator</span>
+<span class="material-symbols-outlined text-slate-500 hover:text-error transition-colors cursor-pointer text-sm">close</span>
+</div>
+</div>
+<div class="h-64 w-full bg-surface-container-low rounded p-4 relative overflow-hidden">
+<div class="absolute inset-0 opacity-10" style="background-image: radial-gradient(circle at 2px 2px, #55d7ed 1px, transparent 0); background-size: 24px 24px;"></div>
+<div class="relative h-full flex items-end gap-1">
+<!-- Visual placeholder for histogram -->
+<div class="flex-1 bg-primary/20 hover:bg-primary/40 transition-all" style="height: 20%;"></div>
+<div class="flex-1 bg-primary/30 hover:bg-primary/50 transition-all" style="height: 35%;"></div>
+<div class="flex-1 bg-primary/40 hover:bg-primary/60 transition-all" style="height: 55%;"></div>
+<div class="flex-1 bg-primary/50 hover:bg-primary/70 transition-all" style="height: 80%;"></div>
+<div class="flex-1 bg-primary/60 hover:bg-primary/80 transition-all" style="height: 95%;"></div>
+<div class="flex-1 bg-primary/70 hover:bg-primary/90 transition-all" style="height: 90%;"></div>
+<div class="flex-1 bg-primary/60 hover:bg-primary/80 transition-all" style="height: 85%;"></div>
+<div class="flex-1 bg-primary/50 hover:bg-primary/70 transition-all" style="height: 70%;"></div>
+<div class="flex-1 bg-primary/40 hover:bg-primary/60 transition-all" style="height: 45%;"></div>
+<div class="flex-1 bg-primary/30 hover:bg-primary/50 transition-all" style="height: 25%;"></div>
+<div class="flex-1 bg-primary/20 hover:bg-primary/40 transition-all" style="height: 15%;"></div>
+</div>
+<div class="absolute top-4 right-4 flex flex-col gap-2">
+<div class="bg-surface-container-highest/80 backdrop-blur px-3 py-1 text-[10px] font-mono text-primary flex items-center gap-2">
+<span class="w-2 h-2 rounded-full bg-primary animate-pulse"></span>
+                                PROCESSED 4.2M READS
+                            </div>
+</div>
+</div>
+</section>
+<!-- Module: Taxonomic Profiling -->
+<section class="bg-surface-container rounded-none p-6 shadow-[0_24px_40px_-4px_rgba(0,0,0,0.2)] group hover:bg-surface-container-high transition-all duration-300">
+<div class="flex justify-between items-start mb-6">
+<div>
+<div class="flex items-center gap-2 mb-1">
+<span class="material-symbols-outlined text-tertiary text-sm" style="font-variation-settings: 'FILL' 1;">analytics</span>
+<h3 class="text-lg font-headline font-bold text-on-surface">Taxonomic Profiling</h3>
+</div>
+<p class="text-xs text-slate-400">Relative abundance at Phylum level</p>
+</div>
+<div class="flex gap-2">
+<span class="material-symbols-outlined text-slate-500 hover:text-primary transition-colors cursor-pointer text-sm">drag_indicator</span>
+<span class="material-symbols-outlined text-slate-500 hover:text-error transition-colors cursor-pointer text-sm">close</span>
+</div>
+</div>
+<div class="grid grid-cols-1 md:grid-cols-4 gap-6">
+<div class="md:col-span-3 h-64 bg-surface-container-low rounded p-6 flex gap-4">
+<!-- Mock stacked bar chart -->
+<div class="flex-1 flex flex-col h-full">
+<div class="bg-primary/80 w-full" style="height: 40%"></div>
+<div class="bg-tertiary/80 w-full" style="height: 30%"></div>
+<div class="bg-secondary/80 w-full" style="height: 20%"></div>
+<div class="bg-outline-variant/80 w-full" style="height: 10%"></div>
+</div>
+<div class="flex-1 flex flex-col h-full">
+<div class="bg-primary/80 w-full" style="height: 35%"></div>
+<div class="bg-tertiary/80 w-full" style="height: 35%"></div>
+<div class="bg-secondary/80 w-full" style="height: 25%"></div>
+<div class="bg-outline-variant/80 w-full" style="height: 5%"></div>
+</div>
+<div class="flex-1 flex flex-col h-full">
+<div class="bg-primary/80 w-full" style="height: 45%"></div>
+<div class="bg-tertiary/80 w-full" style="height: 25%"></div>
+<div class="bg-secondary/80 w-full" style="height: 20%"></div>
+<div class="bg-outline-variant/80 w-full" style="height: 10%"></div>
+</div>
+<div class="flex-1 flex flex-col h-full">
+<div class="bg-primary/80 w-full" style="height: 30%"></div>
+<div class="bg-tertiary/80 w-full" style="height: 40%"></div>
+<div class="bg-secondary/80 w-full" style="height: 20%"></div>
+<div class="bg-outline-variant/80 w-full" style="height: 10%"></div>
+</div>
+</div>
+<div class="space-y-4">
+<h4 class="text-[10px] uppercase tracking-widest text-slate-500 font-bold">Legend</h4>
+<div class="space-y-3">
+<div class="flex items-center gap-2">
+<div class="w-3 h-3 bg-primary"></div>
+<span class="text-xs text-on-surface">Bacteroidetes</span>
+</div>
+<div class="flex items-center gap-2">
+<div class="w-3 h-3 bg-tertiary"></div>
+<span class="text-xs text-on-surface">Firmicutes</span>
+</div>
+<div class="flex items-center gap-2">
+<div class="w-3 h-3 bg-secondary"></div>
+<span class="text-xs text-on-surface">Proteobacteria</span>
+</div>
+<div class="flex items-center gap-2">
+<div class="w-3 h-3 bg-outline-variant"></div>
+<span class="text-xs text-on-surface">Other</span>
+</div>
+</div>
+</div>
+</div>
+</section>
+</div>
+</div>
+</main>
+<!-- Contextual Right Sidebar -->
+<aside class="fixed right-0 top-16 h-[calc(100vh-64px-32px)] w-72 z-40 bg-[#1a1c1e] border-l border-cyan-900/10 shadow-[-10px_0_30px_rgba(0,0,0,0.3)] flex flex-col overflow-y-auto custom-scrollbar">
+<div class="p-6 border-b border-white/5">
+<h2 class="text-purple-400 font-bold text-xs uppercase tracking-widest mb-1">Contextual Help</h2>
+<p class="text-slate-400 text-[10px] font-medium">Metagenomics Best Practices</p>
+</div>
+<div class="p-6 space-y-6">
+<div class="flex items-center gap-2 mb-2">
+<span class="material-symbols-outlined text-purple-400 text-sm">lightbulb</span>
+<span class="text-purple-400 font-bold text-xs uppercase tracking-widest">Alpha Diversity Settings</span>
+</div>
+<!-- Parameter Selection -->
+<div class="space-y-5">
+<div class="space-y-2">
+<div class="flex justify-between items-center">
+<label class="text-[10px] uppercase font-bold text-slate-500 tracking-wider">Diversity Index</label>
+<span class="material-symbols-outlined text-slate-600 text-xs cursor-help hover:text-purple-300 transition-colors" title="Shannon: Sensitivity to rare species | Simpson: Sensitivity to dominant species">info</span>
+</div>
+<select class="w-full bg-surface-container-lowest border-none text-on-surface text-xs focus:ring-1 focus:ring-purple-400 p-2.5">
+<option>Shannon Entropy</option>
+<option>Simpson Index</option>
+<option>Chao1 Richness</option>
+</select>
+</div>
+<div class="space-y-2">
+<div class="flex justify-between items-center">
+<label class="text-[10px] uppercase font-bold text-slate-500 tracking-wider">Normalization</label>
+<div class="group relative">
+<span class="material-symbols-outlined text-purple-400 text-xs cursor-pointer">error_outline</span>
+<!-- Tooltip -->
+<div class="absolute right-0 bottom-full mb-2 w-48 hidden group-hover:block glass-panel p-3 text-[10px] leading-relaxed text-slate-300 z-50">
+                                Rarefaction is recommended for uneven sequencing depth across samples.
+                            </div>
+</div>
+</div>
+<select class="w-full bg-surface-container-lowest border-none text-on-surface text-xs focus:ring-1 focus:ring-purple-400 p-2.5">
+<option>Rarefaction</option>
+<option>Relative Abundance</option>
+<option>CLR Transformation</option>
+</select>
+</div>
+<div class="space-y-4 pt-4 border-t border-white/5">
+<label class="text-[10px] uppercase font-bold text-slate-500 tracking-wider">Confidence Interval (95%)</label>
+<div class="relative h-1 bg-surface-container-lowest rounded-full">
+<div class="absolute left-0 top-0 h-full w-[85%] bg-purple-400 rounded-full"></div>
+<div class="absolute left-[85%] top-1/2 -translate-y-1/2 w-3 h-3 bg-white rounded-full shadow-lg border-2 border-purple-400 cursor-pointer"></div>
+</div>
+</div>
+<div class="space-y-2">
+<label class="flex items-center gap-3 cursor-pointer group">
+<div class="w-4 h-4 bg-surface-container-lowest rounded flex items-center justify-center border border-transparent group-hover:border-purple-400/30">
+<span class="material-symbols-outlined text-[10px] text-purple-400">check</span>
+</div>
+<span class="text-xs text-slate-400 group-hover:text-purple-300">Exclude low-count OTUs</span>
+</label>
+<label class="flex items-center gap-3 cursor-pointer group">
+<div class="w-4 h-4 bg-surface-container-lowest rounded flex items-center justify-center border border-transparent group-hover:border-purple-400/30">
+<!-- Checkbox off state -->
+</div>
+<span class="text-xs text-slate-400 group-hover:text-purple-300">Apply batch correction</span>
+</label>
+</div>
+</div>
+<div class="mt-8">
+<button class="w-full bg-surface-container-highest text-purple-400 text-xs font-bold py-3 uppercase tracking-widest hover:bg-purple-400 hover:text-on-tertiary transition-all duration-300">
+                    Apply Parameters
+                </button>
+</div>
+</div>
+<!-- Metric Guide Section -->
+<div class="mt-auto p-6 bg-surface-container-low/50">
+<h4 class="text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-4">Metric Guide</h4>
+<div class="space-y-3">
+<div class="p-3 bg-surface-container-lowest text-[10px] text-slate-400 leading-relaxed italic border-l-2 border-purple-400">
+                    "A high Shannon index indicates complex community interactions and high metabolic diversity."
+                </div>
+</div>
+</div>
+</aside>
+<!-- Bottom Status Bar -->
+<footer class="fixed bottom-0 w-full h-8 z-50 bg-[#121416] border-t border-cyan-900/10 flex items-center justify-between px-6 font-mono text-[10px]">
+<div class="flex items-center gap-6">
+<div class="flex items-center gap-2">
+<span class="text-slate-500">SYSTEM STATUS:</span>
+<span class="text-primary flex items-center gap-1.5">
+<span class="w-1.5 h-1.5 rounded-full bg-primary shadow-[0_0_8px_rgba(85,215,237,0.5)]"></span>
+                    READY
+                </span>
+</div>
+<div class="flex items-center gap-2">
+<span class="text-slate-500">MEMORY (WASM):</span>
+<div class="w-24 h-1.5 bg-surface-container rounded-full overflow-hidden">
+<div class="h-full bg-primary/40 w-[62%]"></div>
+</div>
+<span class="text-slate-300">1.2GB / 2.0GB</span>
+</div>
+</div>
+<div class="flex items-center gap-6">
+<div class="flex items-center gap-2">
+<span class="text-slate-500">THREADS:</span>
+<span class="text-slate-300">8 ACTIVE</span>
+</div>
+<div class="flex items-center gap-2">
+<span class="text-slate-500">BUILD:</span>
+<span class="text-slate-300">v4.2.1-RELEASE</span>
+</div>
+</div>
+</footer>
+</body></html>
