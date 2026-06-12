@@ -81,9 +81,12 @@ export async function parsePhyloseq(
 
   onStatus('Parsing R object...');
 
-  // R script: extract OTU table, taxonomy, sample data from phyloseq
+  // R script: extract OTU table, taxonomy, sample data from phyloseq.
+  // Result is stored in `.bf_res` (a session variable) so the large OTU vector
+  // can be pulled across to JS as a typed array, separately from the small
+  // string/scalar fields — avoiding toJs() boxing the whole matrix.
   const extractScript = `
-    tryCatch({
+    .bf_res <- tryCatch({
       obj <- readRDS("/tmp/input.rds")
 
       if (inherits(obj, c("phyloseq", "otu_table", "taxonomyTable"))) {
@@ -108,6 +111,19 @@ export async function parsePhyloseq(
           sd <- slot(ps, "sam_data")
           as.data.frame(sd, stringsAsFactors = FALSE)
         }, error = function(e) data.frame(row.names = colnames(otu)))
+
+        # Align taxonomy and sample rows to the OTU table BY NAME.
+        # Raw S4 slot access does not guarantee the tax_table / sample_data rows
+        # share the otu_table's order or row count the way phyloseq's accessors do.
+        # The taxonomy is later flattened column-major using nrow(otu); any
+        # row-count/order mismatch would drift later rank columns (Genus/Species)
+        # into the wrong cells, producing spurious "Unknown" values.
+        if (ncol(tax) > 0 && !is.null(rownames(tax))) {
+          tax <- tax[match(rownames(otu), rownames(tax)), , drop = FALSE]
+        }
+        if (ncol(samp) > 0 && !is.null(rownames(samp))) {
+          samp <- samp[match(colnames(otu), rownames(samp)), , drop = FALSE]
+        }
 
       } else if (is.matrix(obj) || is.data.frame(obj)) {
         otu  <- as.matrix(obj)
@@ -146,50 +162,57 @@ export async function parsePhyloseq(
     })
   `;
 
-  const result = await webr.evalR(extractScript);
-  const resultJs = await result.toJs();
+  await webr.evalRVoid(extractScript);
 
-  // WebR toJs() for a named list returns:
-  //   { type: 'list', names: string[], values: Array<{ values: unknown[] }> }
-  // Build a name→values map from the parallel arrays.
-  const raw = resultJs as unknown as { names: string[] | null; values: Array<{ values: unknown[] }> };
+  const rErr = await webr.evalRString('if (is.null(.bf_res$error)) "" else as.character(.bf_res$error)[1]');
+  if (rErr) {
+    await webr.evalRVoid('rm(.bf_res)');
+    throw new Error(`R parsing failed: ${rErr}`);
+  }
 
-  if (!raw.names || !raw.values) {
+  const nTaxa = await webr.evalRNumber('.bf_res$n_taxa');
+  const nSamples = await webr.evalRNumber('.bf_res$n_samples');
+  const isRawCounts = await webr.evalRBoolean('.bf_res$is_raw_counts');
+
+  onStatus('Transferring matrix...');
+
+  // Pull the OTU vector as a Float64Array (no per-element boxing). It is
+  // column-major (sample-major): otuVec[s * nTaxa + t] = otu[t, s].
+  const otuObj = await webr.evalR('.bf_res$otu_matrix');
+  const otuVec = await (otuObj as unknown as { toTypedArray(): Promise<Float64Array> }).toTypedArray();
+  await webr.destroy(otuObj);
+
+  // The remaining fields are small (names + flattened taxonomy/metadata strings),
+  // so toJs() on this subset is cheap.
+  const metaObj = await webr.evalR(
+    '.bf_res[c("sample_names","taxa_names","tax_ranks","tax_values","samp_cols","samp_values")]'
+  );
+  const metaJs = await metaObj.toJs() as unknown as { names: string[] | null; values: Array<{ values: unknown[] }> };
+  await webr.destroy(metaObj);
+  await webr.evalRVoid('rm(.bf_res); invisible(gc(FALSE))');
+
+  if (!metaJs.names || !metaJs.values) {
     throw new Error('WebR returned unexpected structure — check browser console for R errors');
   }
-
   const data: Record<string, unknown[]> = {};
-  raw.names.forEach((name, i) => {
-    data[name] = Array.from((raw.values[i]?.values ?? []) as unknown[]);
+  metaJs.names.forEach((name, i) => {
+    data[name] = Array.from((metaJs.values[i]?.values ?? []) as unknown[]);
   });
-
-  if ('error' in data && data['error']?.length) {
-    throw new Error(`R parsing failed: ${data['error'][0]}`);
-  }
 
   onStatus('Structuring data...');
 
-  const otuVec = data['otu_matrix'] as number[];
-  const nTaxa = Number(data['n_taxa']?.[0]);
-  const nSamples = Number(data['n_samples']?.[0]);
   const sampleNames = data['sample_names'] as string[];
   const taxaNames = data['taxa_names'] as string[];
   const taxRanks = data['tax_ranks'] as string[];
   const taxValues = data['tax_values'] as string[];
   const sampCols = data['samp_cols'] as string[];
   const sampValues = data['samp_values'] as string[];
-  const isRawCounts = Boolean(data['is_raw_counts']?.[0]);
 
-  // Reconstruct OTU matrix (taxa x samples, row-major)
-  // R sent as.vector(t(otu)) which is column-major of transposed = row-major original
-  // Actually: as.vector(t(otu)) with otu=taxa×samples gives samples×taxa row-major
-  // We need taxa×samples row-major for our TypeScript layout
-  // Re-transpose in JS:
+  // Transpose sample-major → taxa-major (otuMatrix[t * nSamples + s]) using typed
+  // arrays throughout, so no boxed numbers are ever allocated.
   const otuMatrix = new Float64Array(nTaxa * nSamples);
-  // otuVec is samples×taxa (from t(otu) in R), length = nTaxa*nSamples
   for (let t = 0; t < nTaxa; t++) {
     for (let s = 0; s < nSamples; s++) {
-      // otuVec[s * nTaxa + t] → otuMatrix[t * nSamples + s]
       otuMatrix[t * nSamples + s] = otuVec[s * nTaxa + t];
     }
   }
@@ -200,7 +223,7 @@ export async function parsePhyloseq(
     const row: TaxonomyRow = {};
     for (let r = 0; r < taxRanks.length; r++) {
       const val = taxValues[r * nTaxa + t];
-      row[taxRanks[r]] = val === 'NA' || val === '' ? undefined : val;
+      row[taxRanks[r]] = val == null || val === 'NA' || val === '' ? undefined : val;
     }
     taxonomy.push(row);
   }
@@ -217,7 +240,7 @@ export async function parsePhyloseq(
     sampleData.push(row);
   }
 
-  return { otuMatrix, nTaxa, nSamples, sampleNames, taxaNames, taxonomy, sampleData, isRawCounts };
+  return { otuMatrix, nTaxa, nSamples, sampleNames, taxaNames, taxonomy, ranks: taxRanks, sampleData, isRawCounts };
 }
 
 /**
@@ -271,7 +294,11 @@ export async function parseCSV(file: File, onStatus: StatusCallback): Promise<Ph
         const isRawCounts = otuFlat.every(v => v === Math.floor(v));
 
         onStatus(`Parsed ${nSamples} samples × ${nTaxa} taxa from CSV.`);
-        resolve({ otuMatrix, nTaxa, nSamples, sampleNames, taxaNames, taxonomy, sampleData, isRawCounts });
+        resolve({
+          otuMatrix, nTaxa, nSamples, sampleNames, taxaNames, taxonomy,
+          ranks: ['Kingdom', 'Phylum', 'Class', 'Order', 'Family', 'Genus', 'Species'],
+          sampleData, isRawCounts
+        });
       },
       error(err) {
         reject(new Error(`CSV parse error: ${err.message}`));

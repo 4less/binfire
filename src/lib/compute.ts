@@ -1,0 +1,89 @@
+/**
+ * Main-thread handle to the compute worker — a small promise-based RPC.
+ *
+ * The dataset is sent to the worker once per upload and cached there, so each
+ * beta request only ships the (small) spec and gets typed-array results back.
+ */
+import type { PhyloseqData, BetaParams, SavedFilter, RankLevel, DistanceMatrix, PCoAResult } from './types.js';
+
+interface ViewSpec {
+  sampleFilter: SavedFilter | null;
+  taxonFilter: SavedFilter | null;
+  rankLevel: RankLevel;
+}
+
+interface BetaWorkerResult {
+  sampleNames: string[];
+  n: number;
+  distanceValues: Float64Array;
+  coordinates: Float64Array;
+  nAxes: number;
+  varianceExplained: number[];
+}
+
+export interface BetaResult {
+  distanceMatrix: DistanceMatrix;
+  pcoaResult: PCoAResult;
+}
+
+class ComputeService {
+  private worker: Worker | null = null;
+  private seq = 0;
+  private pending = new Map<number, (value: unknown) => void>();
+  private dataReady: Promise<void> | null = null;
+
+  private ensureWorker(): Worker | null {
+    if (typeof Worker === 'undefined') return null; // SSR / unsupported
+    if (!this.worker) {
+      this.worker = new Worker(new URL('./compute.worker.ts', import.meta.url), { type: 'module' });
+      this.worker.onmessage = (e: MessageEvent<{ id: number }>) => {
+        const { id, ...rest } = e.data;
+        const resolve = this.pending.get(id);
+        if (resolve) {
+          this.pending.delete(id);
+          resolve(rest);
+        }
+      };
+    }
+    return this.worker;
+  }
+
+  private call<T>(payload: Record<string, unknown>, transfer: Transferable[] = []): Promise<T> {
+    const worker = this.ensureWorker();
+    const id = ++this.seq;
+    if (!worker) return Promise.resolve({} as T);
+    return new Promise<T>((resolve) => {
+      this.pending.set(id, resolve as (v: unknown) => void);
+      worker.postMessage({ ...payload, id }, transfer);
+    });
+  }
+
+  /** Send the dataset to the worker (copied via structured clone). Call once per upload. */
+  setData(data: PhyloseqData): void {
+    this.dataReady = this.call<{ ok: boolean }>({ type: 'setData', data }).then(() => undefined);
+  }
+
+  /** Compute distance matrix + PCoA off the main thread. Resolves null if < 3 samples. */
+  async beta(viewSpec: ViewSpec, betaParams: BetaParams): Promise<BetaResult | null> {
+    if (this.dataReady) await this.dataReady;
+    const res = await this.call<{ result: BetaWorkerResult | null; error?: string }>({
+      type: 'beta',
+      viewSpec,
+      betaParams
+    });
+    if (res.error) throw new Error(res.error);
+    if (!res.result) return null;
+    const r = res.result;
+    return {
+      distanceMatrix: { sampleNames: r.sampleNames, values: r.distanceValues, n: r.n },
+      pcoaResult: {
+        coordinates: r.coordinates,
+        nSamples: r.n,
+        nAxes: r.nAxes,
+        varianceExplained: r.varianceExplained
+      }
+    };
+  }
+}
+
+export const compute = new ComputeService();

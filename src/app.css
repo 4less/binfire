@@ -2,6 +2,32 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Design-system color tokens, mirrored from tailwind.config.js so component
+   scoped styles can reference them via var(--md-sys-color-*). */
+:root {
+  --md-sys-color-primary: #55d7ed;
+  --md-sys-color-primary-container: #005f6b;
+  --md-sys-color-on-primary: #00363e;
+  --md-sys-color-on-primary-container: #5bdcf2;
+  --md-sys-color-secondary: #bbc8d0;
+  --md-sys-color-tertiary: #d4bbff;
+  --md-sys-color-tertiary-container: #663fa9;
+  --md-sys-color-surface: #121416;
+  --md-sys-color-surface-dim: #121416;
+  --md-sys-color-surface-bright: #38393c;
+  --md-sys-color-surface-container-lowest: #0c0e10;
+  --md-sys-color-surface-container-low: #1a1c1e;
+  --md-sys-color-surface-container: #1e2022;
+  --md-sys-color-surface-container-high: #282a2c;
+  --md-sys-color-surface-container-highest: #333537;
+  --md-sys-color-surface-variant: #333537;
+  --md-sys-color-on-surface: #e2e2e5;
+  --md-sys-color-on-surface-variant: #bec8c9;
+  --md-sys-color-outline: #889393;
+  --md-sys-color-outline-variant: #3f4949;
+  --md-sys-color-error: #ffb4ab;
+}
+
 @layer base {
   html {
     @apply bg-surface text-on-surface font-body;

@@ -1,0 +1,208 @@
+<script lang="ts">
+  import type { PlotBlock, AlphaParams, BetaParams, PhyloseqData } from '$lib/types.js';
+  import type { AppStore, BlockInput } from '$lib/store.svelte.js';
+  import { deriveView, computeSampleQC, computeAlphaDiversity } from '$lib/computations.js';
+  import { compute, type BetaResult } from '$lib/compute.js';
+  import { PLOT_META } from './blockMeta.js';
+
+  import SequencingDepthPlot from './SequencingDepthPlot.svelte';
+  import ObservedTaxaPlot from './ObservedTaxaPlot.svelte';
+  import AlphaDiversity from '$lib/plots/AlphaDiversity.svelte';
+  import BetaDiversity from '$lib/plots/BetaDiversity.svelte';
+  import TaxonomicBarplot from './TaxonomicBarplot.svelte';
+  import PlotParamsPanel from './PlotParamsPanel.svelte';
+
+  interface Props {
+    block: PlotBlock;
+    store: AppStore;
+    showParams: boolean;
+  }
+
+  let { block, store, showParams }: Props = $props();
+
+  const meta = $derived(PLOT_META[block.plotType]);
+
+  /**
+   * The committed computation input. In auto-apply mode this tracks the live
+   * block params; in manual mode it reads the applied snapshot so edits don't
+   * recompute until the user hits Apply.
+   */
+  const input = $derived<BlockInput>(
+    store.isAutoApply(block)
+      ? store.blockInput(block)
+      : (store.appliedInputs[block.id] != null
+          ? (JSON.parse(store.appliedInputs[block.id]) as BlockInput)
+          : store.blockInput(block))
+  );
+  const params = $derived(input.params);
+
+  /** Self-contained, filtered + rank-aggregated dataset for this block. */
+  const view = $derived<PhyloseqData | null>((() => {
+    const data = store.phyloseqData;
+    if (!data) return null;
+    return deriveView(data, {
+      sampleFilter: input.sampleFilter,
+      taxonFilter: input.taxonFilter,
+      rankLevel: meta.rank ? (params.rankLevel ?? null) : null
+    });
+  })());
+
+  const alphaParams = $derived<AlphaParams>({
+    metrics: params.metrics ?? ['shannon', 'simpson', 'observed', 'chao1'],
+    groupBy: params.groupBy ?? null,
+    normalization: params.normalization ?? 'none'
+  });
+
+  const betaParams = $derived<BetaParams>({
+    distanceMetric: params.distanceMetric ?? 'braycurtis',
+    ordinationMethod: params.ordinationMethod ?? 'pcoa',
+    colorBy: params.groupBy ?? null,
+    normalization: params.normalization ?? 'none',
+    nAxes: params.nAxes ?? 3
+  });
+
+  const qcMetrics = $derived(view && (block.plotType === 'sequencing-depth' || block.plotType === 'observed-taxa') ? computeSampleQC(view) : []);
+  const alphaResults = $derived(view && block.plotType === 'alpha-diversity' ? computeAlphaDiversity(view, alphaParams) : []);
+
+  // ─── Beta diversity: off-main-thread via the compute worker ─────────────────
+  let betaResult = $state<BetaResult | null>(null);
+  let betaComputing = $state(false);
+
+  $effect(() => {
+    if (block.plotType !== 'beta-diversity' || !store.phyloseqData) {
+      betaResult = null;
+      return;
+    }
+    const spec = $state.snapshot({
+      sampleFilter: input.sampleFilter,
+      taxonFilter: input.taxonFilter,
+      rankLevel: meta.rank ? params.rankLevel ?? null : null
+    });
+    const bp = $state.snapshot(betaParams) as BetaParams;
+    let cancelled = false;
+    betaComputing = true;
+    compute.beta(spec, bp)
+      .then(r => { if (!cancelled) { betaResult = r; betaComputing = false; } })
+      .catch(() => { if (!cancelled) { betaResult = null; betaComputing = false; } });
+    return () => { cancelled = true; };
+  });
+
+  /** Taxa names at the current rank, ordered by total abundance — feeds the focus-taxon picker. */
+  const focusOptions = $derived<string[]>((() => {
+    if (!view || block.plotType !== 'taxonomic-barplot') return [];
+    const { nTaxa, nSamples, otuMatrix } = view;
+    const sums = Array.from({ length: nTaxa }, (_, t) => {
+      let s = 0;
+      for (let j = 0; j < nSamples; j++) s += otuMatrix[t * nSamples + j];
+      return { name: view.taxaNames[t], sum: s };
+    });
+    return sums.sort((a, b) => b.sum - a.sum).map(x => x.name);
+  })());
+
+  // Short subtitle summarizing active (committed) params.
+  const subtitle = $derived((() => {
+    const parts: string[] = [];
+    if (meta.rank && params.rankLevel) parts.push(params.rankLevel);
+    if (meta.groupBy && params.groupBy) parts.push(`grouped by ${params.groupBy}`);
+    if (meta.normalization && params.normalization && params.normalization !== 'none') parts.push(params.normalization);
+    if (meta.distance && params.distanceMetric) parts.push(params.distanceMetric);
+    if (input.sampleFilter) parts.push(`samples: ${input.sampleFilter.name}`);
+    if (input.taxonFilter) parts.push(`taxa: ${input.taxonFilter.name}`);
+    return parts.join(' · ');
+  })());
+</script>
+
+<div>
+  <div class="flex items-start justify-between mb-1">
+    <div class="flex items-center gap-2">
+      <span class="material-symbols-outlined text-tertiary text-base" style="font-variation-settings:'FILL' 1">{meta.icon}</span>
+      <h3 class="text-base font-headline font-bold text-on-surface">{meta.label}</h3>
+    </div>
+    <div class="flex items-center gap-3">
+      {#if store.blockIsDirty(block)}
+        <button onclick={() => store.applyBlock(block.id)}
+          class="apply-pill flex items-center gap-1 text-[10px] font-semibold px-2 py-1 rounded">
+          <span class="material-symbols-outlined" style="font-size:13px">refresh</span>
+          Apply changes
+        </button>
+      {/if}
+      {#if view}
+        <span class="text-[9px] font-mono text-on-surface-variant/60 mt-1">
+          {view.nSamples} samples · {view.nTaxa} taxa
+        </span>
+      {/if}
+    </div>
+  </div>
+  {#if subtitle}
+    <p class="text-[11px] text-on-surface-variant mb-4 italic">{subtitle}</p>
+  {:else}
+    <div class="mb-3"></div>
+  {/if}
+
+  {#if showParams}
+    <PlotParamsPanel {block} {store} {focusOptions} />
+  {/if}
+
+  {#if !view}
+    <p class="text-on-surface-variant text-sm p-4 text-center italic">No data loaded.</p>
+  {:else if view.nSamples === 0}
+    <p class="text-on-surface-variant text-sm p-4 text-center italic">No samples match the current filters.</p>
+  {:else if block.plotType === 'sequencing-depth'}
+    <SequencingDepthPlot {qcMetrics} isRawCounts={view.isRawCounts} />
+  {:else if block.plotType === 'observed-taxa'}
+    <ObservedTaxaPlot {qcMetrics} />
+  {:else if block.plotType === 'taxonomic-barplot'}
+    <TaxonomicBarplot
+      data={view}
+      groupBy={params.groupBy}
+      topN={params.topN ?? 9}
+      focusTaxa={params.focusTaxa}
+      summarizeOther={params.summarizeOther} />
+  {:else if block.plotType === 'alpha-diversity'}
+    <AlphaDiversity results={alphaResults} params={alphaParams} phyloseqData={view} />
+  {:else if block.plotType === 'beta-diversity'}
+    {#if betaResult}
+      <div class="relative">
+        {#if betaComputing}
+          <div class="compute-overlay"><span class="material-symbols-outlined animate-spin text-tertiary">progress_activity</span> Recomputing…</div>
+        {/if}
+        <BetaDiversity pcoaResult={betaResult.pcoaResult} distanceMatrix={betaResult.distanceMatrix} params={betaParams} phyloseqData={view} />
+      </div>
+    {:else if betaComputing}
+      <div class="flex items-center justify-center gap-2 p-10 text-on-surface-variant text-sm">
+        <span class="material-symbols-outlined animate-spin text-tertiary">progress_activity</span>
+        Computing ordination ({view.nSamples} samples)…
+      </div>
+    {:else}
+      <p class="text-on-surface-variant text-sm p-4 text-center italic">
+        Beta diversity needs at least 3 samples after filtering.
+      </p>
+    {/if}
+  {/if}
+</div>
+
+<style>
+  .text-on-surface { color: var(--md-sys-color-on-surface); }
+  .text-on-surface-variant { color: var(--md-sys-color-on-surface-variant); }
+  .text-tertiary { color: var(--md-sys-color-tertiary); }
+  .apply-pill {
+    color: var(--md-sys-color-primary);
+    background: color-mix(in srgb, var(--md-sys-color-primary) 18%, transparent);
+    border: 1px solid color-mix(in srgb, var(--md-sys-color-primary) 40%, transparent);
+    transition: background 0.15s;
+  }
+  .apply-pill:hover { background: color-mix(in srgb, var(--md-sys-color-primary) 28%, transparent); }
+  .compute-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    font-size: 0.8125rem;
+    color: var(--md-sys-color-on-surface-variant);
+    background: color-mix(in srgb, var(--md-sys-color-surface-container) 70%, transparent);
+    backdrop-filter: blur(1px);
+  }
+</style>

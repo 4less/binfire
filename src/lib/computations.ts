@@ -5,13 +5,17 @@
 
 import type {
   PhyloseqData,
+  TaxonomyRow,
   SampleQCMetrics,
   AlphaDiversityResult,
   DistanceMatrix,
   PCoAResult,
   NormalizationMethod,
   AlphaParams,
-  BetaParams
+  BetaParams,
+  SavedFilter,
+  FilterCondition,
+  RankLevel
 } from './types.js';
 
 // ─── Normalization ────────────────────────────────────────────────────────────
@@ -454,4 +458,203 @@ export function aggregateByRank(data: PhyloseqData, rank: string): TaxonAbundanc
   });
 
   return results;
+}
+
+// ─── Filtering & view derivation ────────────────────────────────────────────
+
+/** Evaluate a single condition against a record value. String/number coerced as needed. */
+function evalCondition(raw: string | number | undefined, cond: FilterCondition): boolean {
+  const s = raw === undefined ? '' : String(raw);
+  switch (cond.op) {
+    case 'eq': return s === String(cond.value);
+    case 'neq': return s !== String(cond.value);
+    case 'in': return Array.isArray(cond.value) && cond.value.map(String).includes(s);
+    case 'nin': return Array.isArray(cond.value) && !cond.value.map(String).includes(s);
+    case 'gt': return Number(raw) > Number(cond.value);
+    case 'gte': return Number(raw) >= Number(cond.value);
+    case 'lt': return Number(raw) < Number(cond.value);
+    case 'lte': return Number(raw) <= Number(cond.value);
+    default: return true;
+  }
+}
+
+/** Evaluate a whole saved filter against one record (sample metadata or taxonomy row). */
+function matchesFilter(record: Record<string, string | number | undefined>, filter: SavedFilter): boolean {
+  if (!filter.conditions.length) return true;
+  const results = filter.conditions.map(c => evalCondition(record[c.field], c));
+  return filter.combine === 'or' ? results.some(Boolean) : results.every(Boolean);
+}
+
+/** Indices of samples passing a sample filter. */
+export function applySampleFilter(data: PhyloseqData, filter: SavedFilter): number[] {
+  const idx: number[] = [];
+  for (let s = 0; s < data.nSamples; s++) {
+    if (matchesFilter(data.sampleData[s] ?? {}, filter)) idx.push(s);
+  }
+  return idx;
+}
+
+/** Indices of taxa (OTU rows) passing a taxon filter. Evaluated against the full per-OTU taxonomy. */
+export function applyTaxonFilter(data: PhyloseqData, filter: SavedFilter): number[] {
+  const idx: number[] = [];
+  for (let t = 0; t < data.nTaxa; t++) {
+    if (matchesFilter(data.taxonomy[t] ?? {}, filter)) idx.push(t);
+  }
+  return idx;
+}
+
+export interface ViewSpec {
+  sampleFilter?: SavedFilter | null;
+  taxonFilter?: SavedFilter | null;
+  /** Aggregate surviving taxa to this rank. `null`/undefined = keep OTU level. */
+  rankLevel?: RankLevel;
+}
+
+const rangeArr = (n: number): number[] => Array.from({ length: n }, (_, i) => i);
+
+/**
+ * Build a self-contained PhyloseqData view for one report block:
+ *   1. taxon filter (against full per-OTU taxonomy),
+ *   2. optional aggregation to a rank level,
+ *   3. sample filter.
+ * The result plugs into every existing compute function unchanged.
+ */
+export function deriveView(data: PhyloseqData, spec: ViewSpec): PhyloseqData {
+  const taxonIdx = spec.taxonFilter ? applyTaxonFilter(data, spec.taxonFilter) : rangeArr(data.nTaxa);
+  const sCols = spec.sampleFilter ? applySampleFilter(data, spec.sampleFilter) : rangeArr(data.nSamples);
+  const nSamples = sCols.length;
+  const sampleNames = sCols.map(s => data.sampleNames[s]);
+  const sampleData = sCols.map(s => data.sampleData[s]);
+
+  const rank = spec.rankLevel ?? null;
+
+  if (!rank) {
+    // Subset taxa rows × sample cols, no aggregation.
+    const nTaxa = taxonIdx.length;
+    const otuMatrix = new Float64Array(nTaxa * nSamples);
+    for (let ti = 0; ti < nTaxa; ti++) {
+      const t = taxonIdx[ti];
+      for (let si = 0; si < nSamples; si++) {
+        otuMatrix[ti * nSamples + si] = data.otuMatrix[t * data.nSamples + sCols[si]];
+      }
+    }
+    return {
+      otuMatrix,
+      nTaxa,
+      nSamples,
+      sampleNames,
+      taxaNames: taxonIdx.map(t => data.taxaNames[t]),
+      taxonomy: taxonIdx.map(t => data.taxonomy[t]),
+      ranks: data.ranks,
+      sampleData,
+      isRawCounts: data.isRawCounts
+    };
+  }
+
+  // Aggregate surviving taxa by rank value, summing into the selected sample columns.
+  const groups = new Map<string, Float64Array>();
+  const order: string[] = [];
+  for (const t of taxonIdx) {
+    const name = (data.taxonomy[t]?.[rank] as string | undefined) ?? 'Unknown';
+    let arr = groups.get(name);
+    if (!arr) {
+      arr = new Float64Array(nSamples);
+      groups.set(name, arr);
+      order.push(name);
+    }
+    for (let si = 0; si < nSamples; si++) {
+      arr[si] += data.otuMatrix[t * data.nSamples + sCols[si]];
+    }
+  }
+
+  const nTaxa = order.length;
+  const otuMatrix = new Float64Array(nTaxa * nSamples);
+  const taxaNames: string[] = [];
+  const taxonomy: TaxonomyRow[] = [];
+  order.forEach((name, ti) => {
+    otuMatrix.set(groups.get(name)!, ti * nSamples);
+    taxaNames.push(name);
+    taxonomy.push({ [rank]: name === 'Unknown' ? undefined : name });
+  });
+
+  return { otuMatrix, nTaxa, nSamples, sampleNames, taxaNames, taxonomy, ranks: [rank], sampleData, isRawCounts: data.isRawCounts };
+}
+
+// ─── Multi-rank collapse ────────────────────────────────────────────────────
+
+const LINEAGE_SEP = '';
+
+/**
+ * Build a taxon's lineage as the contiguous prefix of filled ranks, in the
+ * data's own rank order (e.g. Domain → … → Strain for MetaPhlAn), stopping at
+ * the first empty rank.
+ */
+function lineageOf(row: TaxonomyRow, ranks: string[]): string[] {
+  const lin: string[] = [];
+  for (const r of ranks) {
+    const v = row[r];
+    if (v == null || v === '' || v === 'NA') break;
+    lin.push(String(v));
+  }
+  return lin;
+}
+
+/**
+ * Cumulative taxonomic profiles (sylph/sylph-tax, MetaPhlAn, …) store the
+ * composition redundantly at every rank — one complete set of rows per
+ * Domain/Phylum/.../Strain, where a parent's value equals the sum of its
+ * children. Summing those rows multiply-counts each sample (e.g. 8 levels × 100%
+ * = 800), and aggregating to a deeper rank dumps every shallower-rank row into
+ * "Unknown".
+ *
+ * This keeps only the LEAF taxa: a row is dropped when a deeper row extends its
+ * lineage (i.e. it is merely an aggregate of finer taxa). Datasets that are
+ * already leaf-only are unaffected — no row is a prefix of another, so nothing
+ * is removed. Uses the data's own rank column order so it works for sylph/
+ * MetaPhlAn (Domain..Strain) as well as 16S (Kingdom..Species).
+ */
+export function collapseToLeafTaxa(data: PhyloseqData): PhyloseqData {
+  if (data.nTaxa === 0) return data;
+
+  const lineages = data.taxonomy.map(row => lineageOf(row, data.ranks));
+
+  // Every ancestor key that has at least one deeper descendant.
+  const hasChild = new Set<string>();
+  for (const lin of lineages) {
+    for (let d = 1; d < lin.length; d++) {
+      hasChild.add(lin.slice(0, d).join(LINEAGE_SEP));
+    }
+  }
+
+  const keep: number[] = [];
+  for (let t = 0; t < data.nTaxa; t++) {
+    const lin = lineages[t];
+    // Rows with no taxonomy can't be classified as aggregates — keep them.
+    if (lin.length === 0) { keep.push(t); continue; }
+    if (!hasChild.has(lin.join(LINEAGE_SEP))) keep.push(t);
+  }
+
+  if (keep.length === data.nTaxa) return data; // already leaf-only
+
+  const nTaxa = keep.length;
+  const nSamples = data.nSamples;
+  const otuMatrix = new Float64Array(nTaxa * nSamples);
+  const taxaNames: string[] = [];
+  const taxonomy: TaxonomyRow[] = [];
+  keep.forEach((t, ti) => {
+    for (let s = 0; s < nSamples; s++) {
+      otuMatrix[ti * nSamples + s] = data.otuMatrix[t * nSamples + s];
+    }
+    taxaNames.push(data.taxaNames[t]);
+    taxonomy.push(data.taxonomy[t]);
+  });
+
+  return {
+    otuMatrix, nTaxa, nSamples,
+    sampleNames: data.sampleNames,
+    taxaNames, taxonomy,
+    ranks: data.ranks,
+    sampleData: data.sampleData,
+    isRawCounts: data.isRawCounts
+  };
 }

@@ -1,0 +1,108 @@
+<script lang="ts">
+  import type { Data } from 'plotly.js';
+  import PlotlyChart from '$lib/plots/PlotlyChart.svelte';
+  import { themedLayout, COLORS } from '$lib/plotTheme.js';
+  import type { SampleQCMetrics } from '$lib/types.js';
+
+  interface Props {
+    qcMetrics: SampleQCMetrics[];
+    /** Sequencing depth is only meaningful for raw counts. */
+    isRawCounts: boolean;
+  }
+
+  let { qcMetrics, isRawCounts }: Props = $props();
+
+  const sorted = $derived([...qcMetrics].sort((a, b) => b.totalReads - a.totalReads));
+  const median = $derived(sorted[Math.floor(sorted.length / 2)]?.totalReads ?? 0);
+
+  const stats = $derived((() => {
+    if (qcMetrics.length === 0) return null;
+    const reads = qcMetrics.map(m => m.totalReads);
+    const min = Math.min(...reads);
+    const max = Math.max(...reads);
+    const mean = reads.reduce((a, b) => a + b, 0) / reads.length;
+    const cv = mean > 0 ? (Math.sqrt(reads.reduce((s, r) => s + (r - mean) ** 2, 0) / reads.length) / mean) * 100 : 0;
+    return { min, max, cv, nLow: reads.filter(r => r < median * 0.5).length };
+  })());
+
+  const data: Data[] = $derived([{
+    type: 'bar',
+    x: sorted.map(m => m.sampleName),
+    y: sorted.map(m => m.totalReads),
+    marker: {
+      color: sorted.map(m => (m.totalReads < median * 0.5 ? COLORS.error : COLORS.primary)),
+      opacity: 0.85,
+      line: { width: 0 }
+    },
+    hovertemplate: '<b>%{x}</b><br>Reads: %{y:,.0f}<extra></extra>',
+    name: 'Total Reads'
+  }]);
+
+  const layout = $derived(themedLayout({
+    xaxis: { title: { text: 'Sample' }, tickangle: -45, automargin: true, tickfont: { color: COLORS.onSurfaceVariant, size: 10 } },
+    yaxis: { title: { text: 'Total Reads' } },
+    shapes: median > 0 ? [{
+      type: 'line' as const, x0: -0.5, x1: sorted.length - 0.5, y0: median, y1: median,
+      line: { color: COLORS.tertiary, width: 1.5, dash: 'dot' as const }
+    }] : [],
+    annotations: median > 0 ? [{
+      x: sorted.length * 0.98, y: median, xref: 'x' as const, yref: 'y' as const,
+      text: `Median: ${median.toLocaleString()}`, showarrow: false,
+      font: { color: COLORS.tertiary, size: 10, family: 'JetBrains Mono' },
+      xanchor: 'right' as const, yanchor: 'bottom' as const
+    }] : [],
+    margin: { l: 70, r: 20, t: 10, b: 90 }
+  }));
+</script>
+
+{#if !isRawCounts}
+  <div class="rounded-lg bg-surface-container-low border-l-2 border-tertiary p-4 flex items-start gap-3">
+    <span class="material-symbols-outlined text-tertiary text-base mt-0.5">info</span>
+    <div>
+      <div class="text-sm font-semibold text-on-surface mb-1">Not applicable to relative-abundance data</div>
+      <p class="text-[12px] text-on-surface-variant leading-relaxed">
+        Sequencing depth (library size) is only meaningful for raw counts. This dataset holds
+        normalized / relative abundances, so every sample sums to the same total and read depth
+        carries no information. Use <span class="text-on-surface">Observed Taxa</span> for a richness
+        overview instead.
+      </p>
+    </div>
+  </div>
+{:else if qcMetrics.length === 0}
+  <p class="text-on-surface-variant text-sm p-4 text-center italic">No samples to display.</p>
+{:else}
+  <div class="space-y-6">
+    {#if stats}
+      <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
+        {#each [
+          { label: 'Median Depth', value: median.toLocaleString(), sub: 'reads', color: 'text-primary' },
+          { label: 'Depth Range', value: `${(stats.min/1000).toFixed(1)}k – ${(stats.max/1000).toFixed(1)}k`, sub: 'reads', color: 'text-secondary' },
+          { label: 'CV', value: `${stats.cv.toFixed(1)}%`, sub: 'library size variation', color: stats.cv > 50 ? 'text-error' : 'text-on-primary-container' },
+          { label: 'Low-depth Samples', value: stats.nLow.toString(), sub: '< 50% median', color: stats.nLow > 0 ? 'text-error' : 'text-on-primary-container' }
+        ] as stat}
+          <div class="bg-surface-container-low p-4">
+            <div class="text-[10px] uppercase tracking-widest text-on-surface-variant mb-1">{stat.label}</div>
+            <div class="text-2xl font-headline font-bold {stat.color}">{stat.value}</div>
+            <div class="text-[10px] text-on-surface-variant mt-1">{stat.sub}</div>
+          </div>
+        {/each}
+      </div>
+    {/if}
+
+    <div>
+      <PlotlyChart {data} {layout} height={280} class="w-full" />
+      <p class="text-[11px] text-on-surface-variant mt-2 italic">
+        Dashed line = median. Samples below 50% of median are flagged in <span class="text-error">error color</span>.
+      </p>
+    </div>
+  </div>
+{/if}
+
+<style>
+  .text-on-surface { color: var(--md-sys-color-on-surface); }
+  .text-on-surface-variant { color: var(--md-sys-color-on-surface-variant); }
+  .text-tertiary { color: var(--md-sys-color-tertiary); }
+  .text-error { color: var(--md-sys-color-error); }
+  .bg-surface-container-low { background-color: var(--md-sys-color-surface-container-low); }
+  .border-tertiary { border-color: var(--md-sys-color-tertiary); }
+</style>

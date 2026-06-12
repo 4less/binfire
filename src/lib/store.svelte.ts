@@ -1,28 +1,57 @@
 /**
  * Global app state using Svelte 5 runes.
- * Single source of truth for parsed data, computed results, and UI params.
+ * Single source of truth for parsed data and the modular report (blocks + filters).
  */
 import type {
   PhyloseqData,
-  SampleQCMetrics,
-  AlphaDiversityResult,
-  DistanceMatrix,
-  PCoAResult,
   ReportConfig,
-  AlphaParams,
-  BetaParams,
   AppStatus,
-  ModuleConfig
+  ReportBlock,
+  TextBlock,
+  PlotBlock,
+  PlotType,
+  PlotParams,
+  SampleFilter,
+  TaxonFilter,
+  SavedFilter
 } from './types.js';
 
-import {
-  computeSampleQC,
-  computeAlphaDiversity,
-  computeDistanceMatrix,
-  computePCoA
-} from './computations.js';
+import { collapseToLeafTaxa } from './computations.js';
+import { compute } from './compute.js';
 
-class AppStore {
+/** The full computation input for a plot block (params + resolved filters). */
+export interface BlockInput {
+  plotType: PlotType;
+  params: PlotParams;
+  sampleFilter: SavedFilter | null;
+  taxonFilter: SavedFilter | null;
+}
+
+let idCounter = 0;
+function uid(prefix = 'b'): string {
+  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID();
+  return `${prefix}_${Date.now().toString(36)}_${(idCounter++).toString(36)}`;
+}
+
+/** Default params for a freshly-added plot block of a given type. */
+function defaultPlotParams(plotType: PlotType): PlotParams {
+  const base: PlotParams = { groupBy: null, sampleFilter: null, taxonFilter: null };
+  switch (plotType) {
+    case 'alpha-diversity':
+      return { ...base, rankLevel: null, normalization: 'rarefaction', metrics: ['shannon', 'simpson', 'observed', 'chao1'] };
+    case 'beta-diversity':
+      return { ...base, rankLevel: null, normalization: 'rarefaction', distanceMetric: 'braycurtis', ordinationMethod: 'pcoa', nAxes: 3 };
+    case 'taxonomic-barplot':
+      return { ...base, rankLevel: 'Phylum', topN: 9, focusTaxa: [], summarizeOther: false };
+    case 'observed-taxa':
+      return { ...base, rankLevel: null };
+    case 'sequencing-depth':
+    default:
+      return base;
+  }
+}
+
+export class AppStore {
   // ─── Status ───────────────────────────────────────────────────────────────
   status = $state<AppStatus>('idle');
   statusMessage = $state('Ready');
@@ -32,100 +61,233 @@ class AppStore {
   phyloseqData = $state<PhyloseqData | null>(null);
   fileName = $state<string | null>(null);
 
-  // ─── Computed results (cached) ────────────────────────────────────────────
-  qcMetrics = $state<SampleQCMetrics[]>([]);
-  alphaResults = $state<AlphaDiversityResult[]>([]);
-  distanceMatrix = $state<DistanceMatrix | null>(null);
-  pcoaResult = $state<PCoAResult | null>(null);
+  // ─── Report model ───────────────────────────────────────────────────────────
+  blocks = $state<ReportBlock[]>([]);
+  sampleFilters = $state<SampleFilter[]>([]);
+  taxonFilters = $state<TaxonFilter[]>([]);
 
-  // ─── Module configuration ─────────────────────────────────────────────────
-  modules = $state<ModuleConfig[]>([
-    { id: 'qc', label: 'Quality Check', icon: 'fact_check', enabled: true, order: 0 },
-    { id: 'alpha', label: 'Alpha Diversity', icon: 'query_stats', enabled: true, order: 1 },
-    { id: 'beta', label: 'Beta Diversity', icon: 'scatter_plot', enabled: true, order: 2 }
-  ]);
-
-  // ─── Analysis parameters ──────────────────────────────────────────────────
-  alphaParams = $state<AlphaParams>({
-    metrics: ['shannon', 'simpson', 'observed', 'chao1'],
-    groupBy: null,
-    normalization: 'rarefaction'
-  });
-
-  betaParams = $state<BetaParams>({
-    distanceMetric: 'braycurtis',
-    ordinationMethod: 'pcoa',
-    colorBy: null,
-    normalization: 'rarefaction',
-    nAxes: 3
-  });
+  // ─── Apply mode (per block) ──────────────────────────────────────────────────
+  /** Committed input snapshot per plot block (JSON), used when its autoApply is off. */
+  appliedInputs = $state<Record<string, string>>({});
 
   // ─── Derived ──────────────────────────────────────────────────────────────
   get hasData(): boolean {
     return this.phyloseqData !== null;
   }
 
-  get sortedModules(): ModuleConfig[] {
-    return [...this.modules].sort((a, b) => a.order - b.order);
-  }
-
+  /** Metadata columns usable for grouping / sample filters (excludes the id column). */
   get metadataColumns(): string[] {
     const data = this.phyloseqData;
     if (!data || data.sampleData.length === 0) return [];
     return Object.keys(data.sampleData[0]).filter(k => k !== 'sample_id');
   }
 
-  // ─── Actions ──────────────────────────────────────────────────────────────
+  /** Taxonomy ranks available for aggregation — the tax_table columns that hold values. */
+  get taxonomyRanks(): string[] {
+    const data = this.phyloseqData;
+    if (!data) return [];
+    return data.ranks.filter(r => data.taxonomy.some(row => row[r] != null && row[r] !== ''));
+  }
+
+  // ─── Lifecycle ──────────────────────────────────────────────────────────────
 
   setData(data: PhyloseqData, fileName: string) {
-    this.phyloseqData = data;
+    // Collapse multi-rank (redundant per-rank) tables to leaf taxa so abundances
+    // aren't multiply-counted across ranks. No-op for already leaf-only data.
+    this.phyloseqData = collapseToLeafTaxa(data);
     this.fileName = fileName;
-    this.status = 'computing';
-    this.statusMessage = 'Running computations...';
+    // Cache the dataset in the compute worker for off-main-thread beta diversity.
+    // Snapshot to a plain object so it survives structured-clone postMessage.
+    compute.setData($state.snapshot(this.phyloseqData) as PhyloseqData);
+    if (this.blocks.length === 0) this.blocks = this.defaultBlocks();
+    this.syncAppliedInputs();
+    this.status = 'ready';
+    this.statusMessage = `Loaded ${data.nSamples} samples × ${data.nTaxa} taxa`;
+  }
 
-    // Run all computations synchronously (they're fast TypeScript)
-    try {
-      this.qcMetrics = computeSampleQC(data);
-      this.alphaResults = computeAlphaDiversity(data, this.alphaParams);
-      this.distanceMatrix = computeDistanceMatrix(data, this.betaParams);
-      this.pcoaResult = this.distanceMatrix
-        ? computePCoA(this.distanceMatrix, this.betaParams.nAxes)
-        : null;
-      this.status = 'ready';
-      this.statusMessage = `Loaded ${data.nSamples} samples × ${data.nTaxa} taxa`;
-    } catch (err) {
-      this.status = 'error';
-      this.statusMessage = `Computation error: ${err}`;
+  // ─── Apply mode (per block) ──────────────────────────────────────────────────
+
+  /** Resolve a plot block's full computation input (params + filter definitions). */
+  blockInput(block: PlotBlock): BlockInput {
+    return {
+      plotType: block.plotType,
+      params: block.params,
+      sampleFilter: this.getSampleFilter(block.params.sampleFilter),
+      taxonFilter: this.getTaxonFilter(block.params.taxonFilter)
+    };
+  }
+
+  blockInputKey(block: PlotBlock): string {
+    return JSON.stringify(this.blockInput(block));
+  }
+
+  isAutoApply(block: PlotBlock): boolean {
+    return block.autoApply !== false;
+  }
+
+  /** True when a manual block's live input differs from what's currently applied. */
+  blockIsDirty(block: PlotBlock): boolean {
+    if (this.isAutoApply(block)) return false;
+    const applied = this.appliedInputs[block.id];
+    return applied !== undefined && applied !== this.blockInputKey(block);
+  }
+
+  /** Commit a single block's current input, triggering its recompute. */
+  applyBlock(id: string) {
+    const block = this.blocks.find(b => b.id === id);
+    if (block && block.kind === 'plot') {
+      this.appliedInputs = { ...this.appliedInputs, [id]: this.blockInputKey(block) };
     }
   }
 
-  recomputeAlpha() {
-    if (!this.phyloseqData) return;
-    this.alphaResults = computeAlphaDiversity(this.phyloseqData, this.alphaParams);
-  }
-
-  recomputeBeta() {
-    if (!this.phyloseqData) return;
-    this.distanceMatrix = computeDistanceMatrix(this.phyloseqData, this.betaParams);
-    if (this.distanceMatrix) {
-      this.pcoaResult = computePCoA(this.distanceMatrix, this.betaParams.nAxes);
+  setBlockAutoApply(id: string, value: boolean) {
+    const block = this.blocks.find(b => b.id === id);
+    if (block && block.kind === 'plot') {
+      block.autoApply = value;
+      // Capture the current state as the baseline so nothing is instantly "dirty".
+      if (!value) this.applyBlock(id);
     }
   }
 
-  setAlphaParams(params: Partial<AlphaParams>) {
-    this.alphaParams = { ...this.alphaParams, ...params };
-    this.recomputeAlpha();
+  /** Ensure every manual block has a baseline snapshot (e.g. after load / new data). */
+  private syncAppliedInputs() {
+    for (const b of this.blocks) {
+      if (b.kind === 'plot' && !this.isAutoApply(b) && this.appliedInputs[b.id] === undefined) {
+        this.appliedInputs = { ...this.appliedInputs, [b.id]: this.blockInputKey(b) };
+      }
+    }
   }
 
-  setBetaParams(params: Partial<BetaParams>) {
-    this.betaParams = { ...this.betaParams, ...params };
-    this.recomputeBeta();
+  /** A sensible starter report so users see something on first load. */
+  private defaultBlocks(): ReportBlock[] {
+    const make = (b: Partial<ReportBlock> & { kind: ReportBlock['kind'] }): ReportBlock => b as ReportBlock;
+    const blocks: ReportBlock[] = [
+      make({ id: uid(), kind: 'text', order: 0, style: 'heading', content: 'Analysis Report' } as TextBlock),
+      make({ id: uid(), kind: 'plot', order: 1, plotType: 'observed-taxa', params: defaultPlotParams('observed-taxa') } as PlotBlock),
+      make({ id: uid(), kind: 'plot', order: 2, plotType: 'taxonomic-barplot', params: defaultPlotParams('taxonomic-barplot') } as PlotBlock),
+      make({ id: uid(), kind: 'plot', order: 3, plotType: 'alpha-diversity', params: defaultPlotParams('alpha-diversity') } as PlotBlock),
+      make({ id: uid(), kind: 'plot', order: 4, plotType: 'beta-diversity', params: defaultPlotParams('beta-diversity') } as PlotBlock)
+    ];
+    return blocks;
   }
 
-  toggleModule(id: ModuleConfig['id']) {
-    const mod = this.modules.find(m => m.id === id);
-    if (mod) mod.enabled = !mod.enabled;
+  // ─── Block CRUD ───────────────────────────────────────────────────────────
+
+  private renumber() {
+    this.blocks.forEach((b, i) => (b.order = i));
   }
+
+  /** Insert a new text block at `index` (default: append). */
+  addTextBlock(index?: number, style: 'heading' | 'body' = 'body') {
+    const block: TextBlock = {
+      id: uid(),
+      kind: 'text',
+      order: 0,
+      style,
+      content: ''
+    };
+    this.insertBlock(block, index);
+  }
+
+  /** Insert a new plot block at `index` (default: append). */
+  addPlotBlock(plotType: PlotType, index?: number) {
+    const block: PlotBlock = {
+      id: uid(),
+      kind: 'plot',
+      order: 0,
+      plotType,
+      params: defaultPlotParams(plotType)
+    };
+    this.insertBlock(block, index);
+  }
+
+  private insertBlock(block: ReportBlock, index?: number) {
+    const at = index === undefined ? this.blocks.length : Math.max(0, Math.min(index, this.blocks.length));
+    this.blocks.splice(at, 0, block);
+    this.renumber();
+    // New plot blocks default to auto-apply (live), so no baseline snapshot needed.
+  }
+
+  removeBlock(id: string) {
+    this.blocks = this.blocks.filter(b => b.id !== id);
+    this.renumber();
+  }
+
+  /** Move a block up (-1) or down (+1). */
+  moveBlock(id: string, dir: -1 | 1) {
+    const i = this.blocks.findIndex(b => b.id === id);
+    if (i === -1) return;
+    const j = i + dir;
+    if (j < 0 || j >= this.blocks.length) return;
+    [this.blocks[i], this.blocks[j]] = [this.blocks[j], this.blocks[i]];
+    this.renumber();
+  }
+
+  updateBlock(id: string, updates: Partial<ReportBlock>) {
+    const block = this.blocks.find(b => b.id === id);
+    if (block) Object.assign(block, updates);
+  }
+
+  /** Shallow-merge into a plot block's params. */
+  updatePlotParams(id: string, changes: Partial<PlotParams>) {
+    const block = this.blocks.find(b => b.id === id);
+    if (block && block.kind === 'plot') {
+      block.params = { ...block.params, ...changes };
+    }
+  }
+
+  // ─── Filter CRUD ──────────────────────────────────────────────────────────
+
+  private newFilter(name: string): SavedFilter {
+    return { id: uid('f'), name, conditions: [], combine: 'and' };
+  }
+
+  addSampleFilter(): SampleFilter {
+    const f = this.newFilter(`Sample filter ${this.sampleFilters.length + 1}`);
+    this.sampleFilters.push(f);
+    return f;
+  }
+
+  addTaxonFilter(): TaxonFilter {
+    const f = this.newFilter(`Taxon filter ${this.taxonFilters.length + 1}`);
+    this.taxonFilters.push(f);
+    return f;
+  }
+
+  updateSampleFilter(id: string, updates: Partial<SavedFilter>) {
+    const f = this.sampleFilters.find(x => x.id === id);
+    if (f) Object.assign(f, updates);
+  }
+
+  updateTaxonFilter(id: string, updates: Partial<SavedFilter>) {
+    const f = this.taxonFilters.find(x => x.id === id);
+    if (f) Object.assign(f, updates);
+  }
+
+  removeSampleFilter(id: string) {
+    this.sampleFilters = this.sampleFilters.filter(x => x.id !== id);
+    // Detach from any block referencing it.
+    for (const b of this.blocks) {
+      if (b.kind === 'plot' && b.params.sampleFilter === id) b.params.sampleFilter = null;
+    }
+  }
+
+  removeTaxonFilter(id: string) {
+    this.taxonFilters = this.taxonFilters.filter(x => x.id !== id);
+    for (const b of this.blocks) {
+      if (b.kind === 'plot' && b.params.taxonFilter === id) b.params.taxonFilter = null;
+    }
+  }
+
+  getSampleFilter(id: string | null | undefined): SampleFilter | null {
+    return id ? this.sampleFilters.find(f => f.id === id) ?? null : null;
+  }
+
+  getTaxonFilter(id: string | null | undefined): TaxonFilter | null {
+    return id ? this.taxonFilters.find(f => f.id === id) ?? null : null;
+  }
+
+  // ─── Misc ─────────────────────────────────────────────────────────────────
 
   setStatus(status: AppStatus, message: string) {
     this.status = status;
@@ -135,10 +297,10 @@ class AppStore {
   reset() {
     this.phyloseqData = null;
     this.fileName = null;
-    this.qcMetrics = [];
-    this.alphaResults = [];
-    this.distanceMatrix = null;
-    this.pcoaResult = null;
+    this.blocks = [];
+    this.sampleFilters = [];
+    this.taxonFilters = [];
+    this.appliedInputs = {};
     this.status = this.webrReady ? 'idle' : 'loading_webr';
     this.statusMessage = this.webrReady ? 'Ready' : 'Loading WebR...';
   }
@@ -146,21 +308,22 @@ class AppStore {
   /** Serialize config to URL-safe base64 */
   serializeConfig(): string {
     const config: ReportConfig = {
-      modules: this.modules,
-      alphaParams: this.alphaParams,
-      betaParams: this.betaParams,
-      version: 1
+      blocks: this.blocks,
+      sampleFilters: this.sampleFilters,
+      taxonFilters: this.taxonFilters,
+      version: 2
     };
-    return btoa(JSON.stringify(config));
+    return btoa(encodeURIComponent(JSON.stringify(config)));
   }
 
   /** Restore config from URL-safe base64 */
   loadConfig(encoded: string) {
     try {
-      const config: ReportConfig = JSON.parse(atob(encoded));
-      if (config.modules) this.modules = config.modules;
-      if (config.alphaParams) this.alphaParams = config.alphaParams;
-      if (config.betaParams) this.betaParams = config.betaParams;
+      const config: ReportConfig = JSON.parse(decodeURIComponent(atob(encoded)));
+      if (config.blocks) this.blocks = config.blocks;
+      if (config.sampleFilters) this.sampleFilters = config.sampleFilters;
+      if (config.taxonFilters) this.taxonFilters = config.taxonFilters;
+      this.syncAppliedInputs();
     } catch {
       // Ignore malformed config
     }

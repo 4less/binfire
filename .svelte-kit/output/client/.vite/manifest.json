@@ -1,0 +1,155 @@
+{
+  ".svelte-kit/generated/client-optimized/app.js": {
+    "file": "_app/immutable/entry/app.ftS8GXlP.js",
+    "name": "entry/app",
+    "src": ".svelte-kit/generated/client-optimized/app.js",
+    "isEntry": true,
+    "imports": [
+      "_CN0bCZeK.js",
+      "_7Wi2VJvs.js",
+      "_CuP7TCnx.js",
+      "_D0BGwyRl.js",
+      "__t17UtnB.js",
+      "_pWqFgNL2.js"
+    ],
+    "dynamicImports": [
+      ".svelte-kit/generated/client-optimized/nodes/0.js",
+      ".svelte-kit/generated/client-optimized/nodes/1.js",
+      ".svelte-kit/generated/client-optimized/nodes/2.js"
+    ]
+  },
+  ".svelte-kit/generated/client-optimized/nodes/0.js": {
+    "file": "_app/immutable/nodes/0.Dn9eKI6U.js",
+    "name": "nodes/0",
+    "src": ".svelte-kit/generated/client-optimized/nodes/0.js",
+    "isEntry": true,
+    "isDynamicEntry": true,
+    "imports": [
+      "_D0BGwyRl.js",
+      "_7Wi2VJvs.js",
+      "_pWqFgNL2.js"
+    ],
+    "css": [
+      "_app/immutable/assets/0.BNmNtH_d.css"
+    ]
+  },
+  ".svelte-kit/generated/client-optimized/nodes/1.js": {
+    "file": "_app/immutable/nodes/1.Cy0V8MKe.js",
+    "name": "nodes/1",
+    "src": ".svelte-kit/generated/client-optimized/nodes/1.js",
+    "isEntry": true,
+    "isDynamicEntry": true,
+    "imports": [
+      "_D0BGwyRl.js",
+      "_7Wi2VJvs.js",
+      "_CuP7TCnx.js",
+      "_BJhvu4Tp.js"
+    ]
+  },
+  ".svelte-kit/generated/client-optimized/nodes/2.js": {
+    "file": "_app/immutable/nodes/2.-St9e84x.js",
+    "name": "nodes/2",
+    "src": ".svelte-kit/generated/client-optimized/nodes/2.js",
+    "isEntry": true,
+    "isDynamicEntry": true,
+    "imports": [
+      "_D0BGwyRl.js",
+      "__t17UtnB.js",
+      "_7Wi2VJvs.js",
+      "_CuP7TCnx.js",
+      "_CN0bCZeK.js"
+    ],
+    "dynamicImports": [
+      "node_modules/webr/dist/webr.mjs",
+      "_59b-bV2u.js",
+      "_Boux8aPo.js"
+    ],
+    "css": [
+      "_app/immutable/assets/2.5r7j8z86.css"
+    ]
+  },
+  "_59b-bV2u.js": {
+    "file": "_app/immutable/chunks/59b-bV2u.js",
+    "name": "papaparse.min",
+    "isDynamicEntry": true,
+    "imports": [
+      "_CqkleIqs.js"
+    ]
+  },
+  "_7Wi2VJvs.js": {
+    "file": "_app/immutable/chunks/7Wi2VJvs.js",
+    "name": "runtime"
+  },
+  "_BJhvu4Tp.js": {
+    "file": "_app/immutable/chunks/BJhvu4Tp.js",
+    "name": "entry",
+    "imports": [
+      "_7Wi2VJvs.js",
+      "__t17UtnB.js"
+    ]
+  },
+  "_Boux8aPo.js": {
+    "file": "_app/immutable/chunks/Boux8aPo.js",
+    "name": "plotly.min",
+    "isDynamicEntry": true,
+    "imports": [
+      "_CqkleIqs.js"
+    ]
+  },
+  "_CN0bCZeK.js": {
+    "file": "_app/immutable/chunks/CN0bCZeK.js",
+    "name": "preload-helper",
+    "imports": [
+      "_7Wi2VJvs.js",
+      "_pWqFgNL2.js"
+    ]
+  },
+  "_CqkleIqs.js": {
+    "file": "_app/immutable/chunks/CqkleIqs.js",
+    "name": "_commonjsHelpers"
+  },
+  "_CuP7TCnx.js": {
+    "file": "_app/immutable/chunks/CuP7TCnx.js",
+    "name": "render",
+    "imports": [
+      "_7Wi2VJvs.js",
+      "_D0BGwyRl.js"
+    ]
+  },
+  "_D0BGwyRl.js": {
+    "file": "_app/immutable/chunks/D0BGwyRl.js",
+    "name": "disclose-version",
+    "imports": [
+      "_7Wi2VJvs.js"
+    ]
+  },
+  "__t17UtnB.js": {
+    "file": "_app/immutable/chunks/_t17UtnB.js",
+    "name": "index-client",
+    "imports": [
+      "_7Wi2VJvs.js"
+    ]
+  },
+  "_pWqFgNL2.js": {
+    "file": "_app/immutable/chunks/pWqFgNL2.js",
+    "name": "branches",
+    "imports": [
+      "_7Wi2VJvs.js"
+    ]
+  },
+  "node_modules/@sveltejs/kit/src/runtime/client/entry.js": {
+    "file": "_app/immutable/entry/start.D3ZcVXYW.js",
+    "name": "entry/start",
+    "src": "node_modules/@sveltejs/kit/src/runtime/client/entry.js",
+    "isEntry": true,
+    "imports": [
+      "_BJhvu4Tp.js"
+    ]
+  },
+  "node_modules/webr/dist/webr.mjs": {
+    "file": "_app/immutable/chunks/DrTIcb_O.js",
+    "name": "webr",
+    "src": "node_modules/webr/dist/webr.mjs",
+    "isDynamicEntry": true
+  }
+}

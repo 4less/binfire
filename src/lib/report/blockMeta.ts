@@ -1,0 +1,80 @@
+/** Static metadata for report blocks: labels, icons, and per-plot-type capabilities. */
+import type { PlotType } from '$lib/types.js';
+
+export interface PlotTypeMeta {
+  type: PlotType;
+  label: string;
+  icon: string;
+  desc: string;
+  /** Param panel features this plot type exposes. */
+  rank: boolean;
+  groupBy: boolean;
+  normalization: boolean;
+  metrics: boolean;
+  distance: boolean;
+  topN: boolean;
+  /** Exposes a focus-taxon selector + "summarize other" toggle. */
+  focus: boolean;
+}
+
+export const PLOT_TYPES: PlotTypeMeta[] = [
+  {
+    type: 'sequencing-depth',
+    label: 'Sequencing Depth',
+    icon: 'bar_chart',
+    desc: 'Total reads per sample (raw-count data only).',
+    rank: false, groupBy: false, normalization: false, metrics: false, distance: false, topN: false, focus: false
+  },
+  {
+    type: 'observed-taxa',
+    label: 'Observed Taxa',
+    icon: 'insights',
+    desc: 'Number of taxa with at least one read per sample.',
+    rank: true, groupBy: false, normalization: false, metrics: false, distance: false, topN: false, focus: false
+  },
+  {
+    type: 'taxonomic-barplot',
+    label: 'Taxonomic Composition',
+    icon: 'stacked_bar_chart',
+    desc: 'Stacked relative-abundance bars at a chosen rank.',
+    rank: true, groupBy: true, normalization: false, metrics: false, distance: false, topN: true, focus: true
+  },
+  {
+    type: 'alpha-diversity',
+    label: 'Alpha Diversity',
+    icon: 'query_stats',
+    desc: 'Within-sample diversity metrics, optionally grouped.',
+    rank: true, groupBy: true, normalization: true, metrics: true, distance: false, topN: false, focus: false
+  },
+  {
+    type: 'beta-diversity',
+    label: 'Beta Diversity',
+    icon: 'scatter_plot',
+    desc: 'Between-sample dissimilarity (PCoA ordination).',
+    rank: true, groupBy: true, normalization: true, metrics: false, distance: true, topN: false, focus: false
+  }
+];
+
+export const PLOT_META: Record<PlotType, PlotTypeMeta> = Object.fromEntries(
+  PLOT_TYPES.map(p => [p.type, p])
+) as Record<PlotType, PlotTypeMeta>;
+
+export const NORMALIZATION_LABELS: Record<string, string> = {
+  none: 'None (raw counts)',
+  rarefaction: 'Rarefaction',
+  relative: 'Relative Abundance',
+  clr: 'CLR (Aitchison)'
+};
+
+export const DISTANCE_LABELS: Record<string, string> = {
+  braycurtis: 'Bray-Curtis',
+  jaccard: 'Jaccard (binary)',
+  aitchison: 'Aitchison (CLR)'
+};
+
+export const ALPHA_METRIC_LABELS: Record<string, string> = {
+  shannon: "Shannon H'",
+  simpson: 'Simpson 1-D',
+  observed: 'Observed Richness',
+  chao1: 'Chao1'
+};

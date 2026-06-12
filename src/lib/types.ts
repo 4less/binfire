@@ -6,8 +6,10 @@ export interface PhyloseqData {
   nSamples: number;
   sampleNames: string[];
   taxaNames: string[];
-  /** Taxonomic ranks per taxon. Keys: Kingdom,Phylum,Class,Order,Family,Genus,Species */
+  /** Taxonomic ranks per taxon. Keys come from `ranks` (e.g. Domain..Strain or Kingdom..Species). */
   taxonomy: TaxonomyRow[];
+  /** Tax-table rank column names in hierarchical order (e.g. ['Domain','Phylum',...,'Strain']). */
+  ranks: string[];
   /** Sample metadata. Keys = column names, values = string | number */
   sampleData: SampleMetadata[];
   /** Are read counts integers (16S/WGS) or normalized? */
@@ -65,9 +67,10 @@ export interface PCoAResult {
   varianceExplained: number[];
 }
 
-/** Module types shown in the report */
+/** Module types shown in the main analysis page sidebar */
 export type ModuleId = 'qc' | 'alpha' | 'beta';
 
+/** Sidebar module configuration (main analysis page) */
 export interface ModuleConfig {
   id: ModuleId;
   label: string;
@@ -75,6 +78,107 @@ export interface ModuleConfig {
   enabled: boolean;
   order: number;
 }
+
+// ─── Report builder: blocks & filters ──────────────────────────────────────
+
+/**
+ * Taxonomic rank to aggregate to — a tax_table column name, or `null` for no
+ * aggregation (leaf/OTU level). Rank names are data-driven (e.g. MetaPhlAn uses
+ * Domain..Strain; 16S often uses Kingdom..Species), so this is a plain string.
+ */
+export type RankLevel = string | null;
+
+/** Canonical fallback rank order, used when a source provides no tax_table columns (e.g. CSV). */
+export const RANK_LEVELS: string[] = [
+  'Kingdom', 'Phylum', 'Class', 'Order', 'Family', 'Genus', 'Species'
+];
+
+/** A single filter condition: `field op value`. */
+export interface FilterCondition {
+  /** Metadata column (sample filter) or taxonomy rank (taxon filter). */
+  field: string;
+  op: 'eq' | 'neq' | 'in' | 'nin' | 'gt' | 'gte' | 'lt' | 'lte';
+  value: string | number | string[];
+}
+
+/** Named, saved filter over samples (metadata) or taxa (taxonomy). */
+export interface SavedFilter {
+  id: string;
+  name: string;
+  conditions: FilterCondition[];
+  /** How conditions combine. */
+  combine: 'and' | 'or';
+}
+export type SampleFilter = SavedFilter;
+export type TaxonFilter = SavedFilter;
+
+export type BlockKind = 'text' | 'plot' | 'table';
+
+/** Plot module a Plot block can render. */
+export type PlotType =
+  | 'sequencing-depth'
+  | 'observed-taxa'
+  | 'taxonomic-barplot'
+  | 'alpha-diversity'
+  | 'beta-diversity';
+
+/** Per-block plot parameters. Only the keys relevant to `plotType` are used. */
+export interface PlotParams {
+  /** Metadata column for grouping / coloring. */
+  groupBy?: string | null;
+  /** Taxonomic rank to aggregate to before computing. */
+  rankLevel?: RankLevel;
+  normalization?: NormalizationMethod;
+  /** Alpha only. */
+  metrics?: ('shannon' | 'simpson' | 'observed' | 'chao1')[];
+  /** Beta only. */
+  distanceMetric?: 'braycurtis' | 'jaccard' | 'aitchison';
+  ordinationMethod?: 'pcoa' | 'nmds' | 'tsne';
+  nAxes?: number;
+  /** Taxonomic barplot: number of top taxa to show before collapsing to "Other". */
+  topN?: number;
+  /** Taxonomic barplot: names (at the current rank) of taxa to highlight at the base of each bar. */
+  focusTaxa?: string[];
+  /** Taxonomic barplot: collapse every non-focus taxon into a single grey "Other" bar. */
+  summarizeOther?: boolean;
+  /** Id of a saved sample filter, or null = all samples. */
+  sampleFilter?: string | null;
+  /** Id of a saved taxon filter, or null = all taxa. */
+  taxonFilter?: string | null;
+}
+
+export interface TextBlock {
+  id: string;
+  kind: 'text';
+  order: number;
+  style: 'heading' | 'body';
+  content: string;
+}
+
+export interface PlotBlock {
+  id: string;
+  kind: 'plot';
+  order: number;
+  plotType: PlotType;
+  params: PlotParams;
+  /** Recompute live on every change (default). When false, only on a manual Apply. */
+  autoApply?: boolean;
+}
+
+export interface TableBlock {
+  id: string;
+  kind: 'table';
+  order: number;
+  tableType: 'top-taxa' | 'sample-metadata' | 'summary-stats';
+  params: {
+    rankLevel?: RankLevel;
+    sampleFilter?: string | null;
+    taxonFilter?: string | null;
+    topN?: number;
+  };
+}
+
+export type ReportBlock = TextBlock | PlotBlock | TableBlock;
 
 /** Parameters for normalization */
 export type NormalizationMethod = 'none' | 'rarefaction' | 'relative' | 'clr';
@@ -97,9 +201,9 @@ export interface BetaParams {
 
 /** Full persisted report configuration (URL-serializable) */
 export interface ReportConfig {
-  modules: ModuleConfig[];
-  alphaParams: AlphaParams;
-  betaParams: BetaParams;
+  blocks: ReportBlock[];
+  sampleFilters: SampleFilter[];
+  taxonFilters: TaxonFilter[];
   version: number;
 }
 
