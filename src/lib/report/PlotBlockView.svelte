@@ -61,6 +61,9 @@
       if (metrics.length === 0) metrics = ['shannon'];
       if (normalization === 'rarefaction') normalization = 'none';
     }
+    // CLR degenerates the alpha metrics (compositional distance transform, not
+    // an alpha normalization) — never feed it to computeAlphaDiversity.
+    if (normalization === 'clr') normalization = 'none';
     return { metrics, groupBy: params.groupBy ?? null, normalization };
   })());
 

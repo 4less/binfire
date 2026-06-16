@@ -89,3 +89,12 @@ export const ALPHA_METRIC_LABELS: Record<string, string> = {
   observed: 'Observed Richness',
   chao1: 'Chao1'
 };
+
+/** What each normalization does to the alpha-diversity metrics. Shown under the picker. */
+export const ALPHA_NORMALIZATION_EFFECTS: Record<string, string> = {
+  none: 'Metrics are computed on the values exactly as loaded.',
+  relative:
+    'Samples are scaled to proportions. Shannon and Simpson are scale-invariant, so they are identical to “None”, and Observed richness is unchanged. (Chao1 needs raw integer counts.)',
+  rarefaction:
+    'Each sample is randomly subsampled to the smallest library size to equalize sequencing depth. Affects every metric — most strongly Observed richness and Chao1; Shannon and Simpson shift as rare taxa drop out.'
+};

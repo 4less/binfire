@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { PlotBlock, NormalizationMethod, RankLevel } from '$lib/types.js';
   import type { AppStore } from '$lib/store.svelte.js';
-  import { PLOT_META, NORMALIZATION_LABELS, DISTANCE_LABELS, ALPHA_METRIC_LABELS } from './blockMeta.js';
+  import { PLOT_META, NORMALIZATION_LABELS, DISTANCE_LABELS, ALPHA_METRIC_LABELS, ALPHA_NORMALIZATION_EFFECTS } from './blockMeta.js';
   import TaxonMultiSelect from './TaxonMultiSelect.svelte';
 
   interface Props {
@@ -26,12 +26,27 @@
   // Relative-abundance input can't support rarefaction or Chao1 (both need raw
   // counts). Hide those options and coerce any stale selection to a valid one.
   const isRawCounts = $derived(store.isRawCounts);
+  const isAlpha = $derived(block.plotType === 'alpha-diversity');
+
+  // Normalization options:
+  //  - rarefaction needs raw counts (hidden for relative-abundance input)
+  //  - CLR is a compositional *distance* transform; it degenerates the alpha
+  //    metrics (zeroes Shannon/Simpson), so it's not offered for alpha diversity
+  //  - the "None" label should reflect what "no transform" actually leaves behind
   const normEntries = $derived(
-    Object.entries(NORMALIZATION_LABELS).filter(([k]) => isRawCounts || k !== 'rarefaction')
+    Object.entries(NORMALIZATION_LABELS)
+      .filter(([k]) => isRawCounts || k !== 'rarefaction')
+      .filter(([k]) => !isAlpha || k !== 'clr')
+      .map(([k, label]) =>
+        [k, k === 'none' ? (isRawCounts ? 'None (raw counts)' : 'None (relative abundance)') : label] as [string, string]
+      )
   );
-  const normValue = $derived(
-    !isRawCounts && (p.normalization ?? 'none') === 'rarefaction' ? 'none' : (p.normalization ?? 'none')
-  );
+  const normValue = $derived((() => {
+    let v = p.normalization ?? 'none';
+    if (!isRawCounts && v === 'rarefaction') v = 'none';
+    if (isAlpha && v === 'clr') v = 'none';
+    return v;
+  })());
   const metricEntries = $derived(
     Object.entries(ALPHA_METRIC_LABELS).filter(([k]) => isRawCounts || k !== 'chao1')
   );
@@ -93,6 +108,9 @@
         {#each normEntries as [key, label]}<option value={key}>{label}</option>{/each}
       </select>
     </div>
+    {#if isAlpha && ALPHA_NORMALIZATION_EFFECTS[normValue]}
+      <p class="hint sm:col-span-2">{ALPHA_NORMALIZATION_EFFECTS[normValue]}</p>
+    {/if}
   {/if}
 
   {#if meta.distance}
