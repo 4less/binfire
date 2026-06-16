@@ -6,7 +6,7 @@
  * Plain TypeScript — no WASM threads needed; a dedicated Worker is enough.
  */
 import type { PhyloseqData, BetaParams, SavedFilter, RankLevel } from './types.js';
-import { deriveView, computeDistanceMatrix, computePCoA } from './computations.js';
+import { deriveView, computeDistanceMatrix, computePCoA, computeDifferentialAbundance } from './computations.js';
 
 interface ViewSpec {
   sampleFilter: SavedFilter | null;
@@ -16,7 +16,8 @@ interface ViewSpec {
 
 type InMsg =
   | { type: 'setData'; id: number; data: PhyloseqData }
-  | { type: 'beta'; id: number; viewSpec: ViewSpec; betaParams: BetaParams };
+  | { type: 'beta'; id: number; viewSpec: ViewSpec; betaParams: BetaParams }
+  | { type: 'diff'; id: number; viewSpec: ViewSpec; groupBy: string };
 
 let dataset: PhyloseqData | null = null;
 
@@ -55,6 +56,20 @@ self.onmessage = (e: MessageEvent<InMsg>) => {
         { id: msg.id, result },
         [dist.values.buffer, pcoa.coordinates.buffer]
       );
+    } catch (err) {
+      (self as unknown as Worker).postMessage({ id: msg.id, error: String(err) });
+    }
+  }
+
+  if (msg.type === 'diff') {
+    try {
+      if (!dataset) {
+        (self as unknown as Worker).postMessage({ id: msg.id, result: null });
+        return;
+      }
+      const view = deriveView(dataset, msg.viewSpec);
+      const result = computeDifferentialAbundance(view, msg.groupBy);
+      (self as unknown as Worker).postMessage({ id: msg.id, result });
     } catch (err) {
       (self as unknown as Worker).postMessage({ id: msg.id, error: String(err) });
     }

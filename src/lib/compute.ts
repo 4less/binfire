@@ -4,7 +4,7 @@
  * The dataset is sent to the worker once per upload and cached there, so each
  * beta request only ships the (small) spec and gets typed-array results back.
  */
-import type { PhyloseqData, BetaParams, SavedFilter, RankLevel, DistanceMatrix, PCoAResult } from './types.js';
+import type { PhyloseqData, BetaParams, SavedFilter, RankLevel, DistanceMatrix, PCoAResult, DifferentialAbundance } from './types.js';
 
 interface ViewSpec {
   sampleFilter: SavedFilter | null;
@@ -61,6 +61,18 @@ class ComputeService {
   /** Send the dataset to the worker (copied via structured clone). Call once per upload. */
   setData(data: PhyloseqData): void {
     this.dataReady = this.call<{ ok: boolean }>({ type: 'setData', data }).then(() => undefined);
+  }
+
+  /** Run the count-free differential-abundance test off the main thread. */
+  async diff(viewSpec: ViewSpec, groupBy: string): Promise<DifferentialAbundance | null> {
+    if (this.dataReady) await this.dataReady;
+    const res = await this.call<{ result: DifferentialAbundance | null; error?: string }>({
+      type: 'diff',
+      viewSpec,
+      groupBy
+    });
+    if (res.error) throw new Error(res.error);
+    return res.result;
   }
 
   /** Compute distance matrix + PCoA off the main thread. Resolves null if < 3 samples. */

@@ -46,7 +46,7 @@ function defaultPlotParams(plotType: PlotType): PlotParams {
     case 'observed-taxa':
       return { ...base, rankLevel: null, chartStyle: 'bar', sortByGroup: false };
     case 'abundance-plot':
-      return { ...base, rankLevel: null, taxon: null, showViolin: false, logScale: false, excludeAbsent: false };
+      return { ...base, rankLevel: null, taxon: null, showViolin: false, logScale: false, excludeAbsent: false, diffAbundance: true };
     case 'sequencing-depth':
     default:
       return base;

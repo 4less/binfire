@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { PlotBlock, AlphaParams, BetaParams, PhyloseqData } from '$lib/types.js';
+  import type { PlotBlock, AlphaParams, BetaParams, PhyloseqData, DifferentialAbundance } from '$lib/types.js';
   import type { AppStore, BlockInput } from '$lib/store.svelte.js';
   import { deriveView, computeSampleQC, computeAlphaDiversity } from '$lib/computations.js';
   import { compute, type BetaResult } from '$lib/compute.js';
@@ -104,6 +104,30 @@
     return () => { cancelled = true; };
   });
 
+  // ─── Abundance plot: differential-abundance test via the compute worker ──────
+  let daResult = $state<DifferentialAbundance | null>(null);
+  let daComputing = $state(false);
+
+  $effect(() => {
+    if (block.plotType !== 'abundance-plot' || !store.phyloseqData || !(params.diffAbundance ?? true) || !params.groupBy) {
+      daResult = null;
+      daComputing = false;
+      return;
+    }
+    const spec = $state.snapshot({
+      sampleFilter: input.sampleFilter,
+      taxonFilter: input.taxonFilter,
+      rankLevel: meta.rank ? params.rankLevel ?? null : null
+    });
+    const groupBy = params.groupBy;
+    let cancelled = false;
+    daComputing = true;
+    compute.diff(spec, groupBy)
+      .then(r => { if (!cancelled) { daResult = r; daComputing = false; } })
+      .catch(() => { if (!cancelled) { daResult = null; daComputing = false; } });
+    return () => { cancelled = true; };
+  });
+
   /**
    * View built from the *live* (pending) params — not the applied snapshot — so
    * the taxon picker reflects the rank/filters currently being edited even in
@@ -198,7 +222,8 @@
   {:else if block.plotType === 'abundance-plot'}
     <AbundancePlot data={view} groupBy={params.groupBy} taxon={params.taxon}
       showViolin={params.showViolin ?? false} logScale={params.logScale ?? false}
-      excludeAbsent={params.excludeAbsent ?? false} />
+      excludeAbsent={params.excludeAbsent ?? false}
+      da={daResult} daComputing={daComputing} />
   {:else if block.plotType === 'alpha-diversity'}
     <AlphaDiversity results={alphaResults} params={alphaParams} phyloseqData={view} />
   {:else if block.plotType === 'beta-diversity'}

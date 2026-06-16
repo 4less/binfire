@@ -15,8 +15,11 @@ import type {
   BetaParams,
   SavedFilter,
   FilterCondition,
-  RankLevel
+  RankLevel,
+  TaxonDA,
+  DifferentialAbundance
 } from './types.js';
+import { mannWhitneyU, kruskalWallis, benjaminiHochberg } from './stats.js';
 
 // ─── Normalization ────────────────────────────────────────────────────────────
 
@@ -242,6 +245,125 @@ export function computeAlphaDiversity(
     });
   }
   return results;
+}
+
+// ─── Differential Abundance (compositional, count-free) ───────────────────────
+
+/** Median of a numeric array (does not mutate the input). */
+function median(values: number[]): number {
+  if (values.length === 0) return 0;
+  const s = [...values].sort((a, b) => a - b);
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+}
+
+/**
+ * Per-sample centered log-ratio appropriate for compositional (relative or
+ * count) data: zeros are replaced by half the smallest non-zero value in the
+ * matrix, then each sample is log-transformed and centered on its geometric
+ * mean. Unlike `clrTransform`, the pseudocount is data-driven rather than a
+ * fixed 0.5, so it stays sane for proportions.
+ */
+function clrCompositional(data: PhyloseqData): Float64Array {
+  let minNonZero = Infinity;
+  for (let i = 0; i < data.otuMatrix.length; i++) {
+    const v = data.otuMatrix[i];
+    if (v > 0 && v < minNonZero) minNonZero = v;
+  }
+  const delta = Number.isFinite(minNonZero) ? minNonZero / 2 : 1e-6;
+
+  const out = new Float64Array(data.nTaxa * data.nSamples);
+  const logs = new Float64Array(data.nTaxa);
+  for (let s = 0; s < data.nSamples; s++) {
+    let logSum = 0;
+    for (let t = 0; t < data.nTaxa; t++) {
+      const raw = data.otuMatrix[t * data.nSamples + s];
+      const lv = Math.log(raw > 0 ? raw : delta);
+      logs[t] = lv;
+      logSum += lv;
+    }
+    const geoMean = logSum / data.nTaxa;
+    for (let t = 0; t < data.nTaxa; t++) out[t * data.nSamples + s] = logs[t] - geoMean;
+  }
+  return out;
+}
+
+/**
+ * Count-free differential abundance: CLR-transform the table, then test each
+ * taxon across the groups defined by `groupBy` — Wilcoxon rank-sum for two
+ * groups, Kruskal-Wallis for more — and Benjamini-Hochberg adjust across taxa.
+ *
+ * Works on relative-abundance data where ALDEx2/ANCOM-BC (which require counts)
+ * cannot be applied. Not those methods — report it as "CLR + Wilcoxon/KW, BH".
+ */
+export function computeDifferentialAbundance(
+  data: PhyloseqData,
+  groupBy: string
+): DifferentialAbundance {
+  // Bucket sample indices by group.
+  const groupMap = new Map<string, number[]>();
+  for (let j = 0; j < data.nSamples; j++) {
+    const g = data.sampleData[j]?.[groupBy]?.toString() ?? 'Unknown';
+    if (!groupMap.has(g)) groupMap.set(g, []);
+    groupMap.get(g)!.push(j);
+  }
+  const groups = [...groupMap.keys()];
+
+  if (groups.length < 2) {
+    return { test: null, groups, byTaxon: new Map(), note: 'Differential abundance needs at least two groups.' };
+  }
+  if ([...groupMap.values()].some(idx => idx.length < 2)) {
+    return { test: null, groups, byTaxon: new Map(), note: 'Each group needs at least two samples.' };
+  }
+
+  const test = groups.length === 2 ? 'wilcoxon' : 'kruskal-wallis';
+  const groupIdx = groups.map(g => groupMap.get(g)!);
+  const clr = clrCompositional(data);
+
+  const pValues = new Array<number>(data.nTaxa);
+  const partial = new Array<{ statistic: number; effectSize: number; direction: string | null; medians: Record<string, number> }>(data.nTaxa);
+
+  for (let t = 0; t < data.nTaxa; t++) {
+    const base = t * data.nSamples;
+    const perGroup: number[][] = [];
+    const medians: Record<string, number> = {};
+    for (let gi = 0; gi < groups.length; gi++) {
+      const idx = groupIdx[gi];
+      const vals = new Array<number>(idx.length);
+      for (let k = 0; k < idx.length; k++) vals[k] = clr[base + idx[k]];
+      perGroup.push(vals);
+      medians[groups[gi]] = median(vals);
+    }
+
+    if (test === 'wilcoxon') {
+      const { statistic, pValue } = mannWhitneyU(perGroup[0], perGroup[1]);
+      const effectSize = medians[groups[1]] - medians[groups[0]];
+      pValues[t] = pValue;
+      partial[t] = { statistic, effectSize, direction: effectSize >= 0 ? groups[1] : groups[0], medians };
+    } else {
+      const { statistic, pValue } = kruskalWallis(perGroup);
+      const direction = groups.reduce((a, b) => (medians[b] > medians[a] ? b : a), groups[0]);
+      pValues[t] = pValue;
+      partial[t] = { statistic, effectSize: 0, direction, medians };
+    }
+  }
+
+  const qValues = benjaminiHochberg(pValues);
+  const byTaxon = new Map<string, TaxonDA>();
+  for (let t = 0; t < data.nTaxa; t++) {
+    const p = partial[t];
+    byTaxon.set(data.taxaNames[t], {
+      taxon: data.taxaNames[t],
+      pValue: pValues[t],
+      qValue: qValues[t],
+      statistic: p.statistic,
+      effectSize: p.effectSize,
+      direction: p.direction,
+      groupMedians: p.medians
+    });
+  }
+
+  return { test, groups, byTaxon, note: null };
 }
 
 // ─── Beta Diversity ───────────────────────────────────────────────────────────

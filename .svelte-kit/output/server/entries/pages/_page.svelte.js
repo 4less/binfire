@@ -223,12 +223,13 @@ function shannon(counts) {
 function simpson(counts) {
   let total = 0;
   for (let i = 0; i < counts.length; i++) total += counts[i];
-  if (total <= 1) return 0;
+  if (total <= 0) return 0;
   let sumSquares = 0;
   for (let i = 0; i < counts.length; i++) {
-    sumSquares += counts[i] * (counts[i] - 1);
+    const p = counts[i] / total;
+    sumSquares += p * p;
   }
-  return 1 - sumSquares / (total * (total - 1));
+  return 1 - sumSquares;
 }
 function observedRichness(counts) {
   let obs = 0;
@@ -453,6 +454,17 @@ class ComputeService {
   setData(data) {
     this.dataReady = this.call({ type: "setData", data }).then(() => void 0);
   }
+  /** Run the count-free differential-abundance test off the main thread. */
+  async diff(viewSpec, groupBy) {
+    if (this.dataReady) await this.dataReady;
+    const res = await this.call({
+      type: "diff",
+      viewSpec,
+      groupBy
+    });
+    if (res.error) throw new Error(res.error);
+    return res.result;
+  }
   /** Compute distance matrix + PCoA off the main thread. Resolves null if < 3 samples. */
   async beta(viewSpec, betaParams) {
     if (this.dataReady) await this.dataReady;
@@ -522,7 +534,8 @@ function defaultPlotParams(plotType) {
         taxon: null,
         showViolin: false,
         logScale: false,
-        excludeAbsent: false
+        excludeAbsent: false,
+        diffAbundance: true
       };
     case "sequencing-depth":
     default:
@@ -547,6 +560,14 @@ class AppStore {
   // ─── Derived ──────────────────────────────────────────────────────────────
   get hasData() {
     return this.phyloseqData !== null;
+  }
+  /**
+   * Whether the loaded matrix holds raw integer counts. False for
+   * relative-abundance input, which makes rarefaction and Chao1 invalid.
+   * Defaults to true when no data is loaded.
+   */
+  get isRawCounts() {
+    return this.phyloseqData?.isRawCounts ?? true;
   }
   /** Metadata columns usable for grouping / sample filters (excludes the id column). */
   get metadataColumns() {
@@ -884,6 +905,11 @@ const ALPHA_METRIC_LABELS = {
   simpson: "Simpson 1-D",
   observed: "Observed Richness",
   chao1: "Chao1"
+};
+const ALPHA_NORMALIZATION_EFFECTS = {
+  none: "Metrics are computed on the values exactly as loaded.",
+  relative: "Samples are scaled to proportions. Shannon and Simpson are scale-invariant, so they are identical to “None”, and Observed richness is unchanged. (Chao1 needs raw integer counts.)",
+  rarefaction: "Each sample is randomly subsampled to the smallest library size to equalize sequencing depth. Affects every metric — most strongly Observed richness and Chao1; Shannon and Simpson shift as rare taxa drop out."
 };
 function BlockInserter($$renderer, $$props) {
   $$renderer.component(($$renderer2) => {
@@ -1543,8 +1569,32 @@ function AbundancePlot($$renderer, $$props) {
       taxon = null,
       showViolin = false,
       logScale = false,
-      excludeAbsent = false
+      excludeAbsent = false,
+      da = null,
+      daComputing = false
     } = $$props;
+    const fmtP = (p) => p < 1e-3 ? p.toExponential(1) : p.toFixed(3);
+    const daSummary = derived(() => (() => {
+      if (!groupBy) return null;
+      if (daComputing) return {
+        text: "Computing differential abundance…",
+        sig: false,
+        muted: true
+      };
+      if (!da) return null;
+      if (da.note) return { text: da.note, sig: false, muted: true };
+      const r = taxon ? da.byTaxon.get(taxon) : null;
+      if (!r) return null;
+      const sig = r.qValue < 0.05;
+      const label = da.test === "wilcoxon" ? "CLR · Wilcoxon rank-sum" : "CLR · Kruskal–Wallis";
+      const stat = da.test === "wilcoxon" ? `Δ CLR = ${r.effectSize >= 0 ? "+" : ""}${r.effectSize.toFixed(2)}` : `H = ${r.statistic.toFixed(2)}`;
+      const dir = r.direction ? ` · higher in ${r.direction}` : "";
+      return {
+        text: `${label}: ${stat}${dir} · p = ${fmtP(r.pValue)}, q = ${fmtP(r.qValue)} ${sig ? "(significant, q<0.05)" : "(n.s.)"}`,
+        sig,
+        muted: false
+      };
+    })());
     const taxonIdx = derived(() => taxon ? data.taxaNames.indexOf(taxon) : -1);
     const rawValues = derived(() => (() => {
       if (taxonIdx() < 0) return [];
@@ -1645,6 +1695,13 @@ function AbundancePlot($$renderer, $$props) {
     } else {
       $$renderer2.push("<!--[-1-->");
       $$renderer2.push(`<div><h4 class="text-xs font-bold uppercase tracking-widest text-on-surface-variant mb-1 svelte-6j9x9m">${escape_html(taxon)}</h4> `);
+      if (daSummary()) {
+        $$renderer2.push("<!--[0-->");
+        $$renderer2.push(`<p${attr_class(`da-summary mb-2 ${stringify(daSummary().muted ? "muted" : daSummary().sig ? "sig" : "ns")}`, "svelte-6j9x9m")}>${escape_html(daSummary().text)}</p>`);
+      } else {
+        $$renderer2.push("<!--[-1-->");
+      }
+      $$renderer2.push(`<!--]--> `);
       PlotlyChart($$renderer2, {
         data: traces(),
         layout: layout(),
@@ -1863,6 +1920,20 @@ function PlotParamsPanel($$renderer, $$props) {
       store2.updatePlotParams(block.id, changes);
     }
     const selectedMetric = derived(() => p().metrics?.[0] ?? "shannon");
+    const isRawCounts = derived(() => store2.isRawCounts);
+    const isAlpha = derived(() => block.plotType === "alpha-diversity");
+    const normEntries = derived(() => Object.entries(NORMALIZATION_LABELS).filter(([k]) => isRawCounts() || k !== "rarefaction").filter(([k]) => !isAlpha() || k !== "clr").map(([k, label]) => [
+      k,
+      k === "none" ? isRawCounts() ? "None (raw counts)" : "None (relative abundance)" : label
+    ]));
+    const normValue = derived(() => (() => {
+      let v = p().normalization ?? "none";
+      if (!isRawCounts() && v === "rarefaction") v = "none";
+      if (isAlpha() && v === "clr") v = "none";
+      return v;
+    })());
+    const metricEntries = derived(() => Object.entries(ALPHA_METRIC_LABELS).filter(([k]) => isRawCounts() || k !== "chao1"));
+    const metricValue = derived(() => !isRawCounts() && selectedMetric() === "chao1" ? "shannon" : selectedMetric());
     $$renderer2.push(`<div class="params-panel grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4 p-4 mb-4 bg-surface-container-low rounded-lg border border-outline-variant/20 svelte-dmhdz7"><div class="apply-row sm:col-span-2 flex items-center justify-between pb-3 border-b border-outline-variant/20"><label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant svelte-dmhdz7"${attr("for", `auto-${stringify(block.id)}`)}><input${attr("id", `auto-${stringify(block.id)}`)} type="checkbox"${attr("checked", store2.isAutoApply(block), true)}/> Auto-apply changes</label> `);
     if (!store2.isAutoApply(block)) {
       $$renderer2.push("<!--[0-->");
@@ -1938,12 +2009,12 @@ function PlotParamsPanel($$renderer, $$props) {
         {
           id: `norm-${stringify(block.id)}`,
           class: "select-field",
-          value: p().normalization ?? "none",
+          value: normValue(),
           onchange: (e) => set({ normalization: e.target.value })
         },
         ($$renderer3) => {
           $$renderer3.push(`<!--[-->`);
-          const each_array_2 = ensure_array_like(Object.entries(NORMALIZATION_LABELS));
+          const each_array_2 = ensure_array_like(normEntries());
           for (let $$index_2 = 0, $$length = each_array_2.length; $$index_2 < $$length; $$index_2++) {
             let [key, label] = each_array_2[$$index_2];
             $$renderer3.option({ value: key }, ($$renderer4) => {
@@ -1953,7 +2024,14 @@ function PlotParamsPanel($$renderer, $$props) {
           $$renderer3.push(`<!--]-->`);
         }
       );
-      $$renderer2.push(`</div>`);
+      $$renderer2.push(`</div> `);
+      if (isAlpha() && ALPHA_NORMALIZATION_EFFECTS[normValue()]) {
+        $$renderer2.push("<!--[0-->");
+        $$renderer2.push(`<p class="hint sm:col-span-2 svelte-dmhdz7">${escape_html(ALPHA_NORMALIZATION_EFFECTS[normValue()])}</p>`);
+      } else {
+        $$renderer2.push("<!--[-1-->");
+      }
+      $$renderer2.push(`<!--]-->`);
     } else {
       $$renderer2.push("<!--[-1-->");
     }
@@ -2032,7 +2110,14 @@ function PlotParamsPanel($$renderer, $$props) {
         onChange: (v) => set({ taxon: v.length ? v[v.length - 1] : null }),
         placeholder: "Search for a taxon to plot…"
       });
-      $$renderer2.push(`<!----></div> <div class="checkbox-row sm:col-span-2 flex flex-wrap gap-x-6 gap-y-2"><label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant svelte-dmhdz7"${attr("for", `violin-${stringify(block.id)}`)}><input${attr("id", `violin-${stringify(block.id)}`)} type="checkbox"${attr("checked", p().showViolin ?? false, true)}/> Overlay violin plot</label> <label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant svelte-dmhdz7"${attr("for", `log-${stringify(block.id)}`)}><input${attr("id", `log-${stringify(block.id)}`)} type="checkbox"${attr("checked", p().logScale ?? false, true)}/> Log10 y-axis</label> <label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant svelte-dmhdz7"${attr("for", `absent-${stringify(block.id)}`)}><input${attr("id", `absent-${stringify(block.id)}`)} type="checkbox"${attr("checked", p().excludeAbsent ?? false, true)}/> Exclude absent taxa</label></div>`);
+      $$renderer2.push(`<!----></div> <div class="checkbox-row sm:col-span-2 flex flex-wrap gap-x-6 gap-y-2"><label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant svelte-dmhdz7"${attr("for", `violin-${stringify(block.id)}`)}><input${attr("id", `violin-${stringify(block.id)}`)} type="checkbox"${attr("checked", p().showViolin ?? false, true)}/> Overlay violin plot</label> <label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant svelte-dmhdz7"${attr("for", `log-${stringify(block.id)}`)}><input${attr("id", `log-${stringify(block.id)}`)} type="checkbox"${attr("checked", p().logScale ?? false, true)}/> Log10 y-axis</label> <label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant svelte-dmhdz7"${attr("for", `absent-${stringify(block.id)}`)}><input${attr("id", `absent-${stringify(block.id)}`)} type="checkbox"${attr("checked", p().excludeAbsent ?? false, true)}/> Exclude absent taxa</label> <label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant svelte-dmhdz7"${attr("for", `da-${stringify(block.id)}`)}><input${attr("id", `da-${stringify(block.id)}`)} type="checkbox"${attr("checked", p().diffAbundance ?? true, true)}/> Differential abundance test</label></div> `);
+      if (p().diffAbundance ?? true) {
+        $$renderer2.push("<!--[0-->");
+        $$renderer2.push(`<p class="hint sm:col-span-2 svelte-dmhdz7">${escape_html(p().groupBy ? "" : "Pick a “Group / color by” to enable. ")}CLR transform, then Wilcoxon rank-sum (2 groups) or Kruskal–Wallis (3+), with Benjamini–Hochberg FDR across taxa — a count-free alternative to ALDEx2 / ANCOM-BC, valid for relative-abundance data.</p>`);
+      } else {
+        $$renderer2.push("<!--[-1-->");
+      }
+      $$renderer2.push(`<!--]-->`);
     } else {
       $$renderer2.push("<!--[-1-->");
     }
@@ -2044,12 +2129,12 @@ function PlotParamsPanel($$renderer, $$props) {
         {
           id: `metric-${stringify(block.id)}`,
           class: "select-field",
-          value: selectedMetric(),
+          value: metricValue(),
           onchange: (e) => set({ metrics: [e.target.value] })
         },
         ($$renderer3) => {
           $$renderer3.push(`<!--[-->`);
-          const each_array_4 = ensure_array_like(Object.entries(ALPHA_METRIC_LABELS));
+          const each_array_4 = ensure_array_like(metricEntries());
           for (let $$index_4 = 0, $$length = each_array_4.length; $$index_4 < $$length; $$index_4++) {
             let [key, label] = each_array_4[$$index_4];
             $$renderer3.option({ value: key }, ($$renderer4) => {
@@ -2060,6 +2145,14 @@ function PlotParamsPanel($$renderer, $$props) {
         }
       );
       $$renderer2.push(`</div>`);
+    } else {
+      $$renderer2.push("<!--[-1-->");
+    }
+    $$renderer2.push(`<!--]--> `);
+    if ((meta().metrics || meta().normalization) && !isRawCounts()) {
+      $$renderer2.push("<!--[0-->");
+      $$renderer2.push(`<p class="hint sm:col-span-2 svelte-dmhdz7">Relative-abundance data detected — rarefaction and Chao1 are unavailable (both require raw counts).
+      Shannon and Simpson are computed from proportions.</p>`);
     } else {
       $$renderer2.push("<!--[-1-->");
     }
@@ -2142,20 +2235,39 @@ function PlotBlockView($$renderer, $$props) {
         rankLevel: meta().rank ? params().rankLevel ?? null : null
       });
     })());
-    const alphaParams = derived(() => ({
-      metrics: params().metrics ?? ["shannon", "simpson", "observed", "chao1"],
-      groupBy: params().groupBy ?? null,
-      normalization: params().normalization ?? "none"
-    }));
+    const isRawCounts = derived(() => view()?.isRawCounts ?? true);
+    const alphaParams = derived(() => (() => {
+      let metrics = params().metrics ?? ["shannon"];
+      let normalization = params().normalization ?? "none";
+      if (!isRawCounts()) {
+        metrics = metrics.filter((m) => m !== "chao1");
+        if (metrics.length === 0) metrics = ["shannon"];
+        if (normalization === "rarefaction") normalization = "none";
+      }
+      if (normalization === "clr") normalization = "none";
+      return { metrics, groupBy: params().groupBy ?? null, normalization };
+    })());
     const qcMetrics = derived(() => view() && (block.plotType === "sequencing-depth" || block.plotType === "observed-taxa") ? computeSampleQC(view()) : []);
     const alphaResults = derived(() => view() && block.plotType === "alpha-diversity" ? computeAlphaDiversity(view(), alphaParams()) : []);
+    let daResult = null;
+    let daComputing = false;
+    const pickerView = derived(() => (() => {
+      const data = store2.phyloseqData;
+      if (!data || block.plotType !== "taxonomic-barplot" && block.plotType !== "abundance-plot") return null;
+      const live = store2.blockInput(block);
+      return deriveView(data, {
+        sampleFilter: live.sampleFilter,
+        taxonFilter: live.taxonFilter,
+        rankLevel: meta().rank ? live.params.rankLevel ?? null : null
+      });
+    })());
     const focusOptions = derived(() => (() => {
-      if (!view() || block.plotType !== "taxonomic-barplot" && block.plotType !== "abundance-plot") return [];
-      const { nTaxa, nSamples, otuMatrix } = view();
+      if (!pickerView()) return [];
+      const { nTaxa, nSamples, otuMatrix } = pickerView();
       const sums = Array.from({ length: nTaxa }, (_, t) => {
         let s = 0;
         for (let j = 0; j < nSamples; j++) s += otuMatrix[t * nSamples + j];
-        return { name: view().taxaNames[t], sum: s };
+        return { name: pickerView().taxaNames[t], sum: s };
       });
       return sums.sort((a, b) => b.sum - a.sum).map((x) => x.name);
     })());
@@ -2237,7 +2349,9 @@ function PlotBlockView($$renderer, $$props) {
         taxon: params().taxon,
         showViolin: params().showViolin ?? false,
         logScale: params().logScale ?? false,
-        excludeAbsent: params().excludeAbsent ?? false
+        excludeAbsent: params().excludeAbsent ?? false,
+        da: daResult,
+        daComputing
       });
     } else if (block.plotType === "alpha-diversity") {
       $$renderer2.push("<!--[6-->");

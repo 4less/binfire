@@ -2,7 +2,7 @@
   import type { Data } from 'plotly.js';
   import PlotlyChart from './PlotlyChart.svelte';
   import { themedLayout, COLORS, CATEGORICAL_PALETTE } from '../plotTheme.js';
-  import type { PhyloseqData } from '../types.js';
+  import type { PhyloseqData, DifferentialAbundance } from '../types.js';
 
   interface Props {
     data: PhyloseqData;
@@ -16,6 +16,9 @@
     logScale?: boolean;
     /** Drop absent (zero) samples instead of using a pseudocount. */
     excludeAbsent?: boolean;
+    /** Differential-abundance result (CLR + Wilcoxon/Kruskal-Wallis, BH-FDR). */
+    da?: DifferentialAbundance | null;
+    daComputing?: boolean;
   }
 
   let {
@@ -24,8 +27,33 @@
     taxon = null,
     showViolin = false,
     logScale = false,
-    excludeAbsent = false
+    excludeAbsent = false,
+    da = null,
+    daComputing = false
   }: Props = $props();
+
+  const fmtP = (p: number) => (p < 0.001 ? p.toExponential(1) : p.toFixed(3));
+
+  /** Differential-abundance summary line for the selected taxon. */
+  const daSummary = $derived((() => {
+    if (!groupBy) return null;
+    if (daComputing) return { text: 'Computing differential abundance…', sig: false, muted: true };
+    if (!da) return null;
+    if (da.note) return { text: da.note, sig: false, muted: true };
+    const r = taxon ? da.byTaxon.get(taxon) : null;
+    if (!r) return null;
+    const sig = r.qValue < 0.05;
+    const label = da.test === 'wilcoxon' ? 'CLR · Wilcoxon rank-sum' : 'CLR · Kruskal–Wallis';
+    const stat = da.test === 'wilcoxon'
+      ? `Δ CLR = ${r.effectSize >= 0 ? '+' : ''}${r.effectSize.toFixed(2)}`
+      : `H = ${r.statistic.toFixed(2)}`;
+    const dir = r.direction ? ` · higher in ${r.direction}` : '';
+    return {
+      text: `${label}: ${stat}${dir} · p = ${fmtP(r.pValue)}, q = ${fmtP(r.qValue)} ${sig ? '(significant, q<0.05)' : '(n.s.)'}`,
+      sig,
+      muted: false
+    };
+  })());
 
   const taxonIdx = $derived(taxon ? data.taxaNames.indexOf(taxon) : -1);
 
@@ -132,6 +160,11 @@
 {:else}
   <div>
     <h4 class="text-xs font-bold uppercase tracking-widest text-on-surface-variant mb-1">{taxon}</h4>
+    {#if daSummary}
+      <p class="da-summary mb-2 {daSummary.muted ? 'muted' : daSummary.sig ? 'sig' : 'ns'}">
+        {daSummary.text}
+      </p>
+    {/if}
     <PlotlyChart data={traces} {layout} height={300} class="w-full" />
     {#if caption}
       <p class="text-[11px] text-on-surface-variant mt-2 italic">{caption}</p>
@@ -141,4 +174,26 @@
 
 <style>
   .text-on-surface-variant { color: var(--md-sys-color-on-surface-variant); }
+  .da-summary {
+    font-size: 0.6875rem;
+    line-height: 1.4;
+    padding: 0.3rem 0.6rem;
+    border-radius: 0.35rem;
+    border-left: 2px solid transparent;
+  }
+  .da-summary.sig {
+    color: var(--md-sys-color-primary);
+    background: color-mix(in srgb, var(--md-sys-color-primary) 12%, transparent);
+    border-left-color: var(--md-sys-color-primary);
+    font-weight: 600;
+  }
+  .da-summary.ns {
+    color: var(--md-sys-color-on-surface-variant);
+    background: color-mix(in srgb, var(--md-sys-color-on-surface-variant) 8%, transparent);
+    border-left-color: color-mix(in srgb, var(--md-sys-color-on-surface-variant) 50%, transparent);
+  }
+  .da-summary.muted {
+    color: var(--md-sys-color-on-surface-variant);
+    font-style: italic;
+  }
 </style>

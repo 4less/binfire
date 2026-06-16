@@ -39,6 +39,33 @@ export interface SampleQCMetrics {
   dominance: number;
 }
 
+/** Differential-abundance test result for a single taxon. */
+export interface TaxonDA {
+  taxon: string;
+  /** Raw two-sided p-value. */
+  pValue: number;
+  /** Benjamini-Hochberg FDR-adjusted p-value (across all tested taxa). */
+  qValue: number;
+  /** Test statistic — U (Wilcoxon) or H (Kruskal-Wallis). */
+  statistic: number;
+  /** 2-group: difference in median CLR (second group − first). Multi-group: 0. */
+  effectSize: number;
+  /** Group with the highest median CLR, or null when untestable. */
+  direction: string | null;
+  /** Median CLR value per group. */
+  groupMedians: Record<string, number>;
+}
+
+/** Differential-abundance result across all taxa for one grouping. */
+export interface DifferentialAbundance {
+  test: 'wilcoxon' | 'kruskal-wallis' | null;
+  /** Group labels in the order tested. */
+  groups: string[];
+  byTaxon: Map<string, TaxonDA>;
+  /** Set when the test could not run (too few groups/samples). */
+  note: string | null;
+}
+
 /** Alpha diversity results per sample */
 export interface AlphaDiversityResult {
   sampleName: string;
@@ -154,6 +181,8 @@ export interface PlotParams {
   logScale?: boolean;
   /** Abundance plot: drop samples where the taxon is absent (no pseudocount). */
   excludeAbsent?: boolean;
+  /** Abundance plot: annotate the taxon with a CLR + Wilcoxon/Kruskal-Wallis (BH-FDR) test. */
+  diffAbundance?: boolean;
   /** Id of a saved sample filter, or null = all samples. */
   sampleFilter?: string | null;
   /** Id of a saved taxon filter, or null = all taxa. */

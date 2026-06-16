@@ -185,7 +185,18 @@
           onchange={(e) => set({ excludeAbsent: (e.target as HTMLInputElement).checked })} />
         Exclude absent taxa
       </label>
+      <label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant" for="da-{block.id}">
+        <input id="da-{block.id}" type="checkbox"
+          checked={p.diffAbundance ?? true}
+          onchange={(e) => set({ diffAbundance: (e.target as HTMLInputElement).checked })} />
+        Differential abundance test
+      </label>
     </div>
+    {#if (p.diffAbundance ?? true)}
+      <p class="hint sm:col-span-2">
+        {p.groupBy ? '' : 'Pick a “Group / color by” to enable. '}CLR transform, then Wilcoxon rank-sum (2 groups) or Kruskal–Wallis (3+), with Benjamini–Hochberg FDR across taxa — a count-free alternative to ALDEx2 / ANCOM-BC, valid for relative-abundance data.
+      </p>
+    {/if}
   {/if}
 
   {#if meta.metrics}
