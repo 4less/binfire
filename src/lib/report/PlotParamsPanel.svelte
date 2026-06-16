@@ -21,11 +21,7 @@
     store.updatePlotParams(block.id, changes);
   }
 
-  function toggleMetric(m: Metric) {
-    const cur = p.metrics ?? [];
-    const next = cur.includes(m) ? cur.filter(x => x !== m) : [...cur, m];
-    if (next.length) set({ metrics: next });
-  }
+  const selectedMetric = $derived((p.metrics?.[0] ?? 'shannon') as Metric);
 </script>
 
 <div class="params-panel grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4 p-4 mb-4
@@ -105,20 +101,69 @@
     </div>
   {/if}
 
-  {#if meta.metrics}
-    <div class="field sm:col-span-2">
-      <span class="label">Metrics</span>
-      <div class="flex flex-wrap gap-x-4 gap-y-1.5">
-        {#each Object.entries(ALPHA_METRIC_LABELS) as [key, label]}
-          {@const m = key as Metric}
-          <label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant" for="m-{block.id}-{m}">
-            <input id="m-{block.id}-{m}" type="checkbox"
-              checked={(p.metrics ?? []).includes(m)}
-              onchange={() => toggleMetric(m)} />
-            {label}
-          </label>
-        {/each}
+  {#if meta.chartStyle}
+    <div class="field">
+      <label for="style-{block.id}">Display as</label>
+      <select id="style-{block.id}" class="select-field"
+        value={p.chartStyle ?? 'bar'}
+        onchange={(e) => set({ chartStyle: (e.target as HTMLSelectElement).value as 'bar' | 'box' })}>
+        <option value="bar">Bar plot (per sample)</option>
+        <option value="box">Box plot (per group)</option>
+      </select>
+    </div>
+
+    {#if (p.chartStyle ?? 'bar') === 'bar' && p.groupBy}
+      <div class="checkbox-row flex items-center">
+        <label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant" for="sortgrp-{block.id}">
+          <input id="sortgrp-{block.id}" type="checkbox"
+            checked={p.sortByGroup ?? false}
+            onchange={(e) => set({ sortByGroup: (e.target as HTMLInputElement).checked })} />
+          Sort by group
+        </label>
       </div>
+    {/if}
+  {/if}
+
+  {#if meta.abundance}
+    <div class="field sm:col-span-2">
+      <span class="label">Taxon</span>
+      <TaxonMultiSelect
+        options={focusOptions}
+        selected={p.taxon ? [p.taxon] : []}
+        onChange={(v) => set({ taxon: v.length ? v[v.length - 1] : null })}
+        placeholder="Search for a taxon to plot…" />
+    </div>
+
+    <div class="checkbox-row sm:col-span-2 flex flex-wrap gap-x-6 gap-y-2">
+      <label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant" for="violin-{block.id}">
+        <input id="violin-{block.id}" type="checkbox"
+          checked={p.showViolin ?? false}
+          onchange={(e) => set({ showViolin: (e.target as HTMLInputElement).checked })} />
+        Overlay violin plot
+      </label>
+      <label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant" for="log-{block.id}">
+        <input id="log-{block.id}" type="checkbox"
+          checked={p.logScale ?? false}
+          onchange={(e) => set({ logScale: (e.target as HTMLInputElement).checked })} />
+        Log10 y-axis
+      </label>
+      <label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant" for="absent-{block.id}">
+        <input id="absent-{block.id}" type="checkbox"
+          checked={p.excludeAbsent ?? false}
+          onchange={(e) => set({ excludeAbsent: (e.target as HTMLInputElement).checked })} />
+        Exclude absent taxa
+      </label>
+    </div>
+  {/if}
+
+  {#if meta.metrics}
+    <div class="field">
+      <label for="metric-{block.id}">Metric</label>
+      <select id="metric-{block.id}" class="select-field"
+        value={selectedMetric}
+        onchange={(e) => set({ metrics: [(e.target as HTMLSelectElement).value as Metric] })}>
+        {#each Object.entries(ALPHA_METRIC_LABELS) as [key, label]}<option value={key}>{label}</option>{/each}
+      </select>
     </div>
   {/if}
 

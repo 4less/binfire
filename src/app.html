@@ -2,6 +2,10 @@
 <html lang="en" class="dark">
   <head>
     <meta charset="utf-8" />
+    <!-- Enables cross-origin isolation (SharedArrayBuffer) for WebR on hosts
+         that can't send COOP/COEP headers, e.g. GitHub Pages. No-op when the
+         server already sends them (local dev/preview). -->
+    <script src="%sveltekit.assets%/coi-serviceworker.js"></script>
     <link rel="icon" href="%sveltekit.assets%/favicon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="description" content="binfire — Metagenomics Analysis Platform" />

@@ -120,7 +120,8 @@ export type PlotType =
   | 'observed-taxa'
   | 'taxonomic-barplot'
   | 'alpha-diversity'
-  | 'beta-diversity';
+  | 'beta-diversity'
+  | 'abundance-plot';
 
 /** Per-block plot parameters. Only the keys relevant to `plotType` are used. */
 export interface PlotParams {
@@ -141,6 +142,18 @@ export interface PlotParams {
   focusTaxa?: string[];
   /** Taxonomic barplot: collapse every non-focus taxon into a single grey "Other" bar. */
   summarizeOther?: boolean;
+  /** Observed-taxa: render as one bar per sample, or a box per group. */
+  chartStyle?: 'bar' | 'box';
+  /** Observed-taxa barplot: cluster bars from the same group together. */
+  sortByGroup?: boolean;
+  /** Abundance plot: the single taxon (at the current rank) to compare across groups. */
+  taxon?: string | null;
+  /** Abundance plot: overlay a violin behind the box + points. */
+  showViolin?: boolean;
+  /** Abundance plot: log10 y-axis (zeros replaced by a pseudocount). */
+  logScale?: boolean;
+  /** Abundance plot: drop samples where the taxon is absent (no pseudocount). */
+  excludeAbsent?: boolean;
   /** Id of a saved sample filter, or null = all samples. */
   sampleFilter?: string | null;
   /** Id of a saved taxon filter, or null = all taxa. */

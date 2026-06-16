@@ -15,6 +15,10 @@ export interface PlotTypeMeta {
   topN: boolean;
   /** Exposes a focus-taxon selector + "summarize other" toggle. */
   focus: boolean;
+  /** Exposes a bar-vs-box display toggle (+ "sort by group" for the barplot). */
+  chartStyle?: boolean;
+  /** Exposes the single-taxon picker + abundance display options (violin/log/exclude-absent). */
+  abundance?: boolean;
 }
 
 export const PLOT_TYPES: PlotTypeMeta[] = [
@@ -30,7 +34,7 @@ export const PLOT_TYPES: PlotTypeMeta[] = [
     label: 'Observed Taxa',
     icon: 'insights',
     desc: 'Number of taxa with at least one read per sample.',
-    rank: true, groupBy: false, normalization: false, metrics: false, distance: false, topN: false, focus: false
+    rank: true, groupBy: true, normalization: false, metrics: false, distance: false, topN: false, focus: false, chartStyle: true
   },
   {
     type: 'taxonomic-barplot',
@@ -52,6 +56,13 @@ export const PLOT_TYPES: PlotTypeMeta[] = [
     icon: 'scatter_plot',
     desc: 'Between-sample dissimilarity (PCoA ordination).',
     rank: true, groupBy: true, normalization: true, metrics: false, distance: true, topN: false, focus: false
+  },
+  {
+    type: 'abundance-plot',
+    label: 'Abundance Plot',
+    icon: 'candlestick_chart',
+    desc: 'Abundance of a single taxon compared across groups.',
+    rank: true, groupBy: true, normalization: false, metrics: false, distance: false, topN: false, focus: false, abundance: true
   }
 ];
 

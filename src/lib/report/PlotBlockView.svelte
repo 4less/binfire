@@ -9,6 +9,7 @@
   import ObservedTaxaPlot from './ObservedTaxaPlot.svelte';
   import AlphaDiversity from '$lib/plots/AlphaDiversity.svelte';
   import BetaDiversity from '$lib/plots/BetaDiversity.svelte';
+  import AbundancePlot from '$lib/plots/AbundancePlot.svelte';
   import TaxonomicBarplot from './TaxonomicBarplot.svelte';
   import PlotParamsPanel from './PlotParamsPanel.svelte';
 
@@ -87,9 +88,9 @@
     return () => { cancelled = true; };
   });
 
-  /** Taxa names at the current rank, ordered by total abundance — feeds the focus-taxon picker. */
+  /** Taxa names at the current rank, ordered by total abundance — feeds the focus/taxon pickers. */
   const focusOptions = $derived<string[]>((() => {
-    if (!view || block.plotType !== 'taxonomic-barplot') return [];
+    if (!view || (block.plotType !== 'taxonomic-barplot' && block.plotType !== 'abundance-plot')) return [];
     const { nTaxa, nSamples, otuMatrix } = view;
     const sums = Array.from({ length: nTaxa }, (_, t) => {
       let s = 0;
@@ -103,6 +104,9 @@
   const subtitle = $derived((() => {
     const parts: string[] = [];
     if (meta.rank && params.rankLevel) parts.push(params.rankLevel);
+    if (meta.chartStyle && params.chartStyle === 'box') parts.push('box plot');
+    if (meta.abundance && params.taxon) parts.push(params.taxon);
+    if (meta.abundance && params.logScale) parts.push('log10');
     if (meta.groupBy && params.groupBy) parts.push(`grouped by ${params.groupBy}`);
     if (meta.normalization && params.normalization && params.normalization !== 'none') parts.push(params.normalization);
     if (meta.distance && params.distanceMetric) parts.push(params.distanceMetric);
@@ -150,7 +154,8 @@
   {:else if block.plotType === 'sequencing-depth'}
     <SequencingDepthPlot {qcMetrics} isRawCounts={view.isRawCounts} />
   {:else if block.plotType === 'observed-taxa'}
-    <ObservedTaxaPlot {qcMetrics} />
+    <ObservedTaxaPlot {qcMetrics} groupBy={params.groupBy} phyloseqData={view}
+      chartStyle={params.chartStyle ?? 'bar'} sortByGroup={params.sortByGroup ?? false} />
   {:else if block.plotType === 'taxonomic-barplot'}
     <TaxonomicBarplot
       data={view}
@@ -158,6 +163,10 @@
       topN={params.topN ?? 9}
       focusTaxa={params.focusTaxa}
       summarizeOther={params.summarizeOther} />
+  {:else if block.plotType === 'abundance-plot'}
+    <AbundancePlot data={view} groupBy={params.groupBy} taxon={params.taxon}
+      showViolin={params.showViolin ?? false} logScale={params.logScale ?? false}
+      excludeAbsent={params.excludeAbsent ?? false} />
   {:else if block.plotType === 'alpha-diversity'}
     <AlphaDiversity results={alphaResults} params={alphaParams} phyloseqData={view} />
   {:else if block.plotType === 'beta-diversity'}

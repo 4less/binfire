@@ -489,7 +489,7 @@ function defaultPlotParams(plotType) {
         ...base,
         rankLevel: null,
         normalization: "rarefaction",
-        metrics: ["shannon", "simpson", "observed", "chao1"]
+        metrics: ["shannon"]
       };
     case "beta-diversity":
       return {
@@ -509,7 +509,21 @@ function defaultPlotParams(plotType) {
         summarizeOther: false
       };
     case "observed-taxa":
-      return { ...base, rankLevel: null };
+      return {
+        ...base,
+        rankLevel: null,
+        chartStyle: "bar",
+        sortByGroup: false
+      };
+    case "abundance-plot":
+      return {
+        ...base,
+        rankLevel: null,
+        taxon: null,
+        showViolin: false,
+        logScale: false,
+        excludeAbsent: false
+      };
     case "sequencing-depth":
     default:
       return base;
@@ -789,12 +803,13 @@ const PLOT_TYPES = [
     icon: "insights",
     desc: "Number of taxa with at least one read per sample.",
     rank: true,
-    groupBy: false,
+    groupBy: true,
     normalization: false,
     metrics: false,
     distance: false,
     topN: false,
-    focus: false
+    focus: false,
+    chartStyle: true
   },
   {
     type: "taxonomic-barplot",
@@ -834,6 +849,20 @@ const PLOT_TYPES = [
     distance: true,
     topN: false,
     focus: false
+  },
+  {
+    type: "abundance-plot",
+    label: "Abundance Plot",
+    icon: "candlestick_chart",
+    desc: "Abundance of a single taxon compared across groups.",
+    rank: true,
+    groupBy: true,
+    normalization: false,
+    metrics: false,
+    distance: false,
+    topN: false,
+    focus: false,
+    abundance: true
   }
 ];
 const PLOT_META = Object.fromEntries(
@@ -1135,28 +1164,150 @@ function SequencingDepthPlot($$renderer, $$props) {
 }
 function ObservedTaxaPlot($$renderer, $$props) {
   $$renderer.component(($$renderer2) => {
-    let { qcMetrics } = $$props;
-    const sorted = derived(() => [...qcMetrics].sort((a, b) => b.nObservedTaxa - a.nObservedTaxa));
-    const data = derived(() => [
-      {
-        type: "bar",
-        x: sorted().map((m) => m.sampleName),
-        y: sorted().map((m) => m.nObservedTaxa),
-        marker: { color: COLORS.tertiary, opacity: 0.75, line: { width: 0 } },
-        hovertemplate: "<b>%{x}</b><br>Observed taxa: %{y}<extra></extra>",
-        name: "Observed Taxa"
+    let {
+      qcMetrics,
+      groupBy = null,
+      phyloseqData = null,
+      chartStyle = "bar",
+      sortByGroup = false
+    } = $$props;
+    const grouped = derived(() => !!(groupBy && phyloseqData));
+    const groupOf = derived(() => (() => {
+      const map = /* @__PURE__ */ new Map();
+      if (grouped()) {
+        for (let i = 0; i < phyloseqData.sampleNames.length; i++) {
+          map.set(phyloseqData.sampleNames[i], phyloseqData.sampleData[i]?.[groupBy]?.toString() ?? "Unknown");
+        }
       }
-    ]);
-    const layout = derived(() => themedLayout({
-      xaxis: {
-        title: { text: "Sample" },
-        tickangle: -45,
-        automargin: true,
-        tickfont: { color: COLORS.onSurfaceVariant, size: 10 }
-      },
-      yaxis: { title: { text: "Observed Taxa" } },
-      margin: { l: 70, r: 20, t: 10, b: 90 }
-    }));
+      return map;
+    })());
+    const sorted = derived(() => (() => {
+      const base = [...qcMetrics].sort((a, b) => b.nObservedTaxa - a.nObservedTaxa);
+      if (chartStyle === "bar" && grouped() && sortByGroup) {
+        const order = Array.from(new Set(base.map((m) => groupOf().get(m.sampleName) ?? "Unknown")));
+        return base.sort((a, b) => {
+          const ga = order.indexOf(groupOf().get(a.sampleName) ?? "Unknown");
+          const gb = order.indexOf(groupOf().get(b.sampleName) ?? "Unknown");
+          return ga - gb || b.nObservedTaxa - a.nObservedTaxa;
+        });
+      }
+      return base;
+    })());
+    const data = derived(() => (() => {
+      if (chartStyle === "box") {
+        if (!grouped()) {
+          return [
+            {
+              type: "box",
+              y: sorted().map((m) => m.nObservedTaxa),
+              name: "Observed Taxa",
+              boxpoints: "all",
+              jitter: 0.3,
+              pointpos: 0,
+              marker: {
+                color: COLORS.primary,
+                size: 5,
+                opacity: 0.7,
+                line: { color: COLORS.primaryContainer, width: 1 }
+              },
+              line: { color: COLORS.primary, width: 2 },
+              fillcolor: COLORS.primary + "20",
+              hovertemplate: "<b>%{text}</b><br>Observed taxa: %{y}<extra></extra>",
+              text: sorted().map((m) => m.sampleName)
+            }
+          ];
+        }
+        const groups2 = /* @__PURE__ */ new Map();
+        for (const m of sorted()) {
+          const g = groupOf().get(m.sampleName) ?? "Unknown";
+          if (!groups2.has(g)) groups2.set(g, { y: [], names: [] });
+          const entry = groups2.get(g);
+          entry.y.push(m.nObservedTaxa);
+          entry.names.push(m.sampleName);
+        }
+        return Array.from(groups2.entries()).map(([group, d], i) => ({
+          type: "box",
+          y: d.y,
+          name: group,
+          boxpoints: "all",
+          jitter: 0.3,
+          pointpos: 0,
+          marker: {
+            color: CATEGORICAL_PALETTE[i % CATEGORICAL_PALETTE.length],
+            size: 5,
+            opacity: 0.8,
+            line: { color: COLORS.surfaceContainerHigh, width: 1 }
+          },
+          line: {
+            color: CATEGORICAL_PALETTE[i % CATEGORICAL_PALETTE.length],
+            width: 2
+          },
+          fillcolor: CATEGORICAL_PALETTE[i % CATEGORICAL_PALETTE.length] + "20",
+          hovertemplate: `<b>%{text}</b><br>Observed taxa: %{y}<br>${groupBy}: ${group}<extra></extra>`,
+          text: d.names
+        }));
+      }
+      if (!grouped()) {
+        return [
+          {
+            type: "bar",
+            x: sorted().map((m) => m.sampleName),
+            y: sorted().map((m) => m.nObservedTaxa),
+            marker: { color: COLORS.tertiary, opacity: 0.75, line: { width: 0 } },
+            hovertemplate: "<b>%{x}</b><br>Observed taxa: %{y}<extra></extra>",
+            name: "Observed Taxa"
+          }
+        ];
+      }
+      const groups = /* @__PURE__ */ new Map();
+      for (const m of sorted()) {
+        const g = groupOf().get(m.sampleName) ?? "Unknown";
+        if (!groups.has(g)) groups.set(g, { x: [], y: [] });
+        const entry = groups.get(g);
+        entry.x.push(m.sampleName);
+        entry.y.push(m.nObservedTaxa);
+      }
+      return Array.from(groups.entries()).map(([group, d], i) => ({
+        type: "bar",
+        x: d.x,
+        y: d.y,
+        name: group,
+        marker: {
+          color: CATEGORICAL_PALETTE[i % CATEGORICAL_PALETTE.length],
+          opacity: 0.8,
+          line: { width: 0 }
+        },
+        hovertemplate: `<b>%{x}</b><br>Observed taxa: %{y}<br>${groupBy}: ${group}<extra></extra>`
+      }));
+    })());
+    const layout = derived(() => (() => {
+      if (chartStyle === "box") {
+        return themedLayout({
+          xaxis: {
+            tickfont: { color: COLORS.onSurfaceVariant, size: 11 },
+            automargin: true
+          },
+          yaxis: { title: { text: "Observed Taxa" } },
+          showlegend: grouped(),
+          margin: { l: 70, r: 20, t: 10, b: 40 }
+        });
+      }
+      return themedLayout({
+        xaxis: {
+          title: { text: "Sample" },
+          tickangle: -45,
+          automargin: true,
+          tickfont: { color: COLORS.onSurfaceVariant, size: 10 },
+          ...grouped() ? {
+            categoryorder: "array",
+            categoryarray: sorted().map((m) => m.sampleName)
+          } : {}
+        },
+        yaxis: { title: { text: "Observed Taxa" } },
+        showlegend: grouped(),
+        margin: { l: 70, r: 20, t: 10, b: 90 }
+      });
+    })());
     if (qcMetrics.length === 0) {
       $$renderer2.push("<!--[0-->");
       $$renderer2.push(`<p class="text-on-surface-variant text-sm p-4 text-center italic svelte-u13b43">No samples to display.</p>`);
@@ -1384,6 +1535,134 @@ function AlphaDiversity($$renderer, $$props) {
     $$renderer2.push(`<!--]--></div>`);
   });
 }
+function AbundancePlot($$renderer, $$props) {
+  $$renderer.component(($$renderer2) => {
+    let {
+      data,
+      groupBy = null,
+      taxon = null,
+      showViolin = false,
+      logScale = false,
+      excludeAbsent = false
+    } = $$props;
+    const taxonIdx = derived(() => taxon ? data.taxaNames.indexOf(taxon) : -1);
+    const rawValues = derived(() => (() => {
+      if (taxonIdx() < 0) return [];
+      const { nSamples } = data;
+      return Array.from({ length: nSamples }, (_, j) => data.otuMatrix[taxonIdx() * nSamples + j]);
+    })());
+    const pseudocount = derived(() => (() => {
+      let min = Infinity;
+      for (const v of rawValues()) if (v > 0 && v < min) min = v;
+      return Number.isFinite(min) ? min / 2 : 0.5;
+    })());
+    function plotted(v) {
+      if (excludeAbsent && v <= 0) return null;
+      if (logScale && v <= 0) return pseudocount();
+      return v;
+    }
+    const traces = derived(() => (() => {
+      if (taxonIdx() < 0) return [];
+      const groups = /* @__PURE__ */ new Map();
+      for (let j = 0; j < rawValues().length; j++) {
+        const y = plotted(rawValues()[j]);
+        if (y === null) continue;
+        const g = groupBy ? data.sampleData[j]?.[groupBy]?.toString() ?? "Unknown" : "All samples";
+        if (!groups.has(g)) groups.set(g, { y: [], names: [] });
+        const entry = groups.get(g);
+        entry.y.push(y);
+        entry.names.push(data.sampleNames[j]);
+      }
+      return Array.from(groups.entries()).map(([group, d], i) => {
+        const color = groupBy ? CATEGORICAL_PALETTE[i % CATEGORICAL_PALETTE.length] : COLORS.primary;
+        const common = {
+          y: d.y,
+          name: group,
+          text: d.names,
+          marker: {
+            color,
+            size: 5,
+            opacity: 0.75,
+            line: { color: COLORS.surfaceContainerHigh, width: 1 }
+          },
+          line: { color, width: 2 },
+          fillcolor: color + "20",
+          hovertemplate: `<b>%{text}</b><br>Abundance: %{y}<br>${groupBy ?? "Group"}: ${group}<extra></extra>`
+        };
+        if (showViolin) {
+          return {
+            ...common,
+            type: "violin",
+            points: "all",
+            jitter: 0.3,
+            pointpos: 0,
+            box: { visible: true },
+            meanline: { visible: false },
+            spanmode: "hard"
+          };
+        }
+        return {
+          ...common,
+          type: "box",
+          boxpoints: "all",
+          jitter: 0.3,
+          pointpos: 0
+        };
+      });
+    })());
+    const layout = derived(() => themedLayout({
+      xaxis: {
+        tickfont: { color: COLORS.onSurfaceVariant, size: 11 },
+        automargin: true
+      },
+      yaxis: {
+        title: { text: logScale ? "Abundance (log10)" : "Abundance" },
+        type: logScale ? "log" : "linear",
+        gridcolor: COLORS.outlineVariant + "40",
+        linecolor: COLORS.outlineVariant,
+        tickcolor: COLORS.outlineVariant,
+        tickfont: { color: COLORS.onSurfaceVariant, size: 11 },
+        zerolinecolor: COLORS.outlineVariant
+      },
+      showlegend: !!groupBy,
+      margin: { l: 70, r: 20, t: 10, b: 40 }
+    }));
+    const caption = derived(() => (() => {
+      const parts = [];
+      if (logScale && !excludeAbsent) parts.push(`Absent samples plotted at a pseudocount of ${pseudocount().toPrecision(3)} (½ the minimum detected abundance).`);
+      if (excludeAbsent) parts.push("Samples where the taxon is absent are excluded.");
+      return parts.join(" ");
+    })());
+    if (!taxon) {
+      $$renderer2.push("<!--[0-->");
+      $$renderer2.push(`<p class="text-on-surface-variant text-sm p-6 text-center italic svelte-6j9x9m">Select a taxon to plot its abundance.</p>`);
+    } else if (taxonIdx() < 0) {
+      $$renderer2.push("<!--[1-->");
+      $$renderer2.push(`<p class="text-on-surface-variant text-sm p-6 text-center italic svelte-6j9x9m">"${escape_html(taxon)}" is not present at this rank level or after filtering.</p>`);
+    } else if (traces().length === 0) {
+      $$renderer2.push("<!--[2-->");
+      $$renderer2.push(`<p class="text-on-surface-variant text-sm p-6 text-center italic svelte-6j9x9m">No samples to display for this taxon.</p>`);
+    } else {
+      $$renderer2.push("<!--[-1-->");
+      $$renderer2.push(`<div><h4 class="text-xs font-bold uppercase tracking-widest text-on-surface-variant mb-1 svelte-6j9x9m">${escape_html(taxon)}</h4> `);
+      PlotlyChart($$renderer2, {
+        data: traces(),
+        layout: layout(),
+        height: 300,
+        class: "w-full"
+      });
+      $$renderer2.push(`<!----> `);
+      if (caption()) {
+        $$renderer2.push("<!--[0-->");
+        $$renderer2.push(`<p class="text-[11px] text-on-surface-variant mt-2 italic svelte-6j9x9m">${escape_html(caption())}</p>`);
+      } else {
+        $$renderer2.push("<!--[-1-->");
+      }
+      $$renderer2.push(`<!--]--></div>`);
+    }
+    $$renderer2.push(`<!--]-->`);
+  });
+}
 function TaxonomicBarplot($$renderer, $$props) {
   $$renderer.component(($$renderer2) => {
     let {
@@ -1562,8 +1841,11 @@ function TaxonomicBarplot($$renderer, $$props) {
 function TaxonMultiSelect($$renderer, $$props) {
   $$renderer.component(($$renderer2) => {
     let {
+      options,
       selected,
-      placeholder = "Select…"
+      onChange,
+      placeholder = "Select…",
+      limit = 200
     } = $$props;
     $$renderer2.push(`<div class="taxon-multiselect relative"><button type="button" class="trigger select-field flex items-center justify-between gap-2 text-left"><span${attr_class(`truncate ${stringify(selected.length ? "text-on-surface" : "text-on-surface-variant/60")}`, "svelte-1s4hn0x")}>${escape_html(selected.length === 0 ? placeholder : selected.length === 1 ? selected[0] : `${selected.length} taxa selected`)}</span> <span class="material-symbols-outlined flex-shrink-0 text-on-surface-variant svelte-1s4hn0x" style="font-size:18px">${escape_html("expand_more")}</span></button> `);
     {
@@ -1574,12 +1856,13 @@ function TaxonMultiSelect($$renderer, $$props) {
 }
 function PlotParamsPanel($$renderer, $$props) {
   $$renderer.component(($$renderer2) => {
-    let { block, store: store2 } = $$props;
+    let { block, store: store2, focusOptions = [] } = $$props;
     const meta = derived(() => PLOT_META[block.plotType]);
     const p = derived(() => block.params);
     function set(changes) {
       store2.updatePlotParams(block.id, changes);
     }
+    const selectedMetric = derived(() => p().metrics?.[0] ?? "shannon");
     $$renderer2.push(`<div class="params-panel grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4 p-4 mb-4 bg-surface-container-low rounded-lg border border-outline-variant/20 svelte-dmhdz7"><div class="apply-row sm:col-span-2 flex items-center justify-between pb-3 border-b border-outline-variant/20"><label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant svelte-dmhdz7"${attr("for", `auto-${stringify(block.id)}`)}><input${attr("id", `auto-${stringify(block.id)}`)} type="checkbox"${attr("checked", store2.isAutoApply(block), true)}/> Auto-apply changes</label> `);
     if (!store2.isAutoApply(block)) {
       $$renderer2.push("<!--[0-->");
@@ -1709,16 +1992,74 @@ function PlotParamsPanel($$renderer, $$props) {
       $$renderer2.push("<!--[-1-->");
     }
     $$renderer2.push(`<!--]--> `);
+    if (meta().chartStyle) {
+      $$renderer2.push("<!--[0-->");
+      $$renderer2.push(`<div class="field svelte-dmhdz7"><label${attr("for", `style-${stringify(block.id)}`)} class="svelte-dmhdz7">Display as</label> `);
+      $$renderer2.select(
+        {
+          id: `style-${stringify(block.id)}`,
+          class: "select-field",
+          value: p().chartStyle ?? "bar",
+          onchange: (e) => set({ chartStyle: e.target.value })
+        },
+        ($$renderer3) => {
+          $$renderer3.option({ value: "bar" }, ($$renderer4) => {
+            $$renderer4.push(`Bar plot (per sample)`);
+          });
+          $$renderer3.option({ value: "box" }, ($$renderer4) => {
+            $$renderer4.push(`Box plot (per group)`);
+          });
+        }
+      );
+      $$renderer2.push(`</div> `);
+      if ((p().chartStyle ?? "bar") === "bar" && p().groupBy) {
+        $$renderer2.push("<!--[0-->");
+        $$renderer2.push(`<div class="checkbox-row flex items-center"><label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant svelte-dmhdz7"${attr("for", `sortgrp-${stringify(block.id)}`)}><input${attr("id", `sortgrp-${stringify(block.id)}`)} type="checkbox"${attr("checked", p().sortByGroup ?? false, true)}/> Sort by group</label></div>`);
+      } else {
+        $$renderer2.push("<!--[-1-->");
+      }
+      $$renderer2.push(`<!--]-->`);
+    } else {
+      $$renderer2.push("<!--[-1-->");
+    }
+    $$renderer2.push(`<!--]--> `);
+    if (meta().abundance) {
+      $$renderer2.push("<!--[0-->");
+      $$renderer2.push(`<div class="field sm:col-span-2 svelte-dmhdz7"><span class="label svelte-dmhdz7">Taxon</span> `);
+      TaxonMultiSelect($$renderer2, {
+        options: focusOptions,
+        selected: p().taxon ? [p().taxon] : [],
+        onChange: (v) => set({ taxon: v.length ? v[v.length - 1] : null }),
+        placeholder: "Search for a taxon to plot…"
+      });
+      $$renderer2.push(`<!----></div> <div class="checkbox-row sm:col-span-2 flex flex-wrap gap-x-6 gap-y-2"><label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant svelte-dmhdz7"${attr("for", `violin-${stringify(block.id)}`)}><input${attr("id", `violin-${stringify(block.id)}`)} type="checkbox"${attr("checked", p().showViolin ?? false, true)}/> Overlay violin plot</label> <label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant svelte-dmhdz7"${attr("for", `log-${stringify(block.id)}`)}><input${attr("id", `log-${stringify(block.id)}`)} type="checkbox"${attr("checked", p().logScale ?? false, true)}/> Log10 y-axis</label> <label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant svelte-dmhdz7"${attr("for", `absent-${stringify(block.id)}`)}><input${attr("id", `absent-${stringify(block.id)}`)} type="checkbox"${attr("checked", p().excludeAbsent ?? false, true)}/> Exclude absent taxa</label></div>`);
+    } else {
+      $$renderer2.push("<!--[-1-->");
+    }
+    $$renderer2.push(`<!--]--> `);
     if (meta().metrics) {
       $$renderer2.push("<!--[0-->");
-      $$renderer2.push(`<div class="field sm:col-span-2 svelte-dmhdz7"><span class="label svelte-dmhdz7">Metrics</span> <div class="flex flex-wrap gap-x-4 gap-y-1.5"><!--[-->`);
-      const each_array_4 = ensure_array_like(Object.entries(ALPHA_METRIC_LABELS));
-      for (let $$index_4 = 0, $$length = each_array_4.length; $$index_4 < $$length; $$index_4++) {
-        let [key, label] = each_array_4[$$index_4];
-        const m = key;
-        $$renderer2.push(`<label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant svelte-dmhdz7"${attr("for", `m-${stringify(block.id)}-${stringify(m)}`)}><input${attr("id", `m-${stringify(block.id)}-${stringify(m)}`)} type="checkbox"${attr("checked", (p().metrics ?? []).includes(m), true)}/> ${escape_html(label)}</label>`);
-      }
-      $$renderer2.push(`<!--]--></div></div>`);
+      $$renderer2.push(`<div class="field svelte-dmhdz7"><label${attr("for", `metric-${stringify(block.id)}`)} class="svelte-dmhdz7">Metric</label> `);
+      $$renderer2.select(
+        {
+          id: `metric-${stringify(block.id)}`,
+          class: "select-field",
+          value: selectedMetric(),
+          onchange: (e) => set({ metrics: [e.target.value] })
+        },
+        ($$renderer3) => {
+          $$renderer3.push(`<!--[-->`);
+          const each_array_4 = ensure_array_like(Object.entries(ALPHA_METRIC_LABELS));
+          for (let $$index_4 = 0, $$length = each_array_4.length; $$index_4 < $$length; $$index_4++) {
+            let [key, label] = each_array_4[$$index_4];
+            $$renderer3.option({ value: key }, ($$renderer4) => {
+              $$renderer4.push(`${escape_html(label)}`);
+            });
+          }
+          $$renderer3.push(`<!--]-->`);
+        }
+      );
+      $$renderer2.push(`</div>`);
     } else {
       $$renderer2.push("<!--[-1-->");
     }
@@ -1728,7 +2069,9 @@ function PlotParamsPanel($$renderer, $$props) {
       const focusTaxa = p().focusTaxa ?? [];
       $$renderer2.push(`<div class="field sm:col-span-2 svelte-dmhdz7"><span class="label svelte-dmhdz7">Focus taxa</span> `);
       TaxonMultiSelect($$renderer2, {
+        options: focusOptions,
         selected: focusTaxa,
+        onChange: (v) => set({ focusTaxa: v }),
         placeholder: "None — search to highlight taxa"
       });
       $$renderer2.push(`<!----></div> <div class="checkbox-row sm:col-span-2 flex items-center"><label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant svelte-dmhdz7"${attr("for", `sumother-${stringify(block.id)}`)}><input${attr("id", `sumother-${stringify(block.id)}`)} type="checkbox"${attr("checked", p().summarizeOther ?? false, true)}${attr("disabled", focusTaxa.length === 0, true)}/> Summarize other taxa as one grey bar</label></div>`);
@@ -1807,7 +2150,7 @@ function PlotBlockView($$renderer, $$props) {
     const qcMetrics = derived(() => view() && (block.plotType === "sequencing-depth" || block.plotType === "observed-taxa") ? computeSampleQC(view()) : []);
     const alphaResults = derived(() => view() && block.plotType === "alpha-diversity" ? computeAlphaDiversity(view(), alphaParams()) : []);
     const focusOptions = derived(() => (() => {
-      if (!view() || block.plotType !== "taxonomic-barplot") return [];
+      if (!view() || block.plotType !== "taxonomic-barplot" && block.plotType !== "abundance-plot") return [];
       const { nTaxa, nSamples, otuMatrix } = view();
       const sums = Array.from({ length: nTaxa }, (_, t) => {
         let s = 0;
@@ -1819,6 +2162,9 @@ function PlotBlockView($$renderer, $$props) {
     const subtitle = derived(() => (() => {
       const parts = [];
       if (meta().rank && params().rankLevel) parts.push(params().rankLevel);
+      if (meta().chartStyle && params().chartStyle === "box") parts.push("box plot");
+      if (meta().abundance && params().taxon) parts.push(params().taxon);
+      if (meta().abundance && params().logScale) parts.push("log10");
       if (meta().groupBy && params().groupBy) parts.push(`grouped by ${params().groupBy}`);
       if (meta().normalization && params().normalization && params().normalization !== "none") parts.push(params().normalization);
       if (meta().distance && params().distanceMetric) parts.push(params().distanceMetric);
@@ -1867,7 +2213,13 @@ function PlotBlockView($$renderer, $$props) {
       SequencingDepthPlot($$renderer2, { qcMetrics: qcMetrics(), isRawCounts: view().isRawCounts });
     } else if (block.plotType === "observed-taxa") {
       $$renderer2.push("<!--[3-->");
-      ObservedTaxaPlot($$renderer2, { qcMetrics: qcMetrics() });
+      ObservedTaxaPlot($$renderer2, {
+        qcMetrics: qcMetrics(),
+        groupBy: params().groupBy,
+        phyloseqData: view(),
+        chartStyle: params().chartStyle ?? "bar",
+        sortByGroup: params().sortByGroup ?? false
+      });
     } else if (block.plotType === "taxonomic-barplot") {
       $$renderer2.push("<!--[4-->");
       TaxonomicBarplot($$renderer2, {
@@ -1877,15 +2229,25 @@ function PlotBlockView($$renderer, $$props) {
         focusTaxa: params().focusTaxa,
         summarizeOther: params().summarizeOther
       });
-    } else if (block.plotType === "alpha-diversity") {
+    } else if (block.plotType === "abundance-plot") {
       $$renderer2.push("<!--[5-->");
+      AbundancePlot($$renderer2, {
+        data: view(),
+        groupBy: params().groupBy,
+        taxon: params().taxon,
+        showViolin: params().showViolin ?? false,
+        logScale: params().logScale ?? false,
+        excludeAbsent: params().excludeAbsent ?? false
+      });
+    } else if (block.plotType === "alpha-diversity") {
+      $$renderer2.push("<!--[6-->");
       AlphaDiversity($$renderer2, {
         results: alphaResults(),
         params: alphaParams(),
         phyloseqData: view()
       });
     } else if (block.plotType === "beta-diversity") {
-      $$renderer2.push("<!--[6-->");
+      $$renderer2.push("<!--[7-->");
       {
         $$renderer2.push("<!--[-1-->");
         $$renderer2.push(`<p class="text-on-surface-variant text-sm p-4 text-center italic svelte-tuigo7">Beta diversity needs at least 3 samples after filtering.</p>`);

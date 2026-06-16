@@ -38,6 +38,6 @@ declare module "$app/types" {
 		};
 		Pathname(): "/";
 		ResolvedPathname(): `${"" | `/${string}`}${ReturnType<AppTypes['Pathname']>}`;
-		Asset(): "/.nojekyll" | "/favicon.png" | string & {};
+		Asset(): "/.nojekyll" | "/coi-serviceworker.js" | "/favicon.png" | string & {};
 	}
 }

@@ -38,13 +38,15 @@ function defaultPlotParams(plotType: PlotType): PlotParams {
   const base: PlotParams = { groupBy: null, sampleFilter: null, taxonFilter: null };
   switch (plotType) {
     case 'alpha-diversity':
-      return { ...base, rankLevel: null, normalization: 'rarefaction', metrics: ['shannon', 'simpson', 'observed', 'chao1'] };
+      return { ...base, rankLevel: null, normalization: 'rarefaction', metrics: ['shannon'] };
     case 'beta-diversity':
       return { ...base, rankLevel: null, normalization: 'rarefaction', distanceMetric: 'braycurtis', ordinationMethod: 'pcoa', nAxes: 3 };
     case 'taxonomic-barplot':
       return { ...base, rankLevel: 'Phylum', topN: 9, focusTaxa: [], summarizeOther: false };
     case 'observed-taxa':
-      return { ...base, rankLevel: null };
+      return { ...base, rankLevel: null, chartStyle: 'bar', sortByGroup: false };
+    case 'abundance-plot':
+      return { ...base, rankLevel: null, taxon: null, showViolin: false, logScale: false, excludeAbsent: false };
     case 'sequencing-depth':
     default:
       return base;
