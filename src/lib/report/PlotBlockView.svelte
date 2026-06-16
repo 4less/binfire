@@ -104,14 +104,30 @@
     return () => { cancelled = true; };
   });
 
-  /** Taxa names at the current rank, ordered by total abundance — feeds the focus/taxon pickers. */
+  /**
+   * View built from the *live* (pending) params — not the applied snapshot — so
+   * the taxon picker reflects the rank/filters currently being edited even in
+   * manual-apply mode. (The plot itself still uses the applied `view`.)
+   */
+  const pickerView = $derived<PhyloseqData | null>((() => {
+    const data = store.phyloseqData;
+    if (!data || (block.plotType !== 'taxonomic-barplot' && block.plotType !== 'abundance-plot')) return null;
+    const live = store.blockInput(block);
+    return deriveView(data, {
+      sampleFilter: live.sampleFilter,
+      taxonFilter: live.taxonFilter,
+      rankLevel: meta.rank ? (live.params.rankLevel ?? null) : null
+    });
+  })());
+
+  /** Taxa names at the (pending) rank, ordered by total abundance — feeds the focus/taxon pickers. */
   const focusOptions = $derived<string[]>((() => {
-    if (!view || (block.plotType !== 'taxonomic-barplot' && block.plotType !== 'abundance-plot')) return [];
-    const { nTaxa, nSamples, otuMatrix } = view;
+    if (!pickerView) return [];
+    const { nTaxa, nSamples, otuMatrix } = pickerView;
     const sums = Array.from({ length: nTaxa }, (_, t) => {
       let s = 0;
       for (let j = 0; j < nSamples; j++) s += otuMatrix[t * nSamples + j];
-      return { name: view.taxaNames[t], sum: s };
+      return { name: pickerView.taxaNames[t], sum: s };
     });
     return sums.sort((a, b) => b.sum - a.sum).map(x => x.name);
   })());
