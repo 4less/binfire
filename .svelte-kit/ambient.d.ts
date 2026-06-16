@@ -84,7 +84,6 @@ declare module '$env/static/private' {
 	export const XDG_SESSION_CLASS: string;
 	export const USERNAME: string;
 	export const npm_config_cache: string;
-	export const BASE_PATH: string;
 	export const GNOME_DESKTOP_SESSION_ID: string;
 	export const FC_FONTATIONS: string;
 	export const WINDOWPATH: string;
@@ -270,7 +269,6 @@ declare module '$env/dynamic/private' {
 		XDG_SESSION_CLASS: string;
 		USERNAME: string;
 		npm_config_cache: string;
-		BASE_PATH: string;
 		GNOME_DESKTOP_SESSION_ID: string;
 		FC_FONTATIONS: string;
 		WINDOWPATH: string;

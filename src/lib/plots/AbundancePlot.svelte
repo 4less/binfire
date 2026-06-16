@@ -33,27 +33,14 @@
   }: Props = $props();
 
   const fmtP = (p: number) => (p < 0.001 ? p.toExponential(1) : p.toFixed(3));
+  const fmtAbund = (v: number) => (v === 0 ? '0' : v < 0.001 ? v.toExponential(1) : v.toPrecision(3));
 
-  /** Differential-abundance summary line for the selected taxon. */
-  const daSummary = $derived((() => {
-    if (!groupBy) return null;
-    if (daComputing) return { text: 'Computing differential abundance…', sig: false, muted: true };
-    if (!da) return null;
-    if (da.note) return { text: da.note, sig: false, muted: true };
-    const r = taxon ? da.byTaxon.get(taxon) : null;
-    if (!r) return null;
-    const sig = r.qValue < 0.05;
-    const label = da.test === 'wilcoxon' ? 'CLR · Wilcoxon rank-sum' : 'CLR · Kruskal–Wallis';
-    const stat = da.test === 'wilcoxon'
-      ? `Δ CLR = ${r.effectSize >= 0 ? '+' : ''}${r.effectSize.toFixed(2)}`
-      : `H = ${r.statistic.toFixed(2)}`;
-    const dir = r.direction ? ` · higher in ${r.direction}` : '';
-    return {
-      text: `${label}: ${stat}${dir} · p = ${fmtP(r.pValue)}, q = ${fmtP(r.qValue)} ${sig ? '(significant, q<0.05)' : '(n.s.)'}`,
-      sig,
-      muted: false
-    };
-  })());
+  function median(values: number[]): number {
+    if (values.length === 0) return NaN;
+    const s = [...values].sort((a, b) => a - b);
+    const m = s.length >> 1;
+    return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+  }
 
   const taxonIdx = $derived(taxon ? data.taxaNames.indexOf(taxon) : -1);
 
@@ -62,6 +49,52 @@
     if (taxonIdx < 0) return [] as number[];
     const { nSamples } = data;
     return Array.from({ length: nSamples }, (_, j) => data.otuMatrix[taxonIdx * nSamples + j]);
+  })());
+
+  /**
+   * Differential-abundance summary: an overall test line plus a per-group table
+   * (n, prevalence, median abundance, median CLR) so every group is shown — not
+   * just the most-abundant one.
+   */
+  const daStats = $derived((() => {
+    if (!groupBy) return null;
+    if (daComputing) return { state: 'computing' as const };
+    if (!da) return null;
+    if (da.note) return { state: 'note' as const, note: da.note };
+    const r = taxon ? da.byTaxon.get(taxon) : null;
+    if (!r) return null;
+
+    // Per-group raw stats for the selected taxon (all samples, incl. absent).
+    const buckets = new Map<string, number[]>(da.groups.map(g => [g, []]));
+    for (let j = 0; j < rawValues.length; j++) {
+      const g = data.sampleData[j]?.[groupBy]?.toString() ?? 'Unknown';
+      buckets.get(g)?.push(rawValues[j]);
+    }
+    const rows = da.groups.map(g => {
+      const vals = buckets.get(g) ?? [];
+      const present = vals.filter(v => v > 0).length;
+      return {
+        group: g,
+        n: vals.length,
+        prevalence: vals.length ? present / vals.length : 0,
+        medianAbundance: median(vals),
+        medianClr: r.groupMedians[g] ?? NaN,
+        isTop: g === r.direction
+      };
+    });
+
+    return {
+      state: 'ok' as const,
+      test: da.test,
+      label: da.test === 'wilcoxon' ? 'CLR · Wilcoxon rank-sum' : 'CLR · Kruskal–Wallis',
+      statText: da.test === 'wilcoxon'
+        ? `Δ CLR = ${r.effectSize >= 0 ? '+' : ''}${r.effectSize.toFixed(2)}`
+        : `H = ${r.statistic.toFixed(2)}`,
+      pValue: r.pValue,
+      qValue: r.qValue,
+      sig: r.qValue < 0.05,
+      rows
+    };
   })());
 
   /** Half the minimum detected (non-zero) abundance of this taxon — the log pseudocount. */
@@ -160,10 +193,43 @@
 {:else}
   <div>
     <h4 class="text-xs font-bold uppercase tracking-widest text-on-surface-variant mb-1">{taxon}</h4>
-    {#if daSummary}
-      <p class="da-summary mb-2 {daSummary.muted ? 'muted' : daSummary.sig ? 'sig' : 'ns'}">
-        {daSummary.text}
-      </p>
+    {#if daStats}
+      {#if daStats.state === 'computing'}
+        <p class="da-note">Computing differential abundance…</p>
+      {:else if daStats.state === 'note'}
+        <p class="da-note">{daStats.note}</p>
+      {:else if daStats.state === 'ok'}
+        <div class="da-card mb-3">
+          <div class="da-head">
+            <span class="da-label">{daStats.label}</span>
+            <span class="da-stat">{daStats.statText}</span>
+            <span class="da-p">p = {fmtP(daStats.pValue)} · q = {fmtP(daStats.qValue)}</span>
+            <span class="da-badge {daStats.sig ? 'sig' : 'ns'}">{daStats.sig ? 'q < 0.05' : 'n.s.'}</span>
+          </div>
+          <table class="da-table">
+            <thead>
+              <tr>
+                <th class="left">Group</th>
+                <th>n</th>
+                <th>Prevalence</th>
+                <th>Median abund.</th>
+                <th>Median CLR</th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each daStats.rows as row}
+                <tr class={row.isTop ? 'top' : ''}>
+                  <td class="left">{row.group}{row.isTop ? ' ▲' : ''}</td>
+                  <td>{row.n}</td>
+                  <td>{(row.prevalence * 100).toFixed(0)}%</td>
+                  <td>{fmtAbund(row.medianAbundance)}</td>
+                  <td>{Number.isNaN(row.medianClr) ? '—' : row.medianClr.toFixed(2)}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {/if}
     {/if}
     <PlotlyChart data={traces} {layout} height={300} class="w-full" />
     {#if caption}
@@ -174,26 +240,65 @@
 
 <style>
   .text-on-surface-variant { color: var(--md-sys-color-on-surface-variant); }
-  .da-summary {
+  .da-note {
     font-size: 0.6875rem;
-    line-height: 1.4;
-    padding: 0.3rem 0.6rem;
-    border-radius: 0.35rem;
-    border-left: 2px solid transparent;
-  }
-  .da-summary.sig {
-    color: var(--md-sys-color-primary);
-    background: color-mix(in srgb, var(--md-sys-color-primary) 12%, transparent);
-    border-left-color: var(--md-sys-color-primary);
-    font-weight: 600;
-  }
-  .da-summary.ns {
-    color: var(--md-sys-color-on-surface-variant);
-    background: color-mix(in srgb, var(--md-sys-color-on-surface-variant) 8%, transparent);
-    border-left-color: color-mix(in srgb, var(--md-sys-color-on-surface-variant) 50%, transparent);
-  }
-  .da-summary.muted {
-    color: var(--md-sys-color-on-surface-variant);
     font-style: italic;
+    color: var(--md-sys-color-on-surface-variant);
+    margin-bottom: 0.5rem;
   }
+  .da-card {
+    border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 40%, transparent);
+    border-radius: 0.5rem;
+    background: color-mix(in srgb, var(--md-sys-color-surface-container-low) 70%, transparent);
+    overflow: hidden;
+  }
+  .da-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem 0.9rem;
+    padding: 0.45rem 0.65rem;
+    font-size: 0.6875rem;
+    border-bottom: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 30%, transparent);
+  }
+  .da-label { font-weight: 700; color: var(--md-sys-color-on-surface); }
+  .da-stat, .da-p { color: var(--md-sys-color-on-surface-variant); font-variant-numeric: tabular-nums; }
+  .da-badge {
+    margin-left: auto;
+    padding: 0.05rem 0.4rem;
+    border-radius: 999px;
+    font-weight: 600;
+    font-size: 0.625rem;
+  }
+  .da-badge.sig {
+    color: var(--md-sys-color-primary);
+    background: color-mix(in srgb, var(--md-sys-color-primary) 16%, transparent);
+  }
+  .da-badge.ns {
+    color: var(--md-sys-color-on-surface-variant);
+    background: color-mix(in srgb, var(--md-sys-color-on-surface-variant) 12%, transparent);
+  }
+  .da-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.6875rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .da-table th, .da-table td {
+    padding: 0.3rem 0.65rem;
+    text-align: right;
+    color: var(--md-sys-color-on-surface-variant);
+  }
+  .da-table th.left, .da-table td.left { text-align: left; }
+  .da-table thead th {
+    font-weight: 600;
+    font-size: 0.625rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: color-mix(in srgb, var(--md-sys-color-on-surface-variant) 75%, transparent);
+  }
+  .da-table tbody tr:not(:last-child) td {
+    border-top: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 20%, transparent);
+  }
+  .da-table tbody tr.top td { color: var(--md-sys-color-on-surface); font-weight: 600; }
 </style>
