@@ -77,6 +77,15 @@ export class AppStore {
     return this.phyloseqData !== null;
   }
 
+  /**
+   * Whether the loaded matrix holds raw integer counts. False for
+   * relative-abundance input, which makes rarefaction and Chao1 invalid.
+   * Defaults to true when no data is loaded.
+   */
+  get isRawCounts(): boolean {
+    return this.phyloseqData?.isRawCounts ?? true;
+  }
+
   /** Metadata columns usable for grouping / sample filters (excludes the id column). */
   get metadataColumns(): string[] {
     const data = this.phyloseqData;

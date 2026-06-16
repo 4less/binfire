@@ -48,17 +48,30 @@
     });
   })());
 
-  const alphaParams = $derived<AlphaParams>({
-    metrics: params.metrics ?? ['shannon', 'simpson', 'observed', 'chao1'],
-    groupBy: params.groupBy ?? null,
-    normalization: params.normalization ?? 'none'
-  });
+  /** Source data is relative-abundance, not integer counts. */
+  const isRawCounts = $derived(view?.isRawCounts ?? true);
+
+  const alphaParams = $derived<AlphaParams>((() => {
+    let metrics = params.metrics ?? ['shannon'];
+    let normalization = params.normalization ?? 'none';
+    // Guardrails for relative-abundance input: rarefaction and Chao1 require
+    // raw counts, so fall back rather than computing meaningless values.
+    if (!isRawCounts) {
+      metrics = metrics.filter(m => m !== 'chao1');
+      if (metrics.length === 0) metrics = ['shannon'];
+      if (normalization === 'rarefaction') normalization = 'none';
+    }
+    return { metrics, groupBy: params.groupBy ?? null, normalization };
+  })());
 
   const betaParams = $derived<BetaParams>({
     distanceMetric: params.distanceMetric ?? 'braycurtis',
     ordinationMethod: params.ordinationMethod ?? 'pcoa',
     colorBy: params.groupBy ?? null,
-    normalization: params.normalization ?? 'none',
+    // Rarefaction needs raw counts; fall back to none for relative-abundance input.
+    normalization: (!isRawCounts && (params.normalization ?? 'none') === 'rarefaction')
+      ? 'none'
+      : (params.normalization ?? 'none'),
     nAxes: params.nAxes ?? 3
   });
 

@@ -171,16 +171,22 @@ function shannon(counts: Float64Array): number {
   return h;
 }
 
-/** Simpson index D = 1 - ∑(n_i*(n_i-1)) / (N*(N-1)) */
+/**
+ * Gini-Simpson index: D = 1 - ∑(p_i²), the probability that two individuals
+ * drawn at random (with replacement) belong to different taxa. Uses proportions
+ * rather than the finite-sample n_i(n_i-1)/(N(N-1)) estimator, so it is valid
+ * for both raw counts and relative-abundance (compositional) input.
+ */
 function simpson(counts: Float64Array): number {
   let total = 0;
   for (let i = 0; i < counts.length; i++) total += counts[i];
-  if (total <= 1) return 0;
+  if (total <= 0) return 0;
   let sumSquares = 0;
   for (let i = 0; i < counts.length; i++) {
-    sumSquares += counts[i] * (counts[i] - 1);
+    const p = counts[i] / total;
+    sumSquares += p * p;
   }
-  return 1 - sumSquares / (total * (total - 1));
+  return 1 - sumSquares;
 }
 
 /** Observed species richness */

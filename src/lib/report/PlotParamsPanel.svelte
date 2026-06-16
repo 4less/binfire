@@ -22,6 +22,20 @@
   }
 
   const selectedMetric = $derived((p.metrics?.[0] ?? 'shannon') as Metric);
+
+  // Relative-abundance input can't support rarefaction or Chao1 (both need raw
+  // counts). Hide those options and coerce any stale selection to a valid one.
+  const isRawCounts = $derived(store.isRawCounts);
+  const normEntries = $derived(
+    Object.entries(NORMALIZATION_LABELS).filter(([k]) => isRawCounts || k !== 'rarefaction')
+  );
+  const normValue = $derived(
+    !isRawCounts && (p.normalization ?? 'none') === 'rarefaction' ? 'none' : (p.normalization ?? 'none')
+  );
+  const metricEntries = $derived(
+    Object.entries(ALPHA_METRIC_LABELS).filter(([k]) => isRawCounts || k !== 'chao1')
+  );
+  const metricValue = $derived(!isRawCounts && selectedMetric === 'chao1' ? 'shannon' : selectedMetric);
 </script>
 
 <div class="params-panel grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4 p-4 mb-4
@@ -74,9 +88,9 @@
     <div class="field">
       <label for="norm-{block.id}">Normalization</label>
       <select id="norm-{block.id}" class="select-field"
-        value={p.normalization ?? 'none'}
+        value={normValue}
         onchange={(e) => set({ normalization: (e.target as HTMLSelectElement).value as NormalizationMethod })}>
-        {#each Object.entries(NORMALIZATION_LABELS) as [key, label]}<option value={key}>{label}</option>{/each}
+        {#each normEntries as [key, label]}<option value={key}>{label}</option>{/each}
       </select>
     </div>
   {/if}
@@ -160,11 +174,18 @@
     <div class="field">
       <label for="metric-{block.id}">Metric</label>
       <select id="metric-{block.id}" class="select-field"
-        value={selectedMetric}
+        value={metricValue}
         onchange={(e) => set({ metrics: [(e.target as HTMLSelectElement).value as Metric] })}>
-        {#each Object.entries(ALPHA_METRIC_LABELS) as [key, label]}<option value={key}>{label}</option>{/each}
+        {#each metricEntries as [key, label]}<option value={key}>{label}</option>{/each}
       </select>
     </div>
+  {/if}
+
+  {#if (meta.metrics || meta.normalization) && !isRawCounts}
+    <p class="hint sm:col-span-2">
+      Relative-abundance data detected — rarefaction and Chao1 are unavailable (both require raw counts).
+      Shannon and Simpson are computed from proportions.
+    </p>
   {/if}
 
   {#if meta.focus}
@@ -223,4 +244,12 @@
   }
   .text-on-surface-variant { color: var(--md-sys-color-on-surface-variant); }
   .bg-surface-container-low { background-color: var(--md-sys-color-surface-container-low); }
+  .hint {
+    font-size: 0.6875rem;
+    font-style: italic;
+    line-height: 1.4;
+    color: var(--md-sys-color-on-surface-variant);
+    border-left: 2px solid color-mix(in srgb, var(--md-sys-color-tertiary) 60%, transparent);
+    padding-left: 0.6rem;
+  }
 </style>

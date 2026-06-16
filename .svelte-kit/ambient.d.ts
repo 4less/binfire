@@ -56,6 +56,7 @@ declare module '$env/static/private' {
 	export const npm_config_noproxy: string;
 	export const HOME: string;
 	export const CHROME_DESKTOP: string;
+	export const OLDPWD: string;
 	export const DESKTOP_SESSION: string;
 	export const npm_package_json: string;
 	export const VSCODE_IPC_HOOK: string;
@@ -83,7 +84,6 @@ declare module '$env/static/private' {
 	export const XDG_SESSION_CLASS: string;
 	export const USERNAME: string;
 	export const npm_config_cache: string;
-	export const BASE_PATH: string;
 	export const GNOME_DESKTOP_SESSION_ID: string;
 	export const FC_FONTATIONS: string;
 	export const WINDOWPATH: string;
@@ -241,6 +241,7 @@ declare module '$env/dynamic/private' {
 		npm_config_noproxy: string;
 		HOME: string;
 		CHROME_DESKTOP: string;
+		OLDPWD: string;
 		DESKTOP_SESSION: string;
 		npm_package_json: string;
 		VSCODE_IPC_HOOK: string;
@@ -268,7 +269,6 @@ declare module '$env/dynamic/private' {
 		XDG_SESSION_CLASS: string;
 		USERNAME: string;
 		npm_config_cache: string;
-		BASE_PATH: string;
 		GNOME_DESKTOP_SESSION_ID: string;
 		FC_FONTATIONS: string;
 		WINDOWPATH: string;
