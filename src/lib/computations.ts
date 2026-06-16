@@ -17,6 +17,7 @@ import type {
   FilterCondition,
   RankLevel,
   TaxonDA,
+  PairwiseComparison,
   DifferentialAbundance
 } from './types.js';
 import { mannWhitneyU, kruskalWallis, benjaminiHochberg } from './stats.js';
@@ -320,8 +321,17 @@ export function computeDifferentialAbundance(
   const groupIdx = groups.map(g => groupMap.get(g)!);
   const clr = clrCompositional(data);
 
-  const pValues = new Array<number>(data.nTaxa);
-  const partial = new Array<{ statistic: number; effectSize: number; direction: string | null; medians: Record<string, number> }>(data.nTaxa);
+  // Unordered group pairs: (0,1), (0,2), (1,2), … — one Wilcoxon contrast each.
+  const pairs: [number, number][] = [];
+  for (let i = 0; i < groups.length; i++) {
+    for (let j = i + 1; j < groups.length; j++) pairs.push([i, j]);
+  }
+
+  const omnibusP = new Array<number>(data.nTaxa);
+  const omnibusStat = new Array<number>(data.nTaxa);
+  // pairP[pairIndex][taxonIndex] — collected so each contrast is FDR-corrected across taxa.
+  const pairP: number[][] = pairs.map(() => new Array<number>(data.nTaxa));
+  const partial = new Array<{ medians: Record<string, number>; pw: { i: number; j: number; u: number; eff: number; dir: string }[] }>(data.nTaxa);
 
   for (let t = 0; t < data.nTaxa; t++) {
     const base = t * data.nSamples;
@@ -335,31 +345,46 @@ export function computeDifferentialAbundance(
       medians[groups[gi]] = median(vals);
     }
 
-    if (test === 'wilcoxon') {
-      const { statistic, pValue } = mannWhitneyU(perGroup[0], perGroup[1]);
-      const effectSize = medians[groups[1]] - medians[groups[0]];
-      pValues[t] = pValue;
-      partial[t] = { statistic, effectSize, direction: effectSize >= 0 ? groups[1] : groups[0], medians };
+    const pw = pairs.map(([i, j], pi) => {
+      const { statistic, pValue } = mannWhitneyU(perGroup[i], perGroup[j]);
+      pairP[pi][t] = pValue;
+      const eff = medians[groups[j]] - medians[groups[i]];
+      return { i, j, u: statistic, eff, dir: eff >= 0 ? groups[j] : groups[i] };
+    });
+
+    // Omnibus: reuse the single pair for 2 groups, else Kruskal-Wallis.
+    if (groups.length === 2) {
+      omnibusStat[t] = pw[0].u;
+      omnibusP[t] = pairP[0][t];
     } else {
       const { statistic, pValue } = kruskalWallis(perGroup);
-      const direction = groups.reduce((a, b) => (medians[b] > medians[a] ? b : a), groups[0]);
-      pValues[t] = pValue;
-      partial[t] = { statistic, effectSize: 0, direction, medians };
+      omnibusStat[t] = statistic;
+      omnibusP[t] = pValue;
     }
+    partial[t] = { medians, pw };
   }
 
-  const qValues = benjaminiHochberg(pValues);
+  const omnibusQ = benjaminiHochberg(omnibusP);
+  const pairQ = pairP.map(col => benjaminiHochberg(col));
+
   const byTaxon = new Map<string, TaxonDA>();
   for (let t = 0; t < data.nTaxa; t++) {
-    const p = partial[t];
+    const pairwise: PairwiseComparison[] = partial[t].pw.map((c, pi) => ({
+      groupA: groups[c.i],
+      groupB: groups[c.j],
+      statistic: c.u,
+      effectSize: c.eff,
+      direction: c.dir,
+      pValue: pairP[pi][t],
+      qValue: pairQ[pi][t]
+    }));
     byTaxon.set(data.taxaNames[t], {
       taxon: data.taxaNames[t],
-      pValue: pValues[t],
-      qValue: qValues[t],
-      statistic: p.statistic,
-      effectSize: p.effectSize,
-      direction: p.direction,
-      groupMedians: p.medians
+      groupMedians: partial[t].medians,
+      omnibusStatistic: omnibusStat[t],
+      omnibusP: omnibusP[t],
+      omnibusQ: omnibusQ[t],
+      pairwise
     });
   }
 

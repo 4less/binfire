@@ -39,25 +39,39 @@ export interface SampleQCMetrics {
   dominance: number;
 }
 
+/** One pairwise (group-vs-group) Wilcoxon contrast for a taxon. */
+export interface PairwiseComparison {
+  groupA: string;
+  groupB: string;
+  /** Mann-Whitney U statistic. */
+  statistic: number;
+  /** Difference in median CLR (groupB − groupA). */
+  effectSize: number;
+  /** Group with the higher median CLR. */
+  direction: string;
+  pValue: number;
+  /** Benjamini-Hochberg FDR across taxa, within this contrast. */
+  qValue: number;
+}
+
 /** Differential-abundance test result for a single taxon. */
 export interface TaxonDA {
   taxon: string;
-  /** Raw two-sided p-value. */
-  pValue: number;
-  /** Benjamini-Hochberg FDR-adjusted p-value (across all tested taxa). */
-  qValue: number;
-  /** Test statistic — U (Wilcoxon) or H (Kruskal-Wallis). */
-  statistic: number;
-  /** 2-group: difference in median CLR (second group − first). Multi-group: 0. */
-  effectSize: number;
-  /** Group with the highest median CLR, or null when untestable. */
-  direction: string | null;
   /** Median CLR value per group. */
   groupMedians: Record<string, number>;
+  /** Omnibus statistic — U (2 groups) or H (Kruskal-Wallis, 3+ groups). */
+  omnibusStatistic: number;
+  /** Omnibus two-sided p-value. */
+  omnibusP: number;
+  /** Omnibus Benjamini-Hochberg FDR across taxa. */
+  omnibusQ: number;
+  /** All pairwise contrasts (one entry for 2 groups; every pair for 3+). */
+  pairwise: PairwiseComparison[];
 }
 
 /** Differential-abundance result across all taxa for one grouping. */
 export interface DifferentialAbundance {
+  /** Omnibus test type — Wilcoxon (2 groups) or Kruskal-Wallis (3+). */
   test: 'wilcoxon' | 'kruskal-wallis' | null;
   /** Group labels in the order tested. */
   groups: string[];

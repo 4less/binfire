@@ -64,6 +64,9 @@
     const r = taxon ? da.byTaxon.get(taxon) : null;
     if (!r) return null;
 
+    // Group with the highest median CLR — flagged in the per-group table.
+    const topGroup = da.groups.reduce((a, b) => (r.groupMedians[b] > r.groupMedians[a] ? b : a), da.groups[0]);
+
     // Per-group raw stats for the selected taxon (all samples, incl. absent).
     const buckets = new Map<string, number[]>(da.groups.map(g => [g, []]));
     for (let j = 0; j < rawValues.length; j++) {
@@ -79,21 +82,32 @@
         prevalence: vals.length ? present / vals.length : 0,
         medianAbundance: median(vals),
         medianClr: r.groupMedians[g] ?? NaN,
-        isTop: g === r.direction
+        isTop: g === topGroup
       };
     });
 
+    const multiGroup = da.groups.length > 2;
+    const pairs = r.pairwise.map(c => ({
+      label: `${c.groupA} vs ${c.groupB}`,
+      direction: c.direction,
+      effectSize: c.effectSize,
+      pValue: c.pValue,
+      qValue: c.qValue,
+      sig: c.qValue < 0.05
+    }));
+
     return {
       state: 'ok' as const,
-      test: da.test,
-      label: da.test === 'wilcoxon' ? 'CLR · Wilcoxon rank-sum' : 'CLR · Kruskal–Wallis',
+      multiGroup,
+      label: da.test === 'wilcoxon' ? 'CLR · Wilcoxon rank-sum' : 'CLR · Kruskal–Wallis (omnibus)',
       statText: da.test === 'wilcoxon'
-        ? `Δ CLR = ${r.effectSize >= 0 ? '+' : ''}${r.effectSize.toFixed(2)}`
-        : `H = ${r.statistic.toFixed(2)}`,
-      pValue: r.pValue,
-      qValue: r.qValue,
-      sig: r.qValue < 0.05,
-      rows
+        ? `Δ CLR = ${r.pairwise[0].effectSize >= 0 ? '+' : ''}${r.pairwise[0].effectSize.toFixed(2)}`
+        : `H = ${r.omnibusStatistic.toFixed(2)}`,
+      pValue: r.omnibusP,
+      qValue: r.omnibusQ,
+      sig: r.omnibusQ < 0.05,
+      rows,
+      pairs
     };
   })());
 
@@ -228,6 +242,34 @@
               {/each}
             </tbody>
           </table>
+
+          {#if daStats.multiGroup}
+            <div class="da-subhead">Pairwise contrasts (CLR · Wilcoxon, BH-FDR per contrast)</div>
+            <table class="da-table">
+              <thead>
+                <tr>
+                  <th class="left">Comparison</th>
+                  <th class="left">Higher in</th>
+                  <th>Δ CLR</th>
+                  <th>p</th>
+                  <th>q</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {#each daStats.pairs as pair}
+                  <tr class={pair.sig ? 'top' : ''}>
+                    <td class="left">{pair.label}</td>
+                    <td class="left">{pair.direction}</td>
+                    <td>{pair.effectSize >= 0 ? '+' : ''}{pair.effectSize.toFixed(2)}</td>
+                    <td>{fmtP(pair.pValue)}</td>
+                    <td>{fmtP(pair.qValue)}</td>
+                    <td><span class="da-badge {pair.sig ? 'sig' : 'ns'}">{pair.sig ? 'q<0.05' : 'n.s.'}</span></td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          {/if}
         </div>
       {/if}
     {/if}
@@ -301,4 +343,13 @@
     border-top: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 20%, transparent);
   }
   .da-table tbody tr.top td { color: var(--md-sys-color-on-surface); font-weight: 600; }
+  .da-subhead {
+    padding: 0.4rem 0.65rem 0.15rem;
+    font-size: 0.625rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: color-mix(in srgb, var(--md-sys-color-on-surface-variant) 75%, transparent);
+    border-top: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 30%, transparent);
+  }
 </style>
