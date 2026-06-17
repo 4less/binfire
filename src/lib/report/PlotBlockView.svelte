@@ -1,7 +1,8 @@
 <script lang="ts">
   import type { PlotBlock, AlphaParams, BetaParams, PhyloseqData, DifferentialAbundance } from '$lib/types.js';
   import type { AppStore, BlockInput } from '$lib/store.svelte.js';
-  import { deriveView, computeSampleQC, computeAlphaDiversity } from '$lib/computations.js';
+  import { deriveView, computeSampleQC, computeAlphaDiversity, applySampleFilter, applyTaxonFilter } from '$lib/computations.js';
+  import type { BarplotResult } from '$lib/computations.js';
   import { compute, type BetaResult } from '$lib/compute.js';
   import { PLOT_META } from './blockMeta.js';
 
@@ -11,6 +12,7 @@
   import BetaDiversity from '$lib/plots/BetaDiversity.svelte';
   import AbundancePlot from '$lib/plots/AbundancePlot.svelte';
   import TaxonomicBarplot from './TaxonomicBarplot.svelte';
+  import DifferentialAbundanceModule from './DifferentialAbundanceModule.svelte';
   import PlotParamsPanel from './PlotParamsPanel.svelte';
 
   interface Props {
@@ -37,16 +39,48 @@
   );
   const params = $derived(input.params);
 
-  /** Self-contained, filtered + rank-aggregated dataset for this block. */
+  /**
+   * Plot types whose heavy compute runs entirely in the worker
+   * (taxonomic-barplot via `compute.barplot`, differential-abundance via
+   * `compute.diff` on Run) never need the main-thread `view` — deriving it would
+   * copy the full OTU matrix (~tens of MB) on every param change and jank the UI.
+   */
+  const usesSyncView = $derived(block.plotType !== 'taxonomic-barplot' && block.plotType !== 'differential-abundance');
+
+  /** Self-contained, filtered + rank-aggregated dataset for this block, derived on the main thread. */
   const view = $derived<PhyloseqData | null>((() => {
     const data = store.phyloseqData;
-    if (!data) return null;
+    if (!data || !usesSyncView) return null;
     return deriveView(data, {
       sampleFilter: input.sampleFilter,
       taxonFilter: input.taxonFilter,
       rankLevel: meta.rank ? (params.rankLevel ?? null) : null
     });
   })());
+
+  /**
+   * Cheap sample/taxa counts (filter index scans only — no matrix copy) for plot
+   * types that skip the sync `view` but still want a header count.
+   */
+  const cheapCounts = $derived<{ nSamples: number; nTaxa: number } | null>((() => {
+    const data = store.phyloseqData;
+    if (!data || usesSyncView || block.plotType === 'taxonomic-barplot') return null;
+    const nSamples = input.sampleFilter ? applySampleFilter(data, input.sampleFilter).length : data.nSamples;
+    const nTaxa = input.taxonFilter ? applyTaxonFilter(data, input.taxonFilter).length : data.nTaxa;
+    return { nSamples, nTaxa };
+  })());
+
+  // Taxonomic barplot result (computed off-thread below) — declared early so the
+  // header can read its sample/taxa counts when the sync `view` is skipped.
+  let barplotResult = $state<BarplotResult | null>(null);
+  let barplotComputing = $state(false);
+
+  /** Sample/taxa counts for the header — from the sync view, async barplot result, or cheap filter scan. */
+  const headerCounts = $derived<{ nSamples: number; nTaxa: number } | null>(
+    view ? { nSamples: view.nSamples, nTaxa: view.nTaxa }
+      : barplotResult ? { nSamples: barplotResult.nSamples, nTaxa: barplotResult.nTaxa }
+      : cheapCounts
+  );
 
   /** Source data is relative-abundance, not integer counts. */
   const isRawCounts = $derived(view?.isRawCounts ?? true);
@@ -128,33 +162,55 @@
     return () => { cancelled = true; };
   });
 
-  /**
-   * View built from the *live* (pending) params — not the applied snapshot — so
-   * the taxon picker reflects the rank/filters currently being edited even in
-   * manual-apply mode. (The plot itself still uses the applied `view`.)
-   */
-  const pickerView = $derived<PhyloseqData | null>((() => {
+  // ─── Taxonomic barplot: aggregation off-main-thread via the compute worker ───
+  $effect(() => {
+    if (block.plotType !== 'taxonomic-barplot' || !store.phyloseqData) {
+      barplotResult = null;
+      barplotComputing = false;
+      return;
+    }
+    const spec = $state.snapshot({
+      sampleFilter: input.sampleFilter,
+      taxonFilter: input.taxonFilter,
+      rankLevel: meta.rank ? params.rankLevel ?? null : null
+    });
+    const options = $state.snapshot({
+      groupBy: params.groupBy ?? null,
+      topN: params.topN ?? 9,
+      focusTaxa: params.focusTaxa ?? [],
+      summarizeOther: params.summarizeOther ?? false
+    });
+    let cancelled = false;
+    barplotComputing = true;
+    compute.barplot(spec, options)
+      .then(r => { if (!cancelled) { barplotResult = r; barplotComputing = false; } })
+      .catch(() => { if (!cancelled) { barplotResult = null; barplotComputing = false; } });
+    return () => { cancelled = true; };
+  });
+
+  // ─── Taxon / focus picker options: ranked taxa list, computed in the worker ──
+  // Keyed on the *live* (pending) filters/rank so the picker reflects in-progress
+  // edits even in manual-apply mode, without re-scanning the matrix on the UI thread.
+  let focusOptions = $state<string[]>([]);
+
+  $effect(() => {
     const data = store.phyloseqData;
-    if (!data || (block.plotType !== 'taxonomic-barplot' && block.plotType !== 'abundance-plot')) return null;
+    if (!data || (block.plotType !== 'taxonomic-barplot' && block.plotType !== 'abundance-plot')) {
+      focusOptions = [];
+      return;
+    }
     const live = store.blockInput(block);
-    return deriveView(data, {
+    const spec = $state.snapshot({
       sampleFilter: live.sampleFilter,
       taxonFilter: live.taxonFilter,
       rankLevel: meta.rank ? (live.params.rankLevel ?? null) : null
     });
-  })());
-
-  /** Taxa names at the (pending) rank, ordered by total abundance — feeds the focus/taxon pickers. */
-  const focusOptions = $derived<string[]>((() => {
-    if (!pickerView) return [];
-    const { nTaxa, nSamples, otuMatrix } = pickerView;
-    const sums = Array.from({ length: nTaxa }, (_, t) => {
-      let s = 0;
-      for (let j = 0; j < nSamples; j++) s += otuMatrix[t * nSamples + j];
-      return { name: pickerView.taxaNames[t], sum: s };
-    });
-    return sums.sort((a, b) => b.sum - a.sum).map(x => x.name);
-  })());
+    let cancelled = false;
+    compute.taxaList(spec)
+      .then(list => { if (!cancelled) focusOptions = list; })
+      .catch(() => { if (!cancelled) focusOptions = []; });
+    return () => { cancelled = true; };
+  });
 
   // Short subtitle summarizing active (committed) params.
   const subtitle = $derived((() => {
@@ -186,9 +242,9 @@
           Apply changes
         </button>
       {/if}
-      {#if view}
+      {#if headerCounts}
         <span class="text-[9px] font-mono text-on-surface-variant/60 mt-1">
-          {view.nSamples} samples · {view.nTaxa} taxa
+          {headerCounts.nSamples} samples · {headerCounts.nTaxa} taxa
         </span>
       {/if}
     </div>
@@ -203,7 +259,28 @@
     <PlotParamsPanel {block} {store} {focusOptions} />
   {/if}
 
-  {#if !view}
+  {#if block.plotType === 'taxonomic-barplot'}
+    {#if barplotResult && barplotResult.nSamples > 0}
+      <div class="relative">
+        {#if barplotComputing}
+          <div class="compute-overlay"><span class="material-symbols-outlined animate-spin text-tertiary">progress_activity</span> Recomputing…</div>
+        {/if}
+        <TaxonomicBarplot result={barplotResult} groupBy={params.groupBy} />
+      </div>
+    {:else if barplotComputing}
+      <div class="flex items-center justify-center gap-2 p-10 text-on-surface-variant text-sm">
+        <span class="material-symbols-outlined animate-spin text-tertiary">progress_activity</span>
+        Aggregating taxa…
+      </div>
+    {:else if !store.phyloseqData}
+      <p class="text-on-surface-variant text-sm p-4 text-center italic">No data loaded.</p>
+    {:else}
+      <p class="text-on-surface-variant text-sm p-4 text-center italic">No samples match the current filters.</p>
+    {/if}
+  {:else if block.plotType === 'differential-abundance'}
+    <!-- Worker-backed (runs on submit); manages its own data/empty states. -->
+    <DifferentialAbundanceModule {block} {store} />
+  {:else if !view}
     <p class="text-on-surface-variant text-sm p-4 text-center italic">No data loaded.</p>
   {:else if view.nSamples === 0}
     <p class="text-on-surface-variant text-sm p-4 text-center italic">No samples match the current filters.</p>
@@ -212,13 +289,6 @@
   {:else if block.plotType === 'observed-taxa'}
     <ObservedTaxaPlot {qcMetrics} groupBy={params.groupBy} phyloseqData={view}
       chartStyle={params.chartStyle ?? 'bar'} sortByGroup={params.sortByGroup ?? false} />
-  {:else if block.plotType === 'taxonomic-barplot'}
-    <TaxonomicBarplot
-      data={view}
-      groupBy={params.groupBy}
-      topN={params.topN ?? 9}
-      focusTaxa={params.focusTaxa}
-      summarizeOther={params.summarizeOther} />
   {:else if block.plotType === 'abundance-plot'}
     <AbundancePlot data={view} groupBy={params.groupBy} taxon={params.taxon}
       showViolin={params.showViolin ?? false} logScale={params.logScale ?? false}

@@ -5,6 +5,7 @@
  * beta request only ships the (small) spec and gets typed-array results back.
  */
 import type { PhyloseqData, BetaParams, SavedFilter, RankLevel, DistanceMatrix, PCoAResult, DifferentialAbundance } from './types.js';
+import type { BarplotResult, BarplotOptions } from './computations.js';
 
 interface ViewSpec {
   sampleFilter: SavedFilter | null;
@@ -73,6 +74,29 @@ class ComputeService {
     });
     if (res.error) throw new Error(res.error);
     return res.result;
+  }
+
+  /** Build the taxonomic-barplot series off the main thread. */
+  async barplot(viewSpec: ViewSpec, options: BarplotOptions): Promise<BarplotResult | null> {
+    if (this.dataReady) await this.dataReady;
+    const res = await this.call<{ result: BarplotResult | null; error?: string }>({
+      type: 'barplot',
+      viewSpec,
+      options
+    });
+    if (res.error) throw new Error(res.error);
+    return res.result;
+  }
+
+  /** Taxa names ordered by total abundance (for the taxon / focus pickers). */
+  async taxaList(viewSpec: ViewSpec): Promise<string[]> {
+    if (this.dataReady) await this.dataReady;
+    const res = await this.call<{ result: string[] | null; error?: string }>({
+      type: 'taxaList',
+      viewSpec
+    });
+    if (res.error) throw new Error(res.error);
+    return res.result ?? [];
   }
 
   /** Compute distance matrix + PCoA off the main thread. Resolves null if < 3 samples. */

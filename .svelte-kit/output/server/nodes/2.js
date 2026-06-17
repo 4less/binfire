@@ -8,6 +8,6 @@ export const universal = {
   "ssr": false
 };
 export const universal_id = "src/routes/+page.ts";
-export const imports = ["_app/immutable/nodes/2.CLtI7dUq.js","_app/immutable/chunks/D0BGwyRl.js","_app/immutable/chunks/7Wi2VJvs.js","_app/immutable/chunks/_t17UtnB.js","_app/immutable/chunks/CuP7TCnx.js","_app/immutable/chunks/CN0bCZeK.js","_app/immutable/chunks/pWqFgNL2.js"];
-export const stylesheets = ["_app/immutable/assets/2.6CCGKGk-.css"];
+export const imports = ["_app/immutable/nodes/2.D_iT5clw.js","_app/immutable/chunks/C7e3h1wt.js","_app/immutable/chunks/Q1iTnjZ1.js","_app/immutable/chunks/BdJ6SY1V.js","_app/immutable/chunks/KOesSEqb.js","_app/immutable/chunks/BfVMPXTZ.js","_app/immutable/chunks/BY1PABcM.js"];
+export const stylesheets = ["_app/immutable/assets/2.CxpwPWWI.css"];
 export const fonts = [];

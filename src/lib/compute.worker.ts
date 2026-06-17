@@ -1,12 +1,25 @@
 /**
  * Off-main-thread compute worker.
  *
- * Holds a copy of the parsed dataset and runs the expensive beta-diversity
- * pipeline (distance matrix O(n²·taxa) + PCoA) so the UI stays responsive.
+ * Holds a copy of the parsed dataset and runs the expensive pipelines
+ * (beta-diversity ordination, differential abundance, taxonomic-barplot
+ * aggregation, taxon ranking) so the UI thread stays free for rendering.
  * Plain TypeScript — no WASM threads needed; a dedicated Worker is enough.
+ *
+ * Derived views (filter + rank-aggregate) are cached by spec, so several
+ * requests sharing the same view (e.g. a barplot and its taxon picker) only
+ * pay the matrix copy once.
  */
 import type { PhyloseqData, BetaParams, SavedFilter, RankLevel } from './types.js';
-import { deriveView, computeDistanceMatrix, computePCoA, computeDifferentialAbundance } from './computations.js';
+import {
+  deriveView,
+  computeDistanceMatrix,
+  computePCoA,
+  computeDifferentialAbundance,
+  computeBarplotSeries,
+  computeTaxaByAbundance,
+  type BarplotOptions
+} from './computations.js';
 
 interface ViewSpec {
   sampleFilter: SavedFilter | null;
@@ -17,61 +30,87 @@ interface ViewSpec {
 type InMsg =
   | { type: 'setData'; id: number; data: PhyloseqData }
   | { type: 'beta'; id: number; viewSpec: ViewSpec; betaParams: BetaParams }
-  | { type: 'diff'; id: number; viewSpec: ViewSpec; groupBy: string };
+  | { type: 'diff'; id: number; viewSpec: ViewSpec; groupBy: string }
+  | { type: 'barplot'; id: number; viewSpec: ViewSpec; options: BarplotOptions }
+  | { type: 'taxaList'; id: number; viewSpec: ViewSpec };
 
 let dataset: PhyloseqData | null = null;
+
+/** Small LRU-ish cache of derived views keyed by spec JSON. */
+const viewCache = new Map<string, PhyloseqData>();
+const VIEW_CACHE_MAX = 12;
+
+function getView(spec: ViewSpec): PhyloseqData {
+  const key = JSON.stringify(spec);
+  const cached = viewCache.get(key);
+  if (cached) {
+    // Refresh recency.
+    viewCache.delete(key);
+    viewCache.set(key, cached);
+    return cached;
+  }
+  const view = deriveView(dataset!, spec);
+  viewCache.set(key, view);
+  if (viewCache.size > VIEW_CACHE_MAX) {
+    const oldest = viewCache.keys().next().value;
+    if (oldest !== undefined) viewCache.delete(oldest);
+  }
+  return view;
+}
+
+const post = (msg: Record<string, unknown>, transfer: Transferable[] = []) =>
+  (self as unknown as Worker).postMessage(msg, transfer);
 
 self.onmessage = (e: MessageEvent<InMsg>) => {
   const msg = e.data;
 
   if (msg.type === 'setData') {
     dataset = msg.data;
-    (self as unknown as Worker).postMessage({ id: msg.id, ok: true });
+    viewCache.clear();
+    post({ id: msg.id, ok: true });
     return;
   }
 
-  if (msg.type === 'beta') {
-    try {
-      if (!dataset) {
-        (self as unknown as Worker).postMessage({ id: msg.id, result: null });
-        return;
-      }
-      const view = deriveView(dataset, msg.viewSpec);
-      if (view.nSamples < 3) {
-        (self as unknown as Worker).postMessage({ id: msg.id, result: null });
-        return;
-      }
-      const dist = computeDistanceMatrix(view, msg.betaParams);
-      const pcoa = computePCoA(dist, msg.betaParams.nAxes);
-      const result = {
-        sampleNames: view.sampleNames,
-        n: dist.n,
-        distanceValues: dist.values,
-        coordinates: pcoa.coordinates,
-        nAxes: pcoa.nAxes,
-        varianceExplained: pcoa.varianceExplained
-      };
-      // Transfer the large typed arrays to avoid a copy back.
-      (self as unknown as Worker).postMessage(
-        { id: msg.id, result },
-        [dist.values.buffer, pcoa.coordinates.buffer]
-      );
-    } catch (err) {
-      (self as unknown as Worker).postMessage({ id: msg.id, error: String(err) });
-    }
+  if (!dataset) {
+    post({ id: msg.id, result: null });
+    return;
   }
 
-  if (msg.type === 'diff') {
-    try {
-      if (!dataset) {
-        (self as unknown as Worker).postMessage({ id: msg.id, result: null });
+  try {
+    switch (msg.type) {
+      case 'beta': {
+        const view = getView(msg.viewSpec);
+        if (view.nSamples < 3) { post({ id: msg.id, result: null }); return; }
+        const dist = computeDistanceMatrix(view, msg.betaParams);
+        const pcoa = computePCoA(dist, msg.betaParams.nAxes);
+        const result = {
+          sampleNames: view.sampleNames,
+          n: dist.n,
+          distanceValues: dist.values,
+          coordinates: pcoa.coordinates,
+          nAxes: pcoa.nAxes,
+          varianceExplained: pcoa.varianceExplained
+        };
+        post({ id: msg.id, result }, [dist.values.buffer, pcoa.coordinates.buffer]);
         return;
       }
-      const view = deriveView(dataset, msg.viewSpec);
-      const result = computeDifferentialAbundance(view, msg.groupBy);
-      (self as unknown as Worker).postMessage({ id: msg.id, result });
-    } catch (err) {
-      (self as unknown as Worker).postMessage({ id: msg.id, error: String(err) });
+      case 'diff': {
+        const view = getView(msg.viewSpec);
+        post({ id: msg.id, result: computeDifferentialAbundance(view, msg.groupBy) });
+        return;
+      }
+      case 'barplot': {
+        const view = getView(msg.viewSpec);
+        post({ id: msg.id, result: computeBarplotSeries(view, msg.options) });
+        return;
+      }
+      case 'taxaList': {
+        const view = getView(msg.viewSpec);
+        post({ id: msg.id, result: computeTaxaByAbundance(view) });
+        return;
+      }
     }
+  } catch (err) {
+    post({ id: msg.id, error: String(err) });
   }
 };

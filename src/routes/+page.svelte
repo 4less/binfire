@@ -12,6 +12,29 @@
   let dragOver = $state(false);
   let shareTooltip = $state(false);
 
+  // ─── Memory usage (JS heap; Chromium-only `performance.memory`) ───────────────
+  let memoryMB = $state<number | null>(null);
+  let memoryLimitMB = $state<number | null>(null);
+
+  const fmtMem = (mb: number) => (mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`);
+  /** Fraction of the heap limit in use, for colouring the chip when it runs hot. */
+  const memoryPct = $derived(memoryMB !== null && memoryLimitMB ? memoryMB / memoryLimitMB : 0);
+
+  onMount(() => {
+    const read = () => {
+      const mem = (performance as unknown as {
+        memory?: { usedJSHeapSize: number; jsHeapSizeLimit: number };
+      }).memory;
+      if (mem) {
+        memoryMB = mem.usedJSHeapSize / 1048576;
+        memoryLimitMB = mem.jsHeapSizeLimit / 1048576;
+      }
+    };
+    read();
+    const id = setInterval(read, 2000);
+    return () => clearInterval(id);
+  });
+
   // Right drawer
   let drawerOpen = $state(false);
 
@@ -142,6 +165,23 @@
   </div>
 
   <div class="flex items-center gap-3">
+    {#if memoryMB !== null}
+      <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-mono
+        {memoryPct > 0.85 ? 'bg-error/10 border-error/30 text-error'
+          : memoryPct > 0.6 ? 'bg-tertiary/10 border-tertiary/30 text-tertiary'
+          : 'bg-surface-container-high border-outline-variant text-on-surface-variant'}"
+        title={`JS heap in use: ${fmtMem(memoryMB)}${memoryLimitMB ? ` of ${fmtMem(memoryLimitMB)} limit` : ''}\n(Chromium estimate — excludes the WebR/WASM heap)`}>
+        <span class="material-symbols-outlined" style="font-size:14px">memory</span>
+        {fmtMem(memoryMB)}
+      </div>
+    {/if}
+    {#if store.tasks.length > 0}
+      <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-tertiary/10 border border-tertiary/30 text-tertiary text-[11px] font-medium"
+        title={store.tasks.map(t => `${t.label} (${t.done}/${t.total})`).join('\n')}>
+        <span class="material-symbols-outlined animate-spin" style="font-size:15px">progress_activity</span>
+        {store.tasks.length} task{store.tasks.length > 1 ? 's' : ''} running
+      </div>
+    {/if}
     {#if store.hasData}
       <button onclick={() => (drawerOpen = !drawerOpen)}
         class="btn-secondary flex items-center gap-2 text-xs py-1.5 {drawerOpen ? '!text-primary' : ''}">
@@ -372,6 +412,15 @@
   </div>
 
   <div class="flex items-center gap-6">
+    {#if store.tasks.length > 0}
+      <div class="flex items-center gap-2">
+        <span class="text-on-surface-variant/50">TASKS:</span>
+        <span class="text-tertiary flex items-center gap-1.5">
+          <span class="w-1.5 h-1.5 rounded-full bg-tertiary animate-pulse"></span>
+          {store.tasks.length} RUNNING
+        </span>
+      </div>
+    {/if}
     <div class="flex items-center gap-2">
       <span class="text-on-surface-variant/50">RUNTIME:</span>
       <span class="{store.webrReady ? 'text-on-primary-container' : 'text-on-surface-variant'}">

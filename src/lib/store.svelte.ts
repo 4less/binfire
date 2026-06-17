@@ -13,7 +13,11 @@ import type {
   PlotParams,
   SampleFilter,
   TaxonFilter,
-  SavedFilter
+  SavedFilter,
+  RankLevel,
+  RunningTask,
+  RankDAResult,
+  DifferentialAbundanceRun
 } from './types.js';
 
 import { collapseToLeafTaxa } from './computations.js';
@@ -47,6 +51,8 @@ function defaultPlotParams(plotType: PlotType): PlotParams {
       return { ...base, rankLevel: null, chartStyle: 'bar', sortByGroup: false };
     case 'abundance-plot':
       return { ...base, rankLevel: null, taxon: null, showViolin: false, logScale: false, excludeAbsent: false, diffAbundance: true };
+    case 'differential-abundance':
+      return { ...base, ranks: [], topN: 20 };
     case 'sequencing-depth':
     default:
       return base;
@@ -71,6 +77,14 @@ export class AppStore {
   // ─── Apply mode (per block) ──────────────────────────────────────────────────
   /** Committed input snapshot per plot block (JSON), used when its autoApply is off. */
   appliedInputs = $state<Record<string, string>>({});
+
+  // ─── Compute queue (off-main-thread, submit-to-run) ───────────────────────────
+  /** Currently-running compute jobs, surfaced by the global activity indicator. */
+  tasks = $state<RunningTask[]>([]);
+  /** Last completed differential-abundance run per block (runtime only; not serialized). */
+  daResults = $state<Record<string, DifferentialAbundanceRun>>({});
+  /** Monotonic run token per block so a superseded run discards its (late) result. */
+  private daRunToken: Record<string, number> = {};
 
   // ─── Derived ──────────────────────────────────────────────────────────────
   get hasData(): boolean {
@@ -151,6 +165,78 @@ export class AppStore {
     }
   }
 
+  // ─── Differential abundance: explicit submit-to-queue run ─────────────────────
+
+  /** True while any compute job for this block is in flight. */
+  blockIsRunning(id: string): boolean {
+    return this.tasks.some(t => t.blockId === id);
+  }
+
+  /** The completed run for a block, or null if it hasn't been run yet. */
+  daRun(id: string): DifferentialAbundanceRun | null {
+    return this.daResults[id] ?? null;
+  }
+
+  /** Signature of the compute-relevant inputs only (so display tweaks like row count don't flag staleness). */
+  daComputeKey(block: PlotBlock): string {
+    return JSON.stringify({
+      groupBy: block.params.groupBy ?? null,
+      ranks: [...(block.params.ranks ?? [])].sort(),
+      sampleFilter: this.getSampleFilter(block.params.sampleFilter),
+      taxonFilter: this.getTaxonFilter(block.params.taxonFilter)
+    });
+  }
+
+  /** True when a block has a result but the live compute inputs have drifted from it. */
+  daIsStale(block: PlotBlock): boolean {
+    const run = this.daResults[block.id];
+    return run !== undefined && run.inputKey !== this.daComputeKey(block);
+  }
+
+  /**
+   * Run the differential-abundance test for a block across every selected rank,
+   * off the main thread. Registers a task for the activity indicator, streams
+   * progress per rank, and stores the result when done. Never auto-runs — the
+   * module's "Run" button is the only caller.
+   */
+  async runDifferentialAbundance(block: PlotBlock): Promise<void> {
+    const data = this.phyloseqData;
+    const groupBy = block.params.groupBy;
+    const ranks = block.params.ranks ?? [];
+    if (!data || !groupBy || ranks.length === 0) return;
+
+    const inputKey = this.daComputeKey(block);
+    const token = (this.daRunToken[block.id] ?? 0) + 1;
+    this.daRunToken[block.id] = token;
+
+    // Resolve filters to plain snapshots so they survive the structured-clone postMessage.
+    const sampleFilter = $state.snapshot(this.getSampleFilter(block.params.sampleFilter)) as SavedFilter | null;
+    const taxonFilter = $state.snapshot(this.getTaxonFilter(block.params.taxonFilter)) as SavedFilter | null;
+
+    const taskId = uid('t');
+    this.tasks = [
+      ...this.tasks,
+      { id: taskId, blockId: block.id, label: `Differential abundance · ${groupBy}`, done: 0, total: ranks.length }
+    ];
+
+    const collected: RankDAResult[] = [];
+    try {
+      for (const rank of ranks) {
+        const rankLevel = (rank === '' ? null : rank) as RankLevel;
+        const result = await compute.diff({ sampleFilter, taxonFilter, rankLevel }, groupBy);
+        if (this.daRunToken[block.id] !== token) return; // superseded by a newer run
+        if (result) collected.push({ rank: rankLevel, rankLabel: rank === '' ? 'OTU / ASV' : rank, result });
+        this.tasks = this.tasks.map(t => (t.id === taskId ? { ...t, done: collected.length } : t));
+      }
+      this.daResults = {
+        ...this.daResults,
+        [block.id]: { groupBy, ranks: collected, computedAt: Date.now(), inputKey }
+      };
+    } finally {
+      this.tasks = this.tasks.filter(t => t.id !== taskId);
+    }
+  }
+
   setBlockAutoApply(id: string, value: boolean) {
     const block = this.blocks.find(b => b.id === id);
     if (block && block.kind === 'plot') {
@@ -221,6 +307,10 @@ export class AppStore {
 
   removeBlock(id: string) {
     this.blocks = this.blocks.filter(b => b.id !== id);
+    if (this.daResults[id]) {
+      const { [id]: _, ...rest } = this.daResults;
+      this.daResults = rest;
+    }
     this.renumber();
   }
 
@@ -312,6 +402,9 @@ export class AppStore {
     this.sampleFilters = [];
     this.taxonFilters = [];
     this.appliedInputs = {};
+    this.tasks = [];
+    this.daResults = {};
+    this.daRunToken = {};
     this.status = this.webrReady ? 'idle' : 'loading_webr';
     this.statusMessage = this.webrReady ? 'Ready' : 'Loading WebR...';
   }

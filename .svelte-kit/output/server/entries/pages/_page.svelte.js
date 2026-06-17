@@ -465,6 +465,27 @@ class ComputeService {
     if (res.error) throw new Error(res.error);
     return res.result;
   }
+  /** Build the taxonomic-barplot series off the main thread. */
+  async barplot(viewSpec, options) {
+    if (this.dataReady) await this.dataReady;
+    const res = await this.call({
+      type: "barplot",
+      viewSpec,
+      options
+    });
+    if (res.error) throw new Error(res.error);
+    return res.result;
+  }
+  /** Taxa names ordered by total abundance (for the taxon / focus pickers). */
+  async taxaList(viewSpec) {
+    if (this.dataReady) await this.dataReady;
+    const res = await this.call({
+      type: "taxaList",
+      viewSpec
+    });
+    if (res.error) throw new Error(res.error);
+    return res.result ?? [];
+  }
   /** Compute distance matrix + PCoA off the main thread. Resolves null if < 3 samples. */
   async beta(viewSpec, betaParams) {
     if (this.dataReady) await this.dataReady;
@@ -537,6 +558,8 @@ function defaultPlotParams(plotType) {
         excludeAbsent: false,
         diffAbundance: true
       };
+    case "differential-abundance":
+      return { ...base, ranks: [], topN: 20 };
     case "sequencing-depth":
     default:
       return base;
@@ -557,6 +580,13 @@ class AppStore {
   // ─── Apply mode (per block) ──────────────────────────────────────────────────
   /** Committed input snapshot per plot block (JSON), used when its autoApply is off. */
   appliedInputs = {};
+  // ─── Compute queue (off-main-thread, submit-to-run) ───────────────────────────
+  /** Currently-running compute jobs, surfaced by the global activity indicator. */
+  tasks = [];
+  /** Last completed differential-abundance run per block (runtime only; not serialized). */
+  daResults = {};
+  /** Monotonic run token per block so a superseded run discards its (late) result. */
+  daRunToken = {};
   // ─── Derived ──────────────────────────────────────────────────────────────
   get hasData() {
     return this.phyloseqData !== null;
@@ -618,6 +648,77 @@ class AppStore {
     const block = this.blocks.find((b) => b.id === id);
     if (block && block.kind === "plot") {
       this.appliedInputs = { ...this.appliedInputs, [id]: this.blockInputKey(block) };
+    }
+  }
+  // ─── Differential abundance: explicit submit-to-queue run ─────────────────────
+  /** True while any compute job for this block is in flight. */
+  blockIsRunning(id) {
+    return this.tasks.some((t) => t.blockId === id);
+  }
+  /** The completed run for a block, or null if it hasn't been run yet. */
+  daRun(id) {
+    return this.daResults[id] ?? null;
+  }
+  /** Signature of the compute-relevant inputs only (so display tweaks like row count don't flag staleness). */
+  daComputeKey(block) {
+    return JSON.stringify({
+      groupBy: block.params.groupBy ?? null,
+      ranks: [...block.params.ranks ?? []].sort(),
+      sampleFilter: this.getSampleFilter(block.params.sampleFilter),
+      taxonFilter: this.getTaxonFilter(block.params.taxonFilter)
+    });
+  }
+  /** True when a block has a result but the live compute inputs have drifted from it. */
+  daIsStale(block) {
+    const run = this.daResults[block.id];
+    return run !== void 0 && run.inputKey !== this.daComputeKey(block);
+  }
+  /**
+   * Run the differential-abundance test for a block across every selected rank,
+   * off the main thread. Registers a task for the activity indicator, streams
+   * progress per rank, and stores the result when done. Never auto-runs — the
+   * module's "Run" button is the only caller.
+   */
+  async runDifferentialAbundance(block) {
+    const data = this.phyloseqData;
+    const groupBy = block.params.groupBy;
+    const ranks = block.params.ranks ?? [];
+    if (!data || !groupBy || ranks.length === 0) return;
+    const inputKey = this.daComputeKey(block);
+    const token = (this.daRunToken[block.id] ?? 0) + 1;
+    this.daRunToken[block.id] = token;
+    const sampleFilter = this.getSampleFilter(block.params.sampleFilter);
+    const taxonFilter = this.getTaxonFilter(block.params.taxonFilter);
+    const taskId = uid("t");
+    this.tasks = [
+      ...this.tasks,
+      {
+        id: taskId,
+        blockId: block.id,
+        label: `Differential abundance · ${groupBy}`,
+        done: 0,
+        total: ranks.length
+      }
+    ];
+    const collected = [];
+    try {
+      for (const rank of ranks) {
+        const rankLevel = rank === "" ? null : rank;
+        const result = await compute.diff({ sampleFilter, taxonFilter, rankLevel }, groupBy);
+        if (this.daRunToken[block.id] !== token) return;
+        if (result) collected.push({
+          rank: rankLevel,
+          rankLabel: rank === "" ? "OTU / ASV" : rank,
+          result
+        });
+        this.tasks = this.tasks.map((t) => t.id === taskId ? { ...t, done: collected.length } : t);
+      }
+      this.daResults = {
+        ...this.daResults,
+        [block.id]: { groupBy, ranks: collected, computedAt: Date.now(), inputKey }
+      };
+    } finally {
+      this.tasks = this.tasks.filter((t) => t.id !== taskId);
     }
   }
   setBlockAutoApply(id, value) {
@@ -704,6 +805,10 @@ class AppStore {
   }
   removeBlock(id) {
     this.blocks = this.blocks.filter((b) => b.id !== id);
+    if (this.daResults[id]) {
+      const { [id]: _, ...rest } = this.daResults;
+      this.daResults = rest;
+    }
     this.renumber();
   }
   /** Move a block up (-1) or down (+1). */
@@ -778,6 +883,9 @@ class AppStore {
     this.sampleFilters = [];
     this.taxonFilters = [];
     this.appliedInputs = {};
+    this.tasks = [];
+    this.daResults = {};
+    this.daRunToken = {};
     this.status = this.webrReady ? "idle" : "loading_webr";
     this.statusMessage = this.webrReady ? "Ready" : "Loading WebR...";
   }
@@ -884,6 +992,20 @@ const PLOT_TYPES = [
     topN: false,
     focus: false,
     abundance: true
+  },
+  {
+    type: "differential-abundance",
+    label: "Differential Abundance",
+    icon: "science",
+    desc: "Test every taxon across groups at one or more ranks (CLR · Wilcoxon / Kruskal–Wallis, BH-FDR).",
+    rank: false,
+    groupBy: true,
+    normalization: false,
+    metrics: false,
+    distance: false,
+    topN: false,
+    focus: false,
+    da: true
   }
 ];
 const PLOT_META = Object.fromEntries(
@@ -947,7 +1069,6 @@ const COLORS = {
   surfaceBright: "#38393c",
   onSurface: "#e2e2e5",
   onSurfaceVariant: "#bec8c9",
-  outline: "#889393",
   outlineVariant: "#3f4949",
   error: "#ffb4ab"
 };
@@ -1574,32 +1695,64 @@ function AbundancePlot($$renderer, $$props) {
       daComputing = false
     } = $$props;
     const fmtP = (p) => p < 1e-3 ? p.toExponential(1) : p.toFixed(3);
-    const daSummary = derived(() => (() => {
-      if (!groupBy) return null;
-      if (daComputing) return {
-        text: "Computing differential abundance…",
-        sig: false,
-        muted: true
-      };
-      if (!da) return null;
-      if (da.note) return { text: da.note, sig: false, muted: true };
-      const r = taxon ? da.byTaxon.get(taxon) : null;
-      if (!r) return null;
-      const sig = r.qValue < 0.05;
-      const label = da.test === "wilcoxon" ? "CLR · Wilcoxon rank-sum" : "CLR · Kruskal–Wallis";
-      const stat = da.test === "wilcoxon" ? `Δ CLR = ${r.effectSize >= 0 ? "+" : ""}${r.effectSize.toFixed(2)}` : `H = ${r.statistic.toFixed(2)}`;
-      const dir = r.direction ? ` · higher in ${r.direction}` : "";
-      return {
-        text: `${label}: ${stat}${dir} · p = ${fmtP(r.pValue)}, q = ${fmtP(r.qValue)} ${sig ? "(significant, q<0.05)" : "(n.s.)"}`,
-        sig,
-        muted: false
-      };
-    })());
+    const fmtAbund = (v) => v === 0 ? "0" : v < 1e-3 ? v.toExponential(1) : v.toPrecision(3);
+    function median(values) {
+      if (values.length === 0) return NaN;
+      const s = [...values].sort((a, b) => a - b);
+      const m = s.length >> 1;
+      return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+    }
     const taxonIdx = derived(() => taxon ? data.taxaNames.indexOf(taxon) : -1);
     const rawValues = derived(() => (() => {
       if (taxonIdx() < 0) return [];
       const { nSamples } = data;
       return Array.from({ length: nSamples }, (_, j) => data.otuMatrix[taxonIdx() * nSamples + j]);
+    })());
+    const daStats = derived(() => (() => {
+      if (!groupBy) return null;
+      if (daComputing) return { state: "computing" };
+      if (!da) return null;
+      if (da.note) return { state: "note", note: da.note };
+      const r = taxon ? da.byTaxon.get(taxon) : null;
+      if (!r) return null;
+      const topGroup = da.groups.reduce((a, b) => r.groupMedians[b] > r.groupMedians[a] ? b : a, da.groups[0]);
+      const buckets = new Map(da.groups.map((g) => [g, []]));
+      for (let j = 0; j < rawValues().length; j++) {
+        const g = data.sampleData[j]?.[groupBy]?.toString() ?? "Unknown";
+        buckets.get(g)?.push(rawValues()[j]);
+      }
+      const rows = da.groups.map((g) => {
+        const vals = buckets.get(g) ?? [];
+        const present = vals.filter((v) => v > 0).length;
+        return {
+          group: g,
+          n: vals.length,
+          prevalence: vals.length ? present / vals.length : 0,
+          medianAbundance: median(vals),
+          medianClr: r.groupMedians[g] ?? NaN,
+          isTop: g === topGroup
+        };
+      });
+      const multiGroup = da.groups.length > 2;
+      const pairs = r.pairwise.map((c) => ({
+        label: `${c.groupA} vs ${c.groupB}`,
+        direction: c.direction,
+        effectSize: c.effectSize,
+        pValue: c.pValue,
+        qValue: c.qValue,
+        sig: c.qValue < 0.05
+      }));
+      return {
+        state: "ok",
+        multiGroup,
+        label: da.test === "wilcoxon" ? "CLR · Wilcoxon rank-sum" : "CLR · Kruskal–Wallis (omnibus)",
+        statText: da.test === "wilcoxon" ? `Δ CLR = ${r.pairwise[0].effectSize >= 0 ? "+" : ""}${r.pairwise[0].effectSize.toFixed(2)}` : `H = ${r.omnibusStatistic.toFixed(2)}`,
+        pValue: r.omnibusP,
+        qValue: r.omnibusQ,
+        sig: r.omnibusQ < 0.05,
+        rows,
+        pairs
+      };
     })());
     const pseudocount = derived(() => (() => {
       let min = Infinity;
@@ -1695,9 +1848,40 @@ function AbundancePlot($$renderer, $$props) {
     } else {
       $$renderer2.push("<!--[-1-->");
       $$renderer2.push(`<div><h4 class="text-xs font-bold uppercase tracking-widest text-on-surface-variant mb-1 svelte-6j9x9m">${escape_html(taxon)}</h4> `);
-      if (daSummary()) {
+      if (daStats()) {
         $$renderer2.push("<!--[0-->");
-        $$renderer2.push(`<p${attr_class(`da-summary mb-2 ${stringify(daSummary().muted ? "muted" : daSummary().sig ? "sig" : "ns")}`, "svelte-6j9x9m")}>${escape_html(daSummary().text)}</p>`);
+        if (daStats().state === "computing") {
+          $$renderer2.push("<!--[0-->");
+          $$renderer2.push(`<p class="da-note svelte-6j9x9m">Computing differential abundance…</p>`);
+        } else if (daStats().state === "note") {
+          $$renderer2.push("<!--[1-->");
+          $$renderer2.push(`<p class="da-note svelte-6j9x9m">${escape_html(daStats().note)}</p>`);
+        } else if (daStats().state === "ok") {
+          $$renderer2.push("<!--[2-->");
+          $$renderer2.push(`<div class="da-card mb-3 svelte-6j9x9m"><div class="da-head svelte-6j9x9m"><span class="da-label svelte-6j9x9m">${escape_html(daStats().label)}</span> <span class="da-stat svelte-6j9x9m">${escape_html(daStats().statText)}</span> <span class="da-p svelte-6j9x9m">p = ${escape_html(fmtP(daStats().pValue))} · q = ${escape_html(fmtP(daStats().qValue))}</span> <span${attr_class(`da-badge ${stringify(daStats().sig ? "sig" : "ns")}`, "svelte-6j9x9m")}>${escape_html(daStats().sig ? "q < 0.05" : "n.s.")}</span></div> <table class="da-table svelte-6j9x9m"><thead class="svelte-6j9x9m"><tr><th class="left svelte-6j9x9m">Group</th><th class="svelte-6j9x9m">n</th><th class="svelte-6j9x9m">Prevalence</th><th class="svelte-6j9x9m">Median abund.</th><th class="svelte-6j9x9m">Median CLR</th></tr></thead><tbody class="svelte-6j9x9m"><!--[-->`);
+          const each_array = ensure_array_like(daStats().rows);
+          for (let $$index = 0, $$length = each_array.length; $$index < $$length; $$index++) {
+            let row = each_array[$$index];
+            $$renderer2.push(`<tr${attr_class(clsx(row.isTop ? "top" : ""), "svelte-6j9x9m")}><td class="left svelte-6j9x9m">${escape_html(row.group)}${escape_html(row.isTop ? " ▲" : "")}</td><td class="svelte-6j9x9m">${escape_html(row.n)}</td><td class="svelte-6j9x9m">${escape_html((row.prevalence * 100).toFixed(0))}%</td><td class="svelte-6j9x9m">${escape_html(fmtAbund(row.medianAbundance))}</td><td class="svelte-6j9x9m">${escape_html(Number.isNaN(row.medianClr) ? "—" : row.medianClr.toFixed(2))}</td></tr>`);
+          }
+          $$renderer2.push(`<!--]--></tbody></table> `);
+          if (daStats().multiGroup) {
+            $$renderer2.push("<!--[0-->");
+            $$renderer2.push(`<div class="da-subhead svelte-6j9x9m">Pairwise contrasts (CLR · Wilcoxon, BH-FDR per contrast)</div> <table class="da-table svelte-6j9x9m"><thead class="svelte-6j9x9m"><tr><th class="left svelte-6j9x9m">Comparison</th><th class="left svelte-6j9x9m">Higher in</th><th class="svelte-6j9x9m">Δ CLR</th><th class="svelte-6j9x9m">p</th><th class="svelte-6j9x9m">q</th><th class="svelte-6j9x9m"></th></tr></thead><tbody class="svelte-6j9x9m"><!--[-->`);
+            const each_array_1 = ensure_array_like(daStats().pairs);
+            for (let $$index_1 = 0, $$length = each_array_1.length; $$index_1 < $$length; $$index_1++) {
+              let pair = each_array_1[$$index_1];
+              $$renderer2.push(`<tr${attr_class(clsx(pair.sig ? "top" : ""), "svelte-6j9x9m")}><td class="left svelte-6j9x9m">${escape_html(pair.label)}</td><td class="left svelte-6j9x9m">${escape_html(pair.direction)}</td><td class="svelte-6j9x9m">${escape_html(pair.effectSize >= 0 ? "+" : "")}${escape_html(pair.effectSize.toFixed(2))}</td><td class="svelte-6j9x9m">${escape_html(fmtP(pair.pValue))}</td><td class="svelte-6j9x9m">${escape_html(fmtP(pair.qValue))}</td><td class="svelte-6j9x9m"><span${attr_class(`da-badge ${stringify(pair.sig ? "sig" : "ns")}`, "svelte-6j9x9m")}>${escape_html(pair.sig ? "q<0.05" : "n.s.")}</span></td></tr>`);
+            }
+            $$renderer2.push(`<!--]--></tbody></table>`);
+          } else {
+            $$renderer2.push("<!--[-1-->");
+          }
+          $$renderer2.push(`<!--]--></div>`);
+        } else {
+          $$renderer2.push("<!--[-1-->");
+        }
+        $$renderer2.push(`<!--]-->`);
       } else {
         $$renderer2.push("<!--[-1-->");
       }
@@ -1720,179 +1904,234 @@ function AbundancePlot($$renderer, $$props) {
     $$renderer2.push(`<!--]-->`);
   });
 }
-function TaxonomicBarplot($$renderer, $$props) {
+function DifferentialAbundanceModule($$renderer, $$props) {
   $$renderer.component(($$renderer2) => {
-    let {
-      data,
-      groupBy = null,
-      topN = 9,
-      focusTaxa = [],
-      summarizeOther = false
-    } = $$props;
-    const OTHER_COLOR = COLORS.outlineVariant;
-    const sampleOrder = derived(() => (() => {
-      const idx = Array.from({ length: data.nSamples }, (_, s) => s);
-      if (!groupBy) return idx;
-      return idx.sort((a, b) => {
-        const ga = data.sampleData[a]?.[groupBy]?.toString() ?? "";
-        const gb = data.sampleData[b]?.[groupBy]?.toString() ?? "";
-        return ga < gb ? -1 : ga > gb ? 1 : 0;
-      });
+    let { block, store: store2 } = $$props;
+    let sortCol = "q";
+    let sortDir = 1;
+    let search = "";
+    let contrastChoice = "omnibus";
+    const sortArrow = (col) => sortCol === col ? " ▲" : "";
+    const p = derived(() => block.params);
+    const run = derived(() => store2.daRun(block.id));
+    const running = derived(() => store2.blockIsRunning(block.id));
+    const stale = derived(() => store2.daIsStale(block));
+    const task = derived(() => store2.tasks.find((t) => t.blockId === block.id) ?? null);
+    const canRun = derived(() => !!p().groupBy && (p().ranks?.length ?? 0) > 0 && !running());
+    const topN = derived(() => p().topN ?? 20);
+    const fmtP = (v) => v < 1e-3 ? v.toExponential(1) : v.toFixed(3);
+    const fmtEff = (v) => `${v >= 0 ? "+" : ""}${v.toFixed(2)}`;
+    const PAIR_SEP = "|||";
+    const pairKey = (a, b) => `${a}${PAIR_SEP}${b}`;
+    function topPair(t) {
+      return t.pairwise.reduce((best, c) => Math.abs(c.effectSize) > Math.abs(best.effectSize) ? c : best, t.pairwise[0]);
+    }
+    const contrasts = derived(() => (() => {
+      const rd = run()?.ranks.find((r) => r.result.test);
+      const first = rd ? rd.result.byTaxon.values().next().value : void 0;
+      return first ? first.pairwise.map((c) => ({
+        key: pairKey(c.groupA, c.groupB),
+        label: `${c.groupA} vs ${c.groupB}`
+      })) : [];
     })());
-    const orderedNames = derived(() => sampleOrder().map((s) => data.sampleNames[s]));
-    const groupBlocks = derived(() => (() => {
-      if (!groupBy) return [];
-      const blocks = [];
-      sampleOrder().forEach((s, i) => {
-        const g = data.sampleData[s]?.[groupBy]?.toString() ?? "Unknown";
-        const last = blocks[blocks.length - 1];
-        if (last && last.name === g) last.end = i;
-        else blocks.push({ name: g, start: i, end: i });
-      });
-      return blocks;
-    })());
-    const groupOverlay = derived(() => (() => {
-      if (!groupBy || groupBlocks().length === 0) return { shapes: [], annotations: [] };
-      const uniqueNames = [...new Set(groupBlocks().map((b) => b.name))];
-      const colorFor = (name) => CATEGORICAL_PALETTE[uniqueNames.indexOf(name) % CATEGORICAL_PALETTE.length];
-      const shapes = [];
-      const annotations = [];
-      groupBlocks().forEach((b, bi) => {
-        shapes.push({
-          type: "rect",
-          xref: "x",
-          yref: "paper",
-          x0: b.start - 0.5,
-          x1: b.end + 0.5,
-          y0: 1.012,
-          y1: 1.05,
-          fillcolor: colorFor(b.name),
-          line: { width: 0 },
-          layer: "above"
-        });
-        annotations.push({
-          x: (b.start + b.end) / 2,
-          xref: "x",
-          y: 1.065,
-          yref: "paper",
-          text: b.name,
-          showarrow: false,
-          font: { color: COLORS.onSurface, size: 11, family: "Inter" },
-          xanchor: "center",
-          yanchor: "bottom"
-        });
-        if (bi > 0) shapes.push({
-          type: "line",
-          xref: "x",
-          yref: "paper",
-          x0: b.start - 0.5,
-          x1: b.start - 0.5,
-          y0: 0,
-          y1: 1.05,
-          line: { color: COLORS.outline, width: 1, dash: "dot" }
-        });
-      });
-      return { shapes, annotations };
-    })());
-    const plotData = derived(() => (() => {
-      const { nTaxa, nSamples, otuMatrix } = data;
-      if (nTaxa === 0 || nSamples === 0) return [];
-      const sampleTotals = new Float64Array(nSamples);
-      for (let t = 0; t < nTaxa; t++) {
-        for (let s = 0; s < nSamples; s++) sampleTotals[s] += otuMatrix[t * nSamples + s];
-      }
-      const taxaSums = new Float64Array(nTaxa);
-      for (let t = 0; t < nTaxa; t++) {
-        let sum = 0;
-        for (let s = 0; s < nSamples; s++) sum += otuMatrix[t * nSamples + s];
-        taxaSums[t] = sum;
-      }
-      const ranked = Array.from({ length: nTaxa }, (_, t) => t).sort((a, b) => taxaSums[b] - taxaSums[a]);
-      const xNames = orderedNames();
-      const relOf = (t) => sampleOrder().map((s) => sampleTotals[s] > 0 ? otuMatrix[t * nSamples + s] / sampleTotals[s] : 0);
-      const relSum = (taxa) => sampleOrder().map((s) => {
-        if (sampleTotals[s] <= 0) return 0;
-        let sum = 0;
-        for (const t of taxa) sum += otuMatrix[t * nSamples + s];
-        return sum / sampleTotals[s];
-      });
-      const otherTrace = (taxa) => ({
-        type: "bar",
-        name: "Other",
-        x: xNames,
-        y: relSum(taxa),
-        marker: { color: OTHER_COLOR, opacity: 0.6, line: { width: 0 } },
-        hovertemplate: "<b>%{x}</b><br>Other: %{y:.1%}<extra></extra>"
-      });
-      const barTrace = (t, color, lineWidth = 0) => ({
-        type: "bar",
-        name: data.taxaNames[t] || `Taxon ${t + 1}`,
-        x: xNames,
-        y: relOf(t),
-        marker: {
-          color,
-          line: lineWidth ? { color: COLORS.onSurface, width: lineWidth } : { width: 0 }
-        },
-        hovertemplate: `<b>%{x}</b><br>${data.taxaNames[t]}: %{y:.1%}<extra></extra>`
-      });
-      const focusSet = new Set(focusTaxa);
-      const traces = [];
-      if (focusSet.size > 0) {
-        const focusIdxs = ranked.filter((t) => focusSet.has(data.taxaNames[t]));
-        const nonFocus = ranked.filter((t) => !focusSet.has(data.taxaNames[t]));
-        focusIdxs.forEach((t, i) => traces.push(barTrace(t, CATEGORICAL_PALETTE[i % CATEGORICAL_PALETTE.length], 0.4)));
-        if (summarizeOther) {
-          if (nonFocus.length) traces.push(otherTrace(nonFocus));
-        } else {
-          const top2 = nonFocus.slice(0, topN);
-          const rest2 = nonFocus.slice(topN);
-          top2.forEach((t, i) => traces.push(barTrace(t, CATEGORICAL_PALETTE[(i + focusIdxs.length) % CATEGORICAL_PALETTE.length])));
-          if (rest2.length) traces.push(otherTrace(rest2));
+    const multiGroup = derived(() => contrasts().length > 1);
+    const activeContrast = derived(() => contrastChoice !== "omnibus" && contrasts().some((c) => c.key === contrastChoice) ? contrastChoice : "omnibus");
+    const allRows = derived(() => (() => {
+      if (!run()) return [];
+      const rows = [];
+      for (const rd of run().ranks) {
+        if (!rd.result.test) continue;
+        for (const t of rd.result.byTaxon.values()) {
+          if (activeContrast() === "omnibus") {
+            const tp = topPair(t);
+            rows.push({
+              rank: rd.rankLabel,
+              taxon: t.taxon,
+              prevalence: t.prevalence,
+              pValue: t.omnibusP,
+              qValue: t.omnibusQ,
+              effectSize: tp.effectSize,
+              contrast: `${tp.groupA} vs ${tp.groupB}`,
+              direction: tp.direction,
+              sig: t.omnibusQ < 0.05
+            });
+          } else {
+            const c = t.pairwise.find((pw) => pairKey(pw.groupA, pw.groupB) === activeContrast());
+            if (!c) continue;
+            rows.push({
+              rank: rd.rankLabel,
+              taxon: t.taxon,
+              prevalence: t.prevalence,
+              pValue: c.pValue,
+              qValue: c.qValue,
+              effectSize: c.effectSize,
+              contrast: `${c.groupA} vs ${c.groupB}`,
+              direction: c.direction,
+              sig: c.qValue < 0.05
+            });
+          }
         }
-        return traces;
       }
-      const top = ranked.slice(0, topN);
-      const rest = ranked.slice(topN);
-      top.forEach((t, i) => traces.push(barTrace(t, CATEGORICAL_PALETTE[i % CATEGORICAL_PALETTE.length])));
-      if (rest.length) traces.push(otherTrace(rest));
-      return traces;
+      return rows;
     })());
-    const layout = derived(() => themedLayout({
-      barmode: "stack",
-      xaxis: {
-        title: { text: groupBy ? `Sample (grouped by ${groupBy})` : "Sample" },
-        tickangle: -45,
-        automargin: true,
-        categoryorder: "array",
-        categoryarray: orderedNames()
-      },
-      yaxis: {
-        title: { text: "Relative Abundance" },
-        range: [0, 1],
-        tickformat: ".0%"
-      },
-      showlegend: true,
-      legend: {
-        orientation: "v",
-        font: { color: COLORS.onSurfaceVariant, size: 10 }
-      },
-      shapes: groupOverlay().shapes,
-      annotations: groupOverlay().annotations,
-      margin: { l: 70, r: 130, t: groupBy ? 34 : 10, b: 90 }
-    }));
-    if (plotData().length > 0) {
+    const filteredRows = derived(() => (() => {
+      const q = search.trim().toLowerCase();
+      if (!q) return allRows();
+      return allRows().filter((r) => r.taxon.toLowerCase().includes(q) || r.rank.toLowerCase().includes(q));
+    })());
+    const sortedRows = derived(() => (() => {
+      const rows = [...filteredRows()];
+      const dir = sortDir;
+      const cmp = {
+        rank: (a, b) => a.rank.localeCompare(b.rank) || a.taxon.localeCompare(b.taxon),
+        taxon: (a, b) => a.taxon.localeCompare(b.taxon),
+        prevalence: (a, b) => a.prevalence - b.prevalence,
+        effect: (a, b) => a.effectSize - b.effectSize,
+        p: (a, b) => a.pValue - b.pValue,
+        q: (a, b) => a.qValue - b.qValue || a.pValue - b.pValue
+      };
+      rows.sort((a, b) => cmp[sortCol](a, b) * dir);
+      return rows;
+    })());
+    const visibleRows = derived(() => sortedRows().slice(0, topN()));
+    const nSignificant = derived(() => allRows().filter((r) => r.sig).length);
+    const testLabel = derived(() => run()?.ranks.find((r) => r.result.test)?.result.test === "kruskal-wallis" ? "CLR · Kruskal–Wallis (BH-FDR)" : "CLR · Wilcoxon rank-sum (BH-FDR)");
+    const groups = derived(() => run()?.ranks[0]?.result.groups ?? []);
+    const rankNotes = derived(() => run() ? run().ranks.filter((r) => r.result.note) : []);
+    $$renderer2.push(`<div class="da-module svelte-1tcym7u"><div class="run-row svelte-1tcym7u"><button class="run-btn svelte-1tcym7u"${attr("disabled", !canRun(), true)}>`);
+    if (running()) {
       $$renderer2.push("<!--[0-->");
-      PlotlyChart($$renderer2, {
-        data: plotData(),
-        layout: layout(),
-        height: 340,
-        class: "w-full"
-      });
+      $$renderer2.push(`<span class="material-symbols-outlined animate-spin" style="font-size:16px">progress_activity</span> Running…`);
     } else {
       $$renderer2.push("<!--[-1-->");
-      $$renderer2.push(`<p class="text-sm p-4 text-center italic" style="color:var(--md-sys-color-on-surface-variant)">No taxa to display with the current filters.</p>`);
+      $$renderer2.push(`<span class="material-symbols-outlined" style="font-size:16px">play_arrow</span> ${escape_html(run() ? "Re-run statistics" : "Run statistics")}`);
     }
-    $$renderer2.push(`<!--]-->`);
+    $$renderer2.push(`<!--]--></button> `);
+    if (running() && task()) {
+      $$renderer2.push("<!--[0-->");
+      $$renderer2.push(`<span class="run-progress svelte-1tcym7u">Rank ${escape_html(Math.min(task().done + 1, task().total))} of ${escape_html(task().total)}…</span>`);
+    } else {
+      $$renderer2.push("<!--[-1-->");
+    }
+    $$renderer2.push(`<!--]--> `);
+    if (run() && !running()) {
+      $$renderer2.push("<!--[0-->");
+      $$renderer2.push(`<button class="dl-btn svelte-1tcym7u"><span class="material-symbols-outlined" style="font-size:15px">download</span> Download full table (CSV)</button>`);
+    } else {
+      $$renderer2.push("<!--[-1-->");
+    }
+    $$renderer2.push(`<!--]--></div> `);
+    if (!p().groupBy) {
+      $$renderer2.push("<!--[0-->");
+      $$renderer2.push(`<p class="da-hint svelte-1tcym7u">Pick a <strong class="svelte-1tcym7u">Group / color by</strong> variable in the parameters (tune icon) — taxa are tested pairwise across its groups.</p>`);
+    } else if ((p().ranks?.length ?? 0) === 0) {
+      $$renderer2.push("<!--[1-->");
+      $$renderer2.push(`<p class="da-hint svelte-1tcym7u">Select one or more <strong class="svelte-1tcym7u">ranks to test</strong> in the parameters, then run.</p>`);
+    } else if (!run() && !running()) {
+      $$renderer2.push("<!--[2-->");
+      $$renderer2.push(`<p class="da-hint svelte-1tcym7u">Submit the run to compute differential abundance across ${escape_html(p().ranks?.length)} rank${escape_html((p().ranks?.length ?? 0) > 1 ? "s" : "")} for <strong class="svelte-1tcym7u">${escape_html(p().groupBy)}</strong>. Computation runs in the background — the table appears here when it returns.</p>`);
+    } else {
+      $$renderer2.push("<!--[-1-->");
+    }
+    $$renderer2.push(`<!--]--> `);
+    if (running() && !run()) {
+      $$renderer2.push("<!--[0-->");
+      $$renderer2.push(`<div class="da-computing svelte-1tcym7u"><span class="material-symbols-outlined animate-spin svelte-1tcym7u">progress_activity</span> Computing differential abundance${escape_html(task() ? ` (rank ${Math.min(task().done + 1, task().total)} / ${task().total})` : "")}…</div>`);
+    } else {
+      $$renderer2.push("<!--[-1-->");
+    }
+    $$renderer2.push(`<!--]--> `);
+    if (run()) {
+      $$renderer2.push("<!--[0-->");
+      if (stale()) {
+        $$renderer2.push("<!--[0-->");
+        $$renderer2.push(`<div class="stale-banner svelte-1tcym7u"><span class="material-symbols-outlined" style="font-size:15px">update</span> Parameters changed since this run — re-run to refresh the table.</div>`);
+      } else {
+        $$renderer2.push("<!--[-1-->");
+      }
+      $$renderer2.push(`<!--]--> <div class="summary svelte-1tcym7u"><span class="sum-label svelte-1tcym7u">${escape_html(testLabel())}</span> <span class="sum-meta svelte-1tcym7u">${escape_html(run().groupBy)}: ${escape_html(groups().join(", "))}</span> <span class="sum-meta svelte-1tcym7u">${escape_html(run().ranks.filter((r) => r.result.test).length)} rank${escape_html(run().ranks.filter((r) => r.result.test).length > 1 ? "s" : "")} · ${escape_html(allRows().length)} taxa tested</span> <span class="sum-sig svelte-1tcym7u">${escape_html(nSignificant())} significant (q &lt; 0.05)</span></div> <!--[-->`);
+      const each_array = ensure_array_like(rankNotes());
+      for (let $$index = 0, $$length = each_array.length; $$index < $$length; $$index++) {
+        let rn = each_array[$$index];
+        $$renderer2.push(`<p class="da-hint svelte-1tcym7u">${escape_html(rn.rankLabel)}: ${escape_html(rn.result.note)}</p>`);
+      }
+      $$renderer2.push(`<!--]--> `);
+      if (multiGroup()) {
+        $$renderer2.push("<!--[0-->");
+        $$renderer2.push(`<div class="sort-row svelte-1tcym7u"><span class="sort-caption svelte-1tcym7u">Comparison</span> `);
+        $$renderer2.select(
+          {
+            class: "contrast-select",
+            value: activeContrast(),
+            onchange: (e) => contrastChoice = e.target.value
+          },
+          ($$renderer3) => {
+            $$renderer3.option({ value: "omnibus" }, ($$renderer4) => {
+              $$renderer4.push(`Omnibus · all groups (Kruskal–Wallis)`);
+            });
+            $$renderer3.push(`<!--[-->`);
+            const each_array_1 = ensure_array_like(contrasts());
+            for (let $$index_1 = 0, $$length = each_array_1.length; $$index_1 < $$length; $$index_1++) {
+              let c = each_array_1[$$index_1];
+              $$renderer3.option({ value: c.key }, ($$renderer4) => {
+                $$renderer4.push(`${escape_html(c.label)}`);
+              });
+            }
+            $$renderer3.push(`<!--]-->`);
+          },
+          "svelte-1tcym7u"
+        );
+        $$renderer2.push(`</div>`);
+      } else {
+        $$renderer2.push("<!--[-1-->");
+      }
+      $$renderer2.push(`<!--]--> `);
+      if (allRows().length > 0) {
+        $$renderer2.push("<!--[0-->");
+        $$renderer2.push(`<div class="sort-row svelte-1tcym7u"><div class="search-box svelte-1tcym7u"><span class="material-symbols-outlined" style="font-size:15px">search</span> <input type="text" placeholder="Filter taxa…"${attr("value", search)} class="svelte-1tcym7u"/> `);
+        {
+          $$renderer2.push("<!--[-1-->");
+        }
+        $$renderer2.push(`<!--]--></div> <span class="sort-caption svelte-1tcym7u">Showing ${escape_html(Math.min(topN(), sortedRows().length))} of ${escape_html(sortedRows().length)}${escape_html("")} · click a column to sort</span></div> <div class="table-wrap svelte-1tcym7u"><table class="da-table svelte-1tcym7u"><thead class="svelte-1tcym7u"><tr><th class="left sortable svelte-1tcym7u">Rank${escape_html(sortArrow("rank"))}</th><th class="left sortable svelte-1tcym7u">Taxon${escape_html(sortArrow("taxon"))}</th><th class="sortable svelte-1tcym7u">Prevalence${escape_html(sortArrow("prevalence"))}</th><th class="left svelte-1tcym7u">Higher in${escape_html(multiGroup() && activeContrast() === "omnibus" ? " (contrast)" : "")}</th><th class="sortable svelte-1tcym7u">Δ CLR${escape_html(sortArrow("effect"))}</th><th class="sortable svelte-1tcym7u">p${escape_html(sortArrow("p"))}</th><th class="sortable svelte-1tcym7u">q${escape_html(sortArrow("q"))}</th><th class="svelte-1tcym7u"></th></tr></thead><tbody class="svelte-1tcym7u"><!--[-->`);
+        const each_array_2 = ensure_array_like(visibleRows());
+        for (let $$index_2 = 0, $$length = each_array_2.length; $$index_2 < $$length; $$index_2++) {
+          let row = each_array_2[$$index_2];
+          $$renderer2.push(`<tr${attr_class(clsx(row.sig ? "sig" : ""), "svelte-1tcym7u")}><td class="left rank-cell svelte-1tcym7u">${escape_html(row.rank)}</td><td class="left taxon-cell svelte-1tcym7u"${attr("title", row.taxon)}>${escape_html(row.taxon)}</td><td class="svelte-1tcym7u">${escape_html((row.prevalence * 100).toFixed(0))}%</td><td class="left svelte-1tcym7u">${escape_html(row.direction)} `);
+          if (multiGroup() && activeContrast() === "omnibus") {
+            $$renderer2.push("<!--[0-->");
+            $$renderer2.push(`<span class="contrast svelte-1tcym7u">· ${escape_html(row.contrast)}</span>`);
+          } else {
+            $$renderer2.push("<!--[-1-->");
+          }
+          $$renderer2.push(`<!--]--></td><td class="svelte-1tcym7u">${escape_html(fmtEff(row.effectSize))}</td><td class="svelte-1tcym7u">${escape_html(fmtP(row.pValue))}</td><td class="svelte-1tcym7u">${escape_html(fmtP(row.qValue))}</td><td class="svelte-1tcym7u"><span${attr_class(`badge ${stringify(row.sig ? "on" : "off")}`, "svelte-1tcym7u")}>${escape_html(row.sig ? "q<0.05" : "n.s.")}</span></td></tr>`);
+        }
+        $$renderer2.push(`<!--]-->`);
+        if (visibleRows().length === 0) {
+          $$renderer2.push("<!--[0-->");
+          $$renderer2.push(`<tr class="svelte-1tcym7u"><td class="left empty-row svelte-1tcym7u" colspan="8">No taxa match “${escape_html(search)}”.</td></tr>`);
+        } else {
+          $$renderer2.push("<!--[-1-->");
+        }
+        $$renderer2.push(`<!--]--></tbody></table></div> `);
+        if (multiGroup() && activeContrast() === "omnibus") {
+          $$renderer2.push("<!--[0-->");
+          $$renderer2.push(`<p class="foot-note svelte-1tcym7u">Omnibus view: p/q are the Kruskal–Wallis test across all groups; Δ CLR is each taxon's strongest pairwise contrast (shown beside “higher in”). Pick a specific comparison above to rank by that pair's own Δ CLR and BH-FDR. The CSV holds every pairwise contrast.</p>`);
+        } else if (multiGroup()) {
+          $$renderer2.push("<!--[1-->");
+          $$renderer2.push(`<p class="foot-note svelte-1tcym7u">Showing the <strong class="svelte-1tcym7u">${escape_html(contrasts().find((c) => c.key === activeContrast())?.label)}</strong> contrast. Δ CLR is the difference in median CLR (positive = higher in the “higher in” group); q is the Benjamini–Hochberg FDR across taxa for this contrast.</p>`);
+        } else {
+          $$renderer2.push("<!--[-1-->");
+          $$renderer2.push(`<p class="foot-note svelte-1tcym7u">Δ CLR is the difference in median CLR between groups (positive = higher in the “higher in” group). q is the Benjamini–Hochberg FDR across taxa within each rank.</p>`);
+        }
+        $$renderer2.push(`<!--]-->`);
+      } else {
+        $$renderer2.push("<!--[-1-->");
+      }
+      $$renderer2.push(`<!--]-->`);
+    } else {
+      $$renderer2.push("<!--[-1-->");
+    }
+    $$renderer2.push(`<!--]--></div>`);
   });
 }
 function TaxonMultiSelect($$renderer, $$props) {
@@ -1920,6 +2159,10 @@ function PlotParamsPanel($$renderer, $$props) {
       store2.updatePlotParams(block.id, changes);
     }
     const selectedMetric = derived(() => p().metrics?.[0] ?? "shannon");
+    const rankChoices = derived(() => [
+      { value: "", label: "OTU / ASV" },
+      ...store2.taxonomyRanks.map((r) => ({ value: r, label: r }))
+    ]);
     const isRawCounts = derived(() => store2.isRawCounts);
     const isAlpha = derived(() => block.plotType === "alpha-diversity");
     const normEntries = derived(() => Object.entries(NORMALIZATION_LABELS).filter(([k]) => isRawCounts() || k !== "rarefaction").filter(([k]) => !isAlpha() || k !== "clr").map(([k, label]) => [
@@ -1934,14 +2177,35 @@ function PlotParamsPanel($$renderer, $$props) {
     })());
     const metricEntries = derived(() => Object.entries(ALPHA_METRIC_LABELS).filter(([k]) => isRawCounts() || k !== "chao1"));
     const metricValue = derived(() => !isRawCounts() && selectedMetric() === "chao1" ? "shannon" : selectedMetric());
-    $$renderer2.push(`<div class="params-panel grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4 p-4 mb-4 bg-surface-container-low rounded-lg border border-outline-variant/20 svelte-dmhdz7"><div class="apply-row sm:col-span-2 flex items-center justify-between pb-3 border-b border-outline-variant/20"><label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant svelte-dmhdz7"${attr("for", `auto-${stringify(block.id)}`)}><input${attr("id", `auto-${stringify(block.id)}`)} type="checkbox"${attr("checked", store2.isAutoApply(block), true)}/> Auto-apply changes</label> `);
-    if (!store2.isAutoApply(block)) {
+    $$renderer2.push(`<div class="params-panel grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4 p-4 mb-4 bg-surface-container-low rounded-lg border border-outline-variant/20 svelte-dmhdz7">`);
+    if (!meta().da) {
       $$renderer2.push("<!--[0-->");
-      $$renderer2.push(`<button${attr("disabled", !store2.blockIsDirty(block), true)}${attr_class(`text-[11px] px-3 py-1 rounded flex items-center gap-1 transition-all ${stringify(store2.blockIsDirty(block) ? "bg-primary/20 text-primary border border-primary/40 hover:bg-primary/30" : "text-on-surface-variant/40 border border-outline-variant/30 cursor-default")}`)}><span class="material-symbols-outlined" style="font-size:14px">refresh</span>Apply</button>`);
+      $$renderer2.push(`<div class="apply-row sm:col-span-2 flex items-center justify-between pb-3 border-b border-outline-variant/20"><label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant svelte-dmhdz7"${attr("for", `auto-${stringify(block.id)}`)}><input${attr("id", `auto-${stringify(block.id)}`)} type="checkbox"${attr("checked", store2.isAutoApply(block), true)}/> Auto-apply changes</label> `);
+      if (!store2.isAutoApply(block)) {
+        $$renderer2.push("<!--[0-->");
+        $$renderer2.push(`<button${attr("disabled", !store2.blockIsDirty(block), true)}${attr_class(`text-[11px] px-3 py-1 rounded flex items-center gap-1 transition-all ${stringify(store2.blockIsDirty(block) ? "bg-primary/20 text-primary border border-primary/40 hover:bg-primary/30" : "text-on-surface-variant/40 border border-outline-variant/30 cursor-default")}`)}><span class="material-symbols-outlined" style="font-size:14px">refresh</span>Apply</button>`);
+      } else {
+        $$renderer2.push("<!--[-1-->");
+      }
+      $$renderer2.push(`<!--]--></div>`);
     } else {
       $$renderer2.push("<!--[-1-->");
     }
-    $$renderer2.push(`<!--]--></div> `);
+    $$renderer2.push(`<!--]--> `);
+    if (meta().da) {
+      $$renderer2.push("<!--[0-->");
+      $$renderer2.push(`<div class="field sm:col-span-2 svelte-dmhdz7"><span class="label svelte-dmhdz7">Ranks to test</span> <div class="rank-grid svelte-dmhdz7"><!--[-->`);
+      const each_array = ensure_array_like(rankChoices());
+      for (let $$index = 0, $$length = each_array.length; $$index < $$length; $$index++) {
+        let choice = each_array[$$index];
+        const checked = (p().ranks ?? []).includes(choice.value);
+        $$renderer2.push(`<label${attr_class(`rank-chip ${stringify(checked ? "on" : "")}`, "svelte-dmhdz7")}${attr("for", `rk-${stringify(block.id)}-${stringify(choice.value || "otu")}`)}><input${attr("id", `rk-${stringify(block.id)}-${stringify(choice.value || "otu")}`)} type="checkbox"${attr("checked", checked, true)} class="svelte-dmhdz7"/> ${escape_html(choice.label)}</label>`);
+      }
+      $$renderer2.push(`<!--]--></div> <p class="hint svelte-dmhdz7">Each selected rank is aggregated and tested independently. Pick a “Group / color by” above and submit the run — the table updates when it returns.</p></div> <div class="field svelte-dmhdz7"><label${attr("for", `rows-${stringify(block.id)}`)} class="svelte-dmhdz7">Rows in summary table</label> <input${attr("id", `rows-${stringify(block.id)}`)} type="number" min="5" max="200" class="select-field"${attr("value", p().topN ?? 20)}/></div>`);
+    } else {
+      $$renderer2.push("<!--[-1-->");
+    }
+    $$renderer2.push(`<!--]--> `);
     if (meta().groupBy) {
       $$renderer2.push("<!--[0-->");
       $$renderer2.push(`<div class="field svelte-dmhdz7"><label${attr("for", `grp-${stringify(block.id)}`)} class="svelte-dmhdz7">Group / color by</label> `);
@@ -1957,9 +2221,9 @@ function PlotParamsPanel($$renderer, $$props) {
             $$renderer4.push(`None (all samples)`);
           });
           $$renderer3.push(`<!--[-->`);
-          const each_array = ensure_array_like(store2.metadataColumns);
-          for (let $$index = 0, $$length = each_array.length; $$index < $$length; $$index++) {
-            let col = each_array[$$index];
+          const each_array_1 = ensure_array_like(store2.metadataColumns);
+          for (let $$index_1 = 0, $$length = each_array_1.length; $$index_1 < $$length; $$index_1++) {
+            let col = each_array_1[$$index_1];
             $$renderer3.option({ value: col }, ($$renderer4) => {
               $$renderer4.push(`${escape_html(col)}`);
             });
@@ -1987,9 +2251,9 @@ function PlotParamsPanel($$renderer, $$props) {
             $$renderer4.push(`OTU / ASV (no aggregation)`);
           });
           $$renderer3.push(`<!--[-->`);
-          const each_array_1 = ensure_array_like(store2.taxonomyRanks);
-          for (let $$index_1 = 0, $$length = each_array_1.length; $$index_1 < $$length; $$index_1++) {
-            let rank = each_array_1[$$index_1];
+          const each_array_2 = ensure_array_like(store2.taxonomyRanks);
+          for (let $$index_2 = 0, $$length = each_array_2.length; $$index_2 < $$length; $$index_2++) {
+            let rank = each_array_2[$$index_2];
             $$renderer3.option({ value: rank }, ($$renderer4) => {
               $$renderer4.push(`${escape_html(rank)}`);
             });
@@ -2014,9 +2278,9 @@ function PlotParamsPanel($$renderer, $$props) {
         },
         ($$renderer3) => {
           $$renderer3.push(`<!--[-->`);
-          const each_array_2 = ensure_array_like(normEntries());
-          for (let $$index_2 = 0, $$length = each_array_2.length; $$index_2 < $$length; $$index_2++) {
-            let [key, label] = each_array_2[$$index_2];
+          const each_array_3 = ensure_array_like(normEntries());
+          for (let $$index_3 = 0, $$length = each_array_3.length; $$index_3 < $$length; $$index_3++) {
+            let [key, label] = each_array_3[$$index_3];
             $$renderer3.option({ value: key }, ($$renderer4) => {
               $$renderer4.push(`${escape_html(label)}`);
             });
@@ -2048,9 +2312,9 @@ function PlotParamsPanel($$renderer, $$props) {
         },
         ($$renderer3) => {
           $$renderer3.push(`<!--[-->`);
-          const each_array_3 = ensure_array_like(Object.entries(DISTANCE_LABELS));
-          for (let $$index_3 = 0, $$length = each_array_3.length; $$index_3 < $$length; $$index_3++) {
-            let [key, label] = each_array_3[$$index_3];
+          const each_array_4 = ensure_array_like(Object.entries(DISTANCE_LABELS));
+          for (let $$index_4 = 0, $$length = each_array_4.length; $$index_4 < $$length; $$index_4++) {
+            let [key, label] = each_array_4[$$index_4];
             $$renderer3.option({ value: key }, ($$renderer4) => {
               $$renderer4.push(`${escape_html(label)}`);
             });
@@ -2134,9 +2398,9 @@ function PlotParamsPanel($$renderer, $$props) {
         },
         ($$renderer3) => {
           $$renderer3.push(`<!--[-->`);
-          const each_array_4 = ensure_array_like(metricEntries());
-          for (let $$index_4 = 0, $$length = each_array_4.length; $$index_4 < $$length; $$index_4++) {
-            let [key, label] = each_array_4[$$index_4];
+          const each_array_5 = ensure_array_like(metricEntries());
+          for (let $$index_5 = 0, $$length = each_array_5.length; $$index_5 < $$length; $$index_5++) {
+            let [key, label] = each_array_5[$$index_5];
             $$renderer3.option({ value: key }, ($$renderer4) => {
               $$renderer4.push(`${escape_html(label)}`);
             });
@@ -2184,9 +2448,9 @@ function PlotParamsPanel($$renderer, $$props) {
           $$renderer4.push(`None (all samples)`);
         });
         $$renderer3.push(`<!--[-->`);
-        const each_array_5 = ensure_array_like(store2.sampleFilters);
-        for (let $$index_5 = 0, $$length = each_array_5.length; $$index_5 < $$length; $$index_5++) {
-          let f = each_array_5[$$index_5];
+        const each_array_6 = ensure_array_like(store2.sampleFilters);
+        for (let $$index_6 = 0, $$length = each_array_6.length; $$index_6 < $$length; $$index_6++) {
+          let f = each_array_6[$$index_6];
           $$renderer3.option({ value: f.id }, ($$renderer4) => {
             $$renderer4.push(`${escape_html(f.name)}`);
           });
@@ -2207,9 +2471,9 @@ function PlotParamsPanel($$renderer, $$props) {
           $$renderer4.push(`None (all taxa)`);
         });
         $$renderer3.push(`<!--[-->`);
-        const each_array_6 = ensure_array_like(store2.taxonFilters);
-        for (let $$index_6 = 0, $$length = each_array_6.length; $$index_6 < $$length; $$index_6++) {
-          let f = each_array_6[$$index_6];
+        const each_array_7 = ensure_array_like(store2.taxonFilters);
+        for (let $$index_7 = 0, $$length = each_array_7.length; $$index_7 < $$length; $$index_7++) {
+          let f = each_array_7[$$index_7];
           $$renderer3.option({ value: f.id }, ($$renderer4) => {
             $$renderer4.push(`${escape_html(f.name)}`);
           });
@@ -2226,15 +2490,24 @@ function PlotBlockView($$renderer, $$props) {
     const meta = derived(() => PLOT_META[block.plotType]);
     const input = derived(() => store2.isAutoApply(block) ? store2.blockInput(block) : store2.appliedInputs[block.id] != null ? JSON.parse(store2.appliedInputs[block.id]) : store2.blockInput(block));
     const params = derived(() => input().params);
+    const usesSyncView = derived(() => block.plotType !== "taxonomic-barplot" && block.plotType !== "differential-abundance");
     const view = derived(() => (() => {
       const data = store2.phyloseqData;
-      if (!data) return null;
+      if (!data || !usesSyncView()) return null;
       return deriveView(data, {
         sampleFilter: input().sampleFilter,
         taxonFilter: input().taxonFilter,
         rankLevel: meta().rank ? params().rankLevel ?? null : null
       });
     })());
+    const cheapCounts = derived(() => (() => {
+      const data = store2.phyloseqData;
+      if (!data || usesSyncView() || block.plotType === "taxonomic-barplot") return null;
+      const nSamples = input().sampleFilter ? applySampleFilter(data, input().sampleFilter).length : data.nSamples;
+      const nTaxa = input().taxonFilter ? applyTaxonFilter(data, input().taxonFilter).length : data.nTaxa;
+      return { nSamples, nTaxa };
+    })());
+    const headerCounts = derived(() => view() ? { nSamples: view().nSamples, nTaxa: view().nTaxa } : cheapCounts());
     const isRawCounts = derived(() => view()?.isRawCounts ?? true);
     const alphaParams = derived(() => (() => {
       let metrics = params().metrics ?? ["shannon"];
@@ -2251,26 +2524,7 @@ function PlotBlockView($$renderer, $$props) {
     const alphaResults = derived(() => view() && block.plotType === "alpha-diversity" ? computeAlphaDiversity(view(), alphaParams()) : []);
     let daResult = null;
     let daComputing = false;
-    const pickerView = derived(() => (() => {
-      const data = store2.phyloseqData;
-      if (!data || block.plotType !== "taxonomic-barplot" && block.plotType !== "abundance-plot") return null;
-      const live = store2.blockInput(block);
-      return deriveView(data, {
-        sampleFilter: live.sampleFilter,
-        taxonFilter: live.taxonFilter,
-        rankLevel: meta().rank ? live.params.rankLevel ?? null : null
-      });
-    })());
-    const focusOptions = derived(() => (() => {
-      if (!pickerView()) return [];
-      const { nTaxa, nSamples, otuMatrix } = pickerView();
-      const sums = Array.from({ length: nTaxa }, (_, t) => {
-        let s = 0;
-        for (let j = 0; j < nSamples; j++) s += otuMatrix[t * nSamples + j];
-        return { name: pickerView().taxaNames[t], sum: s };
-      });
-      return sums.sort((a, b) => b.sum - a.sum).map((x) => x.name);
-    })());
+    let focusOptions = [];
     const subtitle = derived(() => (() => {
       const parts = [];
       if (meta().rank && params().rankLevel) parts.push(params().rankLevel);
@@ -2292,9 +2546,9 @@ function PlotBlockView($$renderer, $$props) {
       $$renderer2.push("<!--[-1-->");
     }
     $$renderer2.push(`<!--]--> `);
-    if (view()) {
+    if (headerCounts()) {
       $$renderer2.push("<!--[0-->");
-      $$renderer2.push(`<span class="text-[9px] font-mono text-on-surface-variant/60 mt-1">${escape_html(view().nSamples)} samples · ${escape_html(view().nTaxa)} taxa</span>`);
+      $$renderer2.push(`<span class="text-[9px] font-mono text-on-surface-variant/60 mt-1">${escape_html(headerCounts().nSamples)} samples · ${escape_html(headerCounts().nTaxa)} taxa</span>`);
     } else {
       $$renderer2.push("<!--[-1-->");
     }
@@ -2309,22 +2563,35 @@ function PlotBlockView($$renderer, $$props) {
     $$renderer2.push(`<!--]--> `);
     if (showParams) {
       $$renderer2.push("<!--[0-->");
-      PlotParamsPanel($$renderer2, { block, store: store2, focusOptions: focusOptions() });
+      PlotParamsPanel($$renderer2, { block, store: store2, focusOptions });
     } else {
       $$renderer2.push("<!--[-1-->");
     }
     $$renderer2.push(`<!--]--> `);
-    if (!view()) {
+    if (block.plotType === "taxonomic-barplot") {
       $$renderer2.push("<!--[0-->");
+      if (!store2.phyloseqData) {
+        $$renderer2.push("<!--[2-->");
+        $$renderer2.push(`<p class="text-on-surface-variant text-sm p-4 text-center italic svelte-tuigo7">No data loaded.</p>`);
+      } else {
+        $$renderer2.push("<!--[-1-->");
+        $$renderer2.push(`<p class="text-on-surface-variant text-sm p-4 text-center italic svelte-tuigo7">No samples match the current filters.</p>`);
+      }
+      $$renderer2.push(`<!--]-->`);
+    } else if (block.plotType === "differential-abundance") {
+      $$renderer2.push("<!--[1-->");
+      DifferentialAbundanceModule($$renderer2, { block, store: store2 });
+    } else if (!view()) {
+      $$renderer2.push("<!--[2-->");
       $$renderer2.push(`<p class="text-on-surface-variant text-sm p-4 text-center italic svelte-tuigo7">No data loaded.</p>`);
     } else if (view().nSamples === 0) {
-      $$renderer2.push("<!--[1-->");
+      $$renderer2.push("<!--[3-->");
       $$renderer2.push(`<p class="text-on-surface-variant text-sm p-4 text-center italic svelte-tuigo7">No samples match the current filters.</p>`);
     } else if (block.plotType === "sequencing-depth") {
-      $$renderer2.push("<!--[2-->");
+      $$renderer2.push("<!--[4-->");
       SequencingDepthPlot($$renderer2, { qcMetrics: qcMetrics(), isRawCounts: view().isRawCounts });
     } else if (block.plotType === "observed-taxa") {
-      $$renderer2.push("<!--[3-->");
+      $$renderer2.push("<!--[5-->");
       ObservedTaxaPlot($$renderer2, {
         qcMetrics: qcMetrics(),
         groupBy: params().groupBy,
@@ -2332,17 +2599,8 @@ function PlotBlockView($$renderer, $$props) {
         chartStyle: params().chartStyle ?? "bar",
         sortByGroup: params().sortByGroup ?? false
       });
-    } else if (block.plotType === "taxonomic-barplot") {
-      $$renderer2.push("<!--[4-->");
-      TaxonomicBarplot($$renderer2, {
-        data: view(),
-        groupBy: params().groupBy,
-        topN: params().topN ?? 9,
-        focusTaxa: params().focusTaxa,
-        summarizeOther: params().summarizeOther
-      });
     } else if (block.plotType === "abundance-plot") {
-      $$renderer2.push("<!--[5-->");
+      $$renderer2.push("<!--[6-->");
       AbundancePlot($$renderer2, {
         data: view(),
         groupBy: params().groupBy,
@@ -2354,14 +2612,14 @@ function PlotBlockView($$renderer, $$props) {
         daComputing
       });
     } else if (block.plotType === "alpha-diversity") {
-      $$renderer2.push("<!--[6-->");
+      $$renderer2.push("<!--[7-->");
       AlphaDiversity($$renderer2, {
         results: alphaResults(),
         params: alphaParams(),
         phyloseqData: view()
       });
     } else if (block.plotType === "beta-diversity") {
-      $$renderer2.push("<!--[7-->");
+      $$renderer2.push("<!--[8-->");
       {
         $$renderer2.push("<!--[-1-->");
         $$renderer2.push(`<p class="text-on-surface-variant text-sm p-4 text-center italic svelte-tuigo7">Beta diversity needs at least 3 samples after filtering.</p>`);
@@ -2454,6 +2712,17 @@ function _page($$renderer, $$props) {
       $$renderer2.push("<!--[-1-->");
     }
     $$renderer2.push(`<!--]--></nav></div> <div class="flex items-center gap-3">`);
+    {
+      $$renderer2.push("<!--[-1-->");
+    }
+    $$renderer2.push(`<!--]--> `);
+    if (store.tasks.length > 0) {
+      $$renderer2.push("<!--[0-->");
+      $$renderer2.push(`<div class="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-tertiary/10 border border-tertiary/30 text-tertiary text-[11px] font-medium"${attr("title", store.tasks.map((t) => `${t.label} (${t.done}/${t.total})`).join("\n"))}><span class="material-symbols-outlined animate-spin" style="font-size:15px">progress_activity</span> ${escape_html(store.tasks.length)} task${escape_html(store.tasks.length > 1 ? "s" : "")} running</div>`);
+    } else {
+      $$renderer2.push("<!--[-1-->");
+    }
+    $$renderer2.push(`<!--]--> `);
     if (store.hasData) {
       $$renderer2.push("<!--[0-->");
       $$renderer2.push(`<button${attr_class(`btn-secondary flex items-center gap-2 text-xs py-1.5 ${stringify("")}`)}><span class="material-symbols-outlined text-sm">filter_alt</span>Filters `);
@@ -2549,7 +2818,14 @@ function _page($$renderer, $$props) {
     } else {
       $$renderer2.push("<!--[-1-->");
     }
-    $$renderer2.push(`<!--]--></div> <div class="flex items-center gap-6"><div class="flex items-center gap-2"><span class="text-on-surface-variant/50">RUNTIME:</span> <span${attr_class(store.webrReady ? "text-on-primary-container" : "text-on-surface-variant")}>WebR ${escape_html(store.webrReady ? "READY" : "LOADING")}</span></div> <div class="flex items-center gap-2"><span class="text-on-surface-variant/50">BUILD:</span> <span class="text-on-surface-variant">v2.0.0-alpha</span></div></div></footer></div>`);
+    $$renderer2.push(`<!--]--></div> <div class="flex items-center gap-6">`);
+    if (store.tasks.length > 0) {
+      $$renderer2.push("<!--[0-->");
+      $$renderer2.push(`<div class="flex items-center gap-2"><span class="text-on-surface-variant/50">TASKS:</span> <span class="text-tertiary flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-tertiary animate-pulse"></span> ${escape_html(store.tasks.length)} RUNNING</span></div>`);
+    } else {
+      $$renderer2.push("<!--[-1-->");
+    }
+    $$renderer2.push(`<!--]--> <div class="flex items-center gap-2"><span class="text-on-surface-variant/50">RUNTIME:</span> <span${attr_class(store.webrReady ? "text-on-primary-container" : "text-on-surface-variant")}>WebR ${escape_html(store.webrReady ? "READY" : "LOADING")}</span></div> <div class="flex items-center gap-2"><span class="text-on-surface-variant/50">BUILD:</span> <span class="text-on-surface-variant">v2.0.0-alpha</span></div></div></footer></div>`);
   });
 }
 export {

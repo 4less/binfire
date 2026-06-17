@@ -59,6 +59,8 @@ export interface TaxonDA {
   taxon: string;
   /** Median CLR value per group. */
   groupMedians: Record<string, number>;
+  /** Fraction of tested samples (0–1) where the taxon is present (abundance > 0). */
+  prevalence: number;
   /** Omnibus statistic — U (2 groups) or H (Kruskal-Wallis, 3+ groups). */
   omnibusStatistic: number;
   /** Omnibus two-sided p-value. */
@@ -78,6 +80,38 @@ export interface DifferentialAbundance {
   byTaxon: Map<string, TaxonDA>;
   /** Set when the test could not run (too few groups/samples). */
   note: string | null;
+}
+
+/** Differential abundance computed at one taxonomic rank. */
+export interface RankDAResult {
+  /** Rank aggregated to before testing; null = leaf/OTU level. */
+  rank: RankLevel;
+  /** Display label for the rank ("Genus", "OTU / ASV", …). */
+  rankLabel: string;
+  result: DifferentialAbundance;
+}
+
+/**
+ * A completed differential-abundance run for one block: the test across every
+ * selected rank, plus the input snapshot it was computed from (to flag staleness).
+ */
+export interface DifferentialAbundanceRun {
+  groupBy: string;
+  ranks: RankDAResult[];
+  computedAt: number;
+  /** `blockInputKey` at compute time — when the live params drift from this, the run is stale. */
+  inputKey: string;
+}
+
+/** A long-running compute job tracked for the global activity indicator. */
+export interface RunningTask {
+  id: string;
+  /** Block that owns the task (so a block can show its own spinner). */
+  blockId: string;
+  label: string;
+  /** Sub-steps completed / total (e.g. ranks processed). */
+  done: number;
+  total: number;
 }
 
 /** Alpha diversity results per sample */
@@ -162,7 +196,8 @@ export type PlotType =
   | 'taxonomic-barplot'
   | 'alpha-diversity'
   | 'beta-diversity'
-  | 'abundance-plot';
+  | 'abundance-plot'
+  | 'differential-abundance';
 
 /** Per-block plot parameters. Only the keys relevant to `plotType` are used. */
 export interface PlotParams {
@@ -170,6 +205,11 @@ export interface PlotParams {
   groupBy?: string | null;
   /** Taxonomic rank to aggregate to before computing. */
   rankLevel?: RankLevel;
+  /**
+   * Differential abundance: one or more ranks to test at. Each is aggregated and
+   * tested independently. An empty string denotes the leaf/OTU level.
+   */
+  ranks?: string[];
   normalization?: NormalizationMethod;
   /** Alpha only. */
   metrics?: ('shannon' | 'simpson' | 'observed' | 'chao1')[];

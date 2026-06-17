@@ -19,6 +19,8 @@ export interface PlotTypeMeta {
   chartStyle?: boolean;
   /** Exposes the single-taxon picker + abundance display options (violin/log/exclude-absent). */
   abundance?: boolean;
+  /** Differential-abundance module: multi-rank picker + run-to-queue, no live plot. */
+  da?: boolean;
 }
 
 export const PLOT_TYPES: PlotTypeMeta[] = [
@@ -63,6 +65,13 @@ export const PLOT_TYPES: PlotTypeMeta[] = [
     icon: 'candlestick_chart',
     desc: 'Abundance of a single taxon compared across groups.',
     rank: true, groupBy: true, normalization: false, metrics: false, distance: false, topN: false, focus: false, abundance: true
+  },
+  {
+    type: 'differential-abundance',
+    label: 'Differential Abundance',
+    icon: 'science',
+    desc: 'Test every taxon across groups at one or more ranks (CLR · Wilcoxon / Kruskal–Wallis, BH-FDR).',
+    rank: false, groupBy: true, normalization: false, metrics: false, distance: false, topN: false, focus: false, da: true
   }
 ];
 

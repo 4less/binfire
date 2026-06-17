@@ -333,6 +333,15 @@ export function computeDifferentialAbundance(
   const pairP: number[][] = pairs.map(() => new Array<number>(data.nTaxa));
   const partial = new Array<{ medians: Record<string, number>; pw: { i: number; j: number; u: number; eff: number; dir: string }[] }>(data.nTaxa);
 
+  // Per-taxon prevalence from the raw (pre-CLR) matrix: fraction of samples present.
+  const prevalence = new Array<number>(data.nTaxa);
+  for (let t = 0; t < data.nTaxa; t++) {
+    let present = 0;
+    const base = t * data.nSamples;
+    for (let s = 0; s < data.nSamples; s++) if (data.otuMatrix[base + s] > 0) present++;
+    prevalence[t] = data.nSamples > 0 ? present / data.nSamples : 0;
+  }
+
   for (let t = 0; t < data.nTaxa; t++) {
     const base = t * data.nSamples;
     const perGroup: number[][] = [];
@@ -381,6 +390,7 @@ export function computeDifferentialAbundance(
     byTaxon.set(data.taxaNames[t], {
       taxon: data.taxaNames[t],
       groupMedians: partial[t].medians,
+      prevalence: prevalence[t],
       omnibusStatistic: omnibusStat[t],
       omnibusP: omnibusP[t],
       omnibusQ: omnibusQ[t],
@@ -611,6 +621,127 @@ export function aggregateByRank(data: PhyloseqData, rank: string): TaxonAbundanc
   });
 
   return results;
+}
+
+// ─── Taxonomic barplot series (pure, Plotly-free — runs in the worker) ────────
+
+export interface BarplotSeries {
+  name: string;
+  /** Relative abundance per ordered sample (parallel to orderedNames). */
+  y: number[];
+  kind: 'focus' | 'top' | 'other';
+  /** Index into the categorical palette (ignored for 'other', which is grey). */
+  colorIndex: number;
+}
+
+export interface BarplotResult {
+  orderedNames: string[];
+  groupBlocks: { name: string; start: number; end: number }[];
+  /** Stacking order: focus taxa, then top-N, then a single "Other". */
+  series: BarplotSeries[];
+  nSamples: number;
+  nTaxa: number;
+}
+
+export interface BarplotOptions {
+  groupBy?: string | null;
+  topN?: number;
+  focusTaxa?: string[];
+  summarizeOther?: boolean;
+}
+
+/**
+ * Build the stacked relative-abundance series for the taxonomic barplot —
+ * sample ordering, per-sample totals, taxon ranking and the focus/top/other
+ * split — without touching Plotly, so it can run off the main thread. The
+ * caller maps each series to a coloured trace.
+ */
+export function computeBarplotSeries(data: PhyloseqData, opts: BarplotOptions): BarplotResult {
+  const { nTaxa, nSamples, otuMatrix, sampleData, sampleNames, taxaNames } = data;
+  const groupBy = opts.groupBy ?? null;
+  const topN = opts.topN ?? 9;
+  const focusTaxa = opts.focusTaxa ?? [];
+  const summarizeOther = opts.summarizeOther ?? false;
+
+  // Sample order: optionally clustered so each group reads as a contiguous block.
+  const order = Array.from({ length: nSamples }, (_, s) => s);
+  if (groupBy) {
+    order.sort((a, b) => {
+      const ga = sampleData[a]?.[groupBy]?.toString() ?? '';
+      const gb = sampleData[b]?.[groupBy]?.toString() ?? '';
+      return ga < gb ? -1 : ga > gb ? 1 : 0;
+    });
+  }
+  const orderedNames = order.map(s => sampleNames[s]);
+
+  const groupBlocks: { name: string; start: number; end: number }[] = [];
+  if (groupBy) {
+    order.forEach((s, i) => {
+      const g = sampleData[s]?.[groupBy]?.toString() ?? 'Unknown';
+      const last = groupBlocks[groupBlocks.length - 1];
+      if (last && last.name === g) last.end = i;
+      else groupBlocks.push({ name: g, start: i, end: i });
+    });
+  }
+
+  if (nTaxa === 0 || nSamples === 0) return { orderedNames, groupBlocks, series: [], nSamples, nTaxa };
+
+  const sampleTotals = new Float64Array(nSamples);
+  for (let t = 0; t < nTaxa; t++) {
+    for (let s = 0; s < nSamples; s++) sampleTotals[s] += otuMatrix[t * nSamples + s];
+  }
+
+  const taxaSums = new Float64Array(nTaxa);
+  for (let t = 0; t < nTaxa; t++) {
+    let sum = 0;
+    for (let s = 0; s < nSamples; s++) sum += otuMatrix[t * nSamples + s];
+    taxaSums[t] = sum;
+  }
+  const ranked = Array.from({ length: nTaxa }, (_, t) => t).sort((a, b) => taxaSums[b] - taxaSums[a]);
+
+  const relOf = (t: number) => order.map(s => (sampleTotals[s] > 0 ? otuMatrix[t * nSamples + s] / sampleTotals[s] : 0));
+  const relSum = (taxa: number[]) => order.map(s => {
+    if (sampleTotals[s] <= 0) return 0;
+    let sum = 0;
+    for (const t of taxa) sum += otuMatrix[t * nSamples + s];
+    return sum / sampleTotals[s];
+  });
+  const nameOf = (t: number) => taxaNames[t] || `Taxon ${t + 1}`;
+
+  const focusSet = new Set(focusTaxa);
+  const series: BarplotSeries[] = [];
+
+  if (focusSet.size > 0) {
+    const focusIdxs = ranked.filter(t => focusSet.has(taxaNames[t]));
+    const nonFocus = ranked.filter(t => !focusSet.has(taxaNames[t]));
+    focusIdxs.forEach((t, i) => series.push({ name: nameOf(t), y: relOf(t), kind: 'focus', colorIndex: i }));
+    if (summarizeOther) {
+      if (nonFocus.length) series.push({ name: 'Other', y: relSum(nonFocus), kind: 'other', colorIndex: 0 });
+    } else {
+      const top = nonFocus.slice(0, topN);
+      const rest = nonFocus.slice(topN);
+      top.forEach((t, i) => series.push({ name: nameOf(t), y: relOf(t), kind: 'top', colorIndex: i + focusIdxs.length }));
+      if (rest.length) series.push({ name: 'Other', y: relSum(rest), kind: 'other', colorIndex: 0 });
+    }
+  } else {
+    const top = ranked.slice(0, topN);
+    const rest = ranked.slice(topN);
+    top.forEach((t, i) => series.push({ name: nameOf(t), y: relOf(t), kind: 'top', colorIndex: i }));
+    if (rest.length) series.push({ name: 'Other', y: relSum(rest), kind: 'other', colorIndex: 0 });
+  }
+
+  return { orderedNames, groupBlocks, series, nSamples, nTaxa };
+}
+
+/** Taxa names ordered by total abundance (descending) — feeds the taxon/focus pickers. */
+export function computeTaxaByAbundance(data: PhyloseqData): string[] {
+  const { nTaxa, nSamples, otuMatrix, taxaNames } = data;
+  const sums = Array.from({ length: nTaxa }, (_, t) => {
+    let s = 0;
+    for (let j = 0; j < nSamples; j++) s += otuMatrix[t * nSamples + j];
+    return { name: taxaNames[t], sum: s };
+  });
+  return sums.sort((a, b) => b.sum - a.sum).map(x => x.name);
 }
 
 // ─── Filtering & view derivation ────────────────────────────────────────────

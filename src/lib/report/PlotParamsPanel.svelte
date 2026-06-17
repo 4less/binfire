@@ -23,6 +23,18 @@
 
   const selectedMetric = $derived((p.metrics?.[0] ?? 'shannon') as Metric);
 
+  // Differential-abundance rank picker: OTU/leaf level + every taxonomy rank.
+  const rankChoices = $derived([
+    { value: '', label: 'OTU / ASV' },
+    ...store.taxonomyRanks.map(r => ({ value: r, label: r }))
+  ]);
+
+  function toggleRank(value: string) {
+    const current = p.ranks ?? [];
+    const next = current.includes(value) ? current.filter(r => r !== value) : [...current, value];
+    set({ ranks: next });
+  }
+
   // Relative-abundance input can't support rarefaction or Chao1 (both need raw
   // counts). Hide those options and coerce any stale selection to a valid one.
   const isRawCounts = $derived(store.isRawCounts);
@@ -56,7 +68,8 @@
 <div class="params-panel grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4 p-4 mb-4
             bg-surface-container-low rounded-lg border border-outline-variant/20">
 
-  <!-- Apply mode for this block -->
+  <!-- Apply mode for this block (DA module is run-on-submit; no live apply) -->
+  {#if !meta.da}
   <div class="apply-row sm:col-span-2 flex items-center justify-between pb-3 border-b border-outline-variant/20">
     <label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant" for="auto-{block.id}">
       <input id="auto-{block.id}" type="checkbox"
@@ -74,6 +87,31 @@
       </button>
     {/if}
   </div>
+  {/if}
+
+  {#if meta.da}
+    <div class="field sm:col-span-2">
+      <span class="label">Ranks to test</span>
+      <div class="rank-grid">
+        {#each rankChoices as choice}
+          {@const checked = (p.ranks ?? []).includes(choice.value)}
+          <label class="rank-chip {checked ? 'on' : ''}" for="rk-{block.id}-{choice.value || 'otu'}">
+            <input id="rk-{block.id}-{choice.value || 'otu'}" type="checkbox" {checked}
+              onchange={() => toggleRank(choice.value)} />
+            {choice.label}
+          </label>
+        {/each}
+      </div>
+      <p class="hint">Each selected rank is aggregated and tested independently. Pick a “Group / color by” above and submit the run — the table updates when it returns.</p>
+    </div>
+
+    <div class="field">
+      <label for="rows-{block.id}">Rows in summary table</label>
+      <input id="rows-{block.id}" type="number" min="5" max="200" class="select-field"
+        value={p.topN ?? 20}
+        oninput={(e) => set({ topN: Math.max(5, Number((e.target as HTMLInputElement).value) || 20) })} />
+    </div>
+  {/if}
 
   {#if meta.groupBy}
     <div class="field">
@@ -280,5 +318,24 @@
     color: var(--md-sys-color-on-surface-variant);
     border-left: 2px solid color-mix(in srgb, var(--md-sys-color-tertiary) 60%, transparent);
     padding-left: 0.6rem;
+  }
+  .rank-grid { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+  .rank-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.25rem 0.6rem;
+    border-radius: 999px;
+    font-size: 0.6875rem;
+    cursor: pointer;
+    border: 1px solid var(--md-sys-color-outline-variant);
+    color: var(--md-sys-color-on-surface-variant);
+    transition: all 0.12s;
+  }
+  .rank-chip input { accent-color: var(--md-sys-color-primary); }
+  .rank-chip.on {
+    color: var(--md-sys-color-primary);
+    border-color: color-mix(in srgb, var(--md-sys-color-primary) 50%, transparent);
+    background: color-mix(in srgb, var(--md-sys-color-primary) 12%, transparent);
   }
 </style>
