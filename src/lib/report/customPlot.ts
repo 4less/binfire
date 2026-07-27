@@ -1,0 +1,582 @@
+/**
+ * Custom-plot engine — a small grammar-of-graphics layer over Plotly.
+ *
+ * It mirrors ggplot2: pick a geom (point / line / boxplot / violin / density)
+ * and map dataset columns to aesthetics (x, y, color, fill, shape/pch, size,
+ * group). The engine is deliberately data-source agnostic — it takes a flat
+ * `{ fields, rows }` table, so it works for the per-sample feature table built
+ * here today and for any tabular file in future. The specific report plots
+ * (observed taxa, alpha diversity, …) can be re-expressed on top of it.
+ */
+import type { Data, Layout } from 'plotly.js';
+import type { PhyloseqData, Geom, AxisTransform, LegendPos } from '$lib/types.js';
+import { themedLayout, COLORS, CATEGORICAL_PALETTE } from '$lib/plotTheme.js';
+import { computeSampleQC, computeAlphaDiversity } from '$lib/computations.js';
+
+export type FieldType = 'numeric' | 'categorical';
+
+export interface FeatureField {
+  key: string;
+  label: string;
+  type: FieldType;
+}
+
+/** One row per observation: field key → value (sample name under `__sample`). */
+export type FeatureRow = Record<string, string | number | null>;
+
+export interface FeatureTable {
+  fields: FeatureField[];
+  rows: FeatureRow[];
+}
+
+/** Aesthetic mapping: each aesthetic → a field key (or null = unmapped). */
+export interface CustomPlotSpec {
+  geom: Geom;
+  x: string | null;
+  y: string | null;
+  color: string | null;
+  fill: string | null;
+  shape: string | null;
+  size: string | null;
+  group: string | null;
+  /** Y-axis scale transform. */
+  yTrans?: AxisTransform;
+  /** Legend placement (defaults to bottom). */
+  legendPos?: LegendPos;
+}
+
+/** The aesthetic-mapping keys (a field can be bound to each of these). */
+export type Aes = 'x' | 'y' | 'color' | 'fill' | 'shape' | 'size' | 'group';
+
+/** Which aesthetics each geom exposes in the params panel. */
+export const GEOM_AES: Record<Geom, Aes[]> = {
+  point: ['x', 'y', 'color', 'shape', 'size'],
+  line: ['x', 'y', 'color', 'group'],
+  boxplot: ['x', 'y', 'color', 'fill'],
+  violin: ['x', 'y', 'color', 'fill'],
+  density: ['x', 'color', 'fill']
+};
+
+export const GEOM_LABELS: Record<Geom, string> = {
+  point: 'Points (geom_point)',
+  line: 'Line (geom_line)',
+  boxplot: 'Box plot (geom_boxplot)',
+  violin: 'Violin (geom_violin)',
+  density: 'Density (geom_density)'
+};
+
+/** Plotly marker symbols cycled through for a categorical shape (pch) aesthetic. */
+const SHAPE_SYMBOLS = [
+  'circle', 'square', 'diamond', 'triangle-up', 'cross',
+  'x', 'star', 'triangle-down', 'pentagon', 'hexagon'
+];
+
+/** Per-sample computed features, always numeric, offered alongside metadata columns. */
+const COMPUTED_FIELDS: FeatureField[] = [
+  { key: 'totalReads', label: 'Total reads', type: 'numeric' },
+  { key: 'observedTaxa', label: 'Observed taxa', type: 'numeric' },
+  { key: 'meanReadsPerTaxon', label: 'Mean reads / taxon', type: 'numeric' },
+  { key: 'dominance', label: 'Dominance (top taxon)', type: 'numeric' },
+  { key: 'shannon', label: "Shannon H'", type: 'numeric' },
+  { key: 'simpson', label: 'Simpson 1-D', type: 'numeric' },
+  { key: 'evenness', label: 'Pielou evenness', type: 'numeric' },
+  { key: 'chao1', label: 'Chao1', type: 'numeric' }
+];
+
+/**
+ * The field catalog for a dataset: every metadata column (typed) plus the
+ * computed diversity / QC features. Cheap — no per-sample metric computation —
+ * so the params panel can list mappable fields without building the full table.
+ */
+export function featureFields(view: PhyloseqData): FeatureField[] {
+  const meta = view.sampleData;
+  const metaKeys = meta.length ? Object.keys(meta[0]).filter(k => k !== 'sample_id') : [];
+
+  // Infer metadata column type: numeric only when every present value is a number.
+  const metaFields: FeatureField[] = metaKeys.map(key => {
+    let sawValue = false;
+    let allNumeric = true;
+    for (const row of meta) {
+      const v = row?.[key];
+      if (v == null || v === '') continue;
+      sawValue = true;
+      if (typeof v !== 'number') { allNumeric = false; break; }
+    }
+    return { key, label: key, type: (sawValue && allNumeric ? 'numeric' : 'categorical') as FieldType };
+  });
+
+  // Only surface computed fields whose key isn't shadowed by a metadata column.
+  const taken = new Set(metaKeys);
+  return [...metaFields, ...COMPUTED_FIELDS.filter(f => !taken.has(f.key))];
+}
+
+/**
+ * Build the per-sample feature table for a (filtered) view: every metadata
+ * column plus the computed diversity / QC features. Metadata columns win on a
+ * name clash, so a computed field is only added when its key is free.
+ */
+export function buildFeatureTable(view: PhyloseqData): FeatureTable {
+  const fields = featureFields(view);
+  const meta = view.sampleData;
+  const metaKeys = meta.length ? Object.keys(meta[0]).filter(k => k !== 'sample_id') : [];
+
+  const qc = computeSampleQC(view);
+  const alpha = computeAlphaDiversity(view, { metrics: ['shannon'], groupBy: null, normalization: 'none' });
+  const qcBy = new Map(qc.map(m => [m.sampleName, m]));
+  const alphaBy = new Map(alpha.map(a => [a.sampleName, a]));
+
+  const rows: FeatureRow[] = view.sampleNames.map((name, i) => {
+    const m = qcBy.get(name);
+    const a = alphaBy.get(name);
+    const row: FeatureRow = { __sample: name };
+    for (const key of metaKeys) {
+      const v = meta[i]?.[key];
+      row[key] = v == null ? null : v;
+    }
+    row.totalReads = m?.totalReads ?? null;
+    row.observedTaxa = m?.nObservedTaxa ?? null;
+    row.meanReadsPerTaxon = m?.meanReadPerTaxon ?? null;
+    row.dominance = m?.dominance ?? null;
+    row.shannon = a?.shannon ?? null;
+    row.simpson = a?.simpson ?? null;
+    row.evenness = a?.evenness ?? null;
+    row.chao1 = a?.chao1 ?? null;
+    return row;
+  });
+
+  return { fields, rows };
+}
+
+const labelOf = (fields: FeatureField[], key: string | null): string =>
+  key ? (fields.find(f => f.key === key)?.label ?? key) : '';
+
+const typeOf = (fields: FeatureField[], key: string | null): FieldType | undefined =>
+  key ? fields.find(f => f.key === key)?.type : undefined;
+
+/** Axis value: a number for numeric fields, else the category string (so Plotly builds a category axis). */
+const axisVal = (fields: FeatureField[], key: string, r: FeatureRow): number | string | null =>
+  typeOf(fields, key) === 'numeric' ? asNum(r[key]) : asCat(r[key]);
+
+const asNum = (v: string | number | null): number | null =>
+  typeof v === 'number' ? v : (v != null && v !== '' && !isNaN(Number(v)) ? Number(v) : null);
+
+const asCat = (v: string | number | null): string => (v == null || v === '' ? 'Unknown' : String(v));
+
+const color = (i: number) => CATEGORICAL_PALETTE[i % CATEGORICAL_PALETTE.length];
+
+/** Distinct categorical values in first-seen order. */
+function categories(rows: FeatureRow[], key: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const r of rows) {
+    const c = asCat(r[key]);
+    if (!seen.has(c)) { seen.add(c); out.push(c); }
+  }
+  return out;
+}
+
+export interface CustomPlotResult {
+  data: Data[];
+  layout: Partial<Layout>;
+  /** Non-fatal guidance (e.g. missing required field) shown in place of a chart. */
+  warning: string | null;
+}
+
+function empty(warning: string): CustomPlotResult {
+  return { data: [], layout: themedLayout({}), warning };
+}
+
+/** Turn a feature table + aesthetic mapping into Plotly traces + layout. */
+export function buildCustomTraces(table: FeatureTable, spec: CustomPlotSpec): CustomPlotResult {
+  const { fields, rows } = table;
+  const xLabel = labelOf(fields, spec.x);
+  const yLabel = labelOf(fields, spec.y);
+
+  let res: CustomPlotResult;
+  switch (spec.geom) {
+    case 'point':
+      res = (!spec.x || !spec.y) ? empty('Map fields to both the X and Y aesthetics.') : buildPoint(fields, rows, spec, xLabel, yLabel);
+      break;
+    case 'line':
+      res = (!spec.x || !spec.y) ? empty('Map fields to both the X and Y aesthetics.') : buildLine(rows, spec, xLabel, yLabel);
+      break;
+    case 'boxplot':
+    case 'violin':
+      res = !spec.y ? empty('Map a numeric field to the Y aesthetic.') : buildBoxViolin(rows, spec, xLabel, yLabel);
+      break;
+    case 'density':
+      res = !spec.x ? empty('Map a numeric field to the X aesthetic.') : buildDensity(fields, rows, spec, xLabel);
+      break;
+  }
+  return applyLayoutOptions(res, spec);
+}
+
+/** Apply the display options that are the same for every geom: Y-axis transform + legend position. */
+function applyLayoutOptions(res: CustomPlotResult, spec: CustomPlotSpec): CustomPlotResult {
+  const L = res.layout;
+
+  // Y-axis scale transform. Box/violin handle log themselves (they log-transform
+  // the data so the box statistics are computed in log space, ggplot-style), so
+  // only apply a native log *axis* to the other geoms.
+  const boxlike = spec.geom === 'boxplot' || spec.geom === 'violin';
+  const ya = (L.yaxis ?? (L.yaxis = {})) as Record<string, unknown>;
+  if (spec.yTrans === 'log' && !boxlike) ya.type = 'log';
+  else if (spec.yTrans === 'reverse') ya.autorange = 'reversed';
+
+  // Legend position — only when the chart actually shows a legend.
+  if (L.showlegend) {
+    const pos = spec.legendPos ?? 'bottom';
+    if (pos === 'hidden') {
+      L.showlegend = false;
+    } else if (pos === 'bottom') {
+      L.legend = { ...L.legend, orientation: 'h', x: 0.5, xanchor: 'center', y: -0.2, yanchor: 'top' };
+      L.margin = { ...L.margin, b: Math.max(L.margin?.b ?? 60, 100) };
+    } else if (pos === 'top') {
+      L.legend = { ...L.legend, orientation: 'h', x: 0.5, xanchor: 'center', y: 1.15, yanchor: 'bottom' };
+      L.margin = { ...L.margin, t: Math.max(L.margin?.t ?? 10, 30) };
+    } else {
+      // Right: nudge below the modebar so the two don't overlap.
+      L.legend = { ...L.legend, orientation: 'v', x: 1.02, xanchor: 'left', y: 0.98, yanchor: 'top' };
+    }
+  }
+  return res;
+}
+
+// ─── geom_point ────────────────────────────────────────────────────────────────
+
+function buildPoint(
+  fields: FeatureField[], rows: FeatureRow[], spec: CustomPlotSpec, xLabel: string, yLabel: string
+): CustomPlotResult {
+  const { x, y, color: colorAes, shape, size } = spec;
+  const colorType = typeOf(fields, colorAes);
+  const shapes = shape ? categories(rows, shape) : [];
+  const symbolFor = (r: FeatureRow) =>
+    shape ? SHAPE_SYMBOLS[shapes.indexOf(asCat(r[shape])) % SHAPE_SYMBOLS.length] : 'circle';
+
+  // Map a numeric size field onto a 6–22px marker range.
+  const sizeVals = size ? rows.map(r => asNum(r[size])).filter((v): v is number => v != null) : [];
+  const sMin = sizeVals.length ? Math.min(...sizeVals) : 0;
+  const sMax = sizeVals.length ? Math.max(...sizeVals) : 0;
+  const sizeFor = (r: FeatureRow): number => {
+    if (!size) return 8;
+    const v = asNum(r[size]);
+    if (v == null || sMax === sMin) return 10;
+    return 6 + ((v - sMin) / (sMax - sMin)) * 16;
+  };
+
+  const hover = (r: FeatureRow, extra: string) =>
+    `<b>${r.__sample}</b><br>${xLabel}: ${fmt(r[x!])}<br>${yLabel}: ${fmt(r[y!])}` +
+    (size ? `<br>${labelOf(fields, size)}: ${fmt(r[size])}` : '') +
+    (shape ? `<br>${labelOf(fields, shape)}: ${asCat(r[shape])}` : '') +
+    `<extra>${extra}</extra>`;
+
+  let data: Data[];
+  if (colorAes && colorType === 'categorical') {
+    const cats = categories(rows, colorAes);
+    data = cats.map((cat, i) => {
+      const sub = rows.filter(r => asCat(r[colorAes]) === cat);
+      const c = color(i);
+      return {
+        type: 'scatter', mode: 'markers', name: cat,
+        x: sub.map(r => axisVal(fields, x!, r)), y: sub.map(r => axisVal(fields, y!, r)),
+        marker: {
+          color: c, opacity: 0.85, line: { color: COLORS.surfaceContainerHigh, width: 1 },
+          size: sub.map(sizeFor), symbol: sub.map(symbolFor)
+        },
+        text: sub.map(r => hover(r, cat)), hovertemplate: '%{text}'
+      } as Data;
+    });
+  } else {
+    const numericColor = colorAes && colorType === 'numeric';
+    data = [{
+      type: 'scatter', mode: 'markers', name: yLabel,
+      x: rows.map(r => axisVal(fields, x!, r)), y: rows.map(r => axisVal(fields, y!, r)),
+      marker: {
+        opacity: 0.85, line: { color: COLORS.surfaceContainerHigh, width: 1 },
+        size: rows.map(sizeFor), symbol: rows.map(symbolFor),
+        ...(numericColor
+          ? {
+              color: rows.map(r => asNum(r[colorAes!])),
+              colorscale: [[0, COLORS.tertiaryContainer], [0.5, COLORS.primary], [1, COLORS.onPrimaryContainer]],
+              showscale: true,
+              colorbar: { title: { text: labelOf(fields, colorAes) }, thickness: 12, outlinewidth: 0 }
+            }
+          : { color: COLORS.primary })
+      },
+      text: rows.map(r => hover(r, '')), hovertemplate: '%{text}'
+    } as Data];
+  }
+
+  return {
+    data,
+    layout: themedLayout({
+      xaxis: { title: { text: xLabel }, automargin: true },
+      yaxis: { title: { text: yLabel } },
+      showlegend: !!(colorAes && colorType === 'categorical'),
+      margin: { l: 70, r: 20, t: 10, b: 60 }
+    }),
+    warning: null
+  };
+}
+
+// ─── geom_line ──────────────────────────────────────────────────────────────
+
+function buildLine(rows: FeatureRow[], spec: CustomPlotSpec, xLabel: string, yLabel: string): CustomPlotResult {
+  const { x, y, color: colorAes, group } = spec;
+  const splitBy = colorAes ?? group;
+
+  const xVal = (r: FeatureRow): string | number => asNum(r[x!]) ?? asCat(r[x!]);
+  const sortRows = (rs: FeatureRow[]) =>
+    [...rs].sort((a, b) => {
+      const na = asNum(a[x!]);
+      const nb = asNum(b[x!]);
+      if (na != null && nb != null) return na - nb;
+      return asCat(a[x!]).localeCompare(asCat(b[x!]));
+    });
+
+  let data: Data[];
+  if (splitBy) {
+    const cats = categories(rows, splitBy);
+    data = cats.map((cat, i) => {
+      const sub = sortRows(rows.filter(r => asCat(r[splitBy]) === cat));
+      const c = color(i);
+      return {
+        type: 'scatter', mode: 'lines+markers', name: cat,
+        x: sub.map(xVal), y: sub.map(r => asNum(r[y!])),
+        text: sub.map(r => String(r.__sample)),
+        line: { color: c, width: 2 }, marker: { color: c, size: 6 },
+        hovertemplate: `<b>%{text}</b><br>${xLabel}: %{x}<br>${yLabel}: %{y}<extra>${cat}</extra>`
+      } as Data;
+    });
+  } else {
+    const sub = sortRows(rows);
+    data = [{
+      type: 'scatter', mode: 'lines+markers', name: yLabel,
+      x: sub.map(xVal), y: sub.map(r => asNum(r[y!])),
+      text: sub.map(r => String(r.__sample)),
+      line: { color: COLORS.primary, width: 2 }, marker: { color: COLORS.primary, size: 6 },
+      hovertemplate: `<b>%{text}</b><br>${xLabel}: %{x}<br>${yLabel}: %{y}<extra></extra>`
+    } as Data];
+  }
+
+  return {
+    data,
+    layout: themedLayout({
+      xaxis: { title: { text: xLabel }, automargin: true },
+      yaxis: { title: { text: yLabel } },
+      showlegend: !!splitBy,
+      margin: { l: 70, r: 20, t: 10, b: 60 }
+    }),
+    warning: null
+  };
+}
+
+// ─── geom_boxplot / geom_violin ───────────────────────────────────────────────
+
+/** Integer-decade tick marks for a log₁₀-transformed axis spanning [minL, maxL]. */
+function log10Ticks(minL: number, maxL: number): { tickvals: number[]; ticktext: string[] } {
+  const lo = Math.floor(minL);
+  const hi = Math.ceil(maxL);
+  const tickvals: number[] = [];
+  const ticktext: string[] = [];
+  for (let e = lo; e <= hi; e++) {
+    const v = Math.pow(10, e);
+    tickvals.push(e);
+    ticktext.push(v >= 1 ? String(v) : v.toPrecision(1));
+  }
+  return { tickvals, ticktext };
+}
+
+function buildBoxViolin(rows: FeatureRow[], spec: CustomPlotSpec, xLabel: string, yLabel: string): CustomPlotResult {
+  const { x, y, color: colorAes, fill, geom } = spec;
+  const isViolin = geom === 'violin';
+  // ggplot's scale_y_log10 transforms the data *before* the box statistics, so
+  // log-transform here and draw on a linear axis with decade ticks.
+  const logY = spec.yTrans === 'log';
+  const yValid = (r: FeatureRow): boolean => {
+    const v = asNum(r[y!]);
+    return v != null && (!logY || v > 0);
+  };
+  const yVal = (r: FeatureRow): number => {
+    const v = asNum(r[y!])!;
+    return logY ? Math.log10(v) : v;
+  };
+  rows = rows.filter(yValid);
+
+  const base = (extra: object) =>
+    (isViolin
+      ? { type: 'violin', points: 'all', jitter: 0.3, pointpos: 0, meanline: { visible: true }, ...extra }
+      : { type: 'box', boxpoints: 'all', jitter: 0.3, pointpos: 0, ...extra }) as Data;
+
+  // ggplot semantics: `fill` = interior colour, `color` = outline + points. Each
+  // is an independent categorical scale; the drawn series are the distinct combos
+  // of whichever of the two are mapped.
+  const fillCats = fill ? categories(rows, fill) : [];
+  const colorCats = colorAes ? categories(rows, colorAes) : [];
+  const splitFields = [...new Set([fill, colorAes].filter((f): f is string => !!f))];
+
+  // Dodge boxes within an x tick only when a mapped aesthetic other than x
+  // actually subdivides it — mapping fill/color to x itself just recolours.
+  const dodge = splitFields.some(f => f !== x);
+  const legendWorthy = splitFields.some(f => f !== x);
+
+  const interiorFor = (r: FeatureRow, lineCol: string): string =>
+    fill ? color(fillCats.indexOf(asCat(r[fill]))) + '40'
+         : (colorAes ? lineCol + '1a' : COLORS.primary + '20');
+  const outlineFor = (r: FeatureRow): string =>
+    colorAes ? color(colorCats.indexOf(asCat(r[colorAes])))
+             : (fill ? COLORS.onSurfaceVariant : COLORS.primary);
+
+  // In log mode %{y} is the log₁₀ value; carry the raw value in customdata so
+  // point hovers stay readable.
+  const yTok = logY ? '%{customdata}' : '%{y}';
+
+  let data: Data[];
+  if (splitFields.length === 0) {
+    // No fill/color → single themed series; shared x array centres each box.
+    const c = COLORS.primary;
+    data = [base({
+      name: yLabel,
+      y: rows.map(yVal),
+      x: x ? rows.map(r => asCat(r[x])) : undefined,
+      text: rows.map(r => String(r.__sample)),
+      customdata: rows.map(r => asNum(r[y!])),
+      marker: { color: c, size: 5, opacity: 0.7, line: { color: COLORS.primaryContainer, width: 1 } },
+      line: { color: c, width: 2 },
+      fillcolor: c + '20',
+      hovertemplate: `<b>%{text}</b><br>${yLabel}: ${yTok}<extra></extra>`
+    })];
+  } else {
+    // One trace per distinct combo of the mapped fill/color values.
+    const combos = new Map<string, FeatureRow[]>();
+    for (const r of rows) {
+      const key = splitFields.map(f => asCat(r[f])).join(' · ');
+      (combos.get(key) ?? combos.set(key, []).get(key)!).push(r);
+    }
+    data = [...combos.entries()].map(([key, sub]) => {
+      const rep = sub[0];
+      const lineCol = outlineFor(rep);
+      return base({
+        name: key,
+        y: sub.map(yVal),
+        x: sub.map(r => (x ? asCat(r[x]) : key)),
+        text: sub.map(r => String(r.__sample)),
+        customdata: sub.map(r => asNum(r[y!])),
+        marker: { color: lineCol, size: 5, opacity: 0.8, line: { color: COLORS.surfaceContainerHigh, width: 1 } },
+        line: { color: lineCol, width: 2 },
+        fillcolor: interiorFor(rep, lineCol),
+        hovertemplate: `<b>%{text}</b><br>${yLabel}: ${yTok}<extra>${key}</extra>`
+      });
+    });
+  }
+
+  // Decade tick labels so the linear log₁₀ axis reads in real units.
+  const yl = rows.map(yVal);
+  const yaxis = logY && yl.length
+    ? { title: { text: `${yLabel} (log₁₀)` }, ...log10Ticks(Math.min(...yl), Math.max(...yl)) }
+    : { title: { text: yLabel } };
+
+  return {
+    data,
+    layout: themedLayout({
+      ...(isViolin ? { violinmode: dodge ? 'group' : 'overlay' } : { boxmode: dodge ? 'group' : 'overlay' }),
+      xaxis: { title: { text: xLabel }, automargin: true },
+      yaxis,
+      showlegend: legendWorthy,
+      margin: { l: 70, r: 20, t: 10, b: 60 }
+    }),
+    warning: null
+  };
+}
+
+// ─── geom_density ─────────────────────────────────────────────────────────────
+
+/** Gaussian kernel density estimate over a 128-point grid (Silverman bandwidth). */
+function kde(values: number[]): { x: number[]; y: number[] } | null {
+  const v = values.filter(x => Number.isFinite(x));
+  const n = v.length;
+  if (n < 2) return null;
+  const mean = v.reduce((a, b) => a + b, 0) / n;
+  const variance = v.reduce((a, b) => a + (b - mean) ** 2, 0) / n;
+  const sd = Math.sqrt(variance);
+  if (sd === 0) return null;
+  const h = 1.06 * sd * Math.pow(n, -1 / 5);
+  const lo = Math.min(...v) - 3 * h;
+  const hi = Math.max(...v) + 3 * h;
+  const steps = 128;
+  const gx: number[] = [];
+  const gy: number[] = [];
+  const norm = 1 / (n * h * Math.sqrt(2 * Math.PI));
+  for (let i = 0; i < steps; i++) {
+    const x = lo + ((hi - lo) * i) / (steps - 1);
+    let sum = 0;
+    for (const xi of v) {
+      const u = (x - xi) / h;
+      sum += Math.exp(-0.5 * u * u);
+    }
+    gx.push(x);
+    gy.push(norm * sum);
+  }
+  return { x: gx, y: gy };
+}
+
+function buildDensity(fields: FeatureField[], rows: FeatureRow[], spec: CustomPlotSpec, xLabel: string): CustomPlotResult {
+  const { x, color: colorAes, fill } = spec;
+  if (typeOf(fields, x) !== 'numeric') return empty('Density needs a numeric field on the X aesthetic.');
+
+  // ggplot semantics: `color` = curve line, `fill` = shaded area under it.
+  const fillCats = fill ? categories(rows, fill) : [];
+  const colorCats = colorAes ? categories(rows, colorAes) : [];
+  const splitFields = [...new Set([fill, colorAes].filter((f): f is string => !!f))];
+
+  const trace = (name: string, sub: FeatureRow[], lineCol: string, areaCol: string): Data | null => {
+    const vals = sub.map(r => asNum(r[x!])).filter((n): n is number => n != null);
+    const d = kde(vals);
+    if (!d) return null;
+    return {
+      type: 'scatter', mode: 'lines', name, showlegend: splitFields.length > 0,
+      x: d.x, y: d.y,
+      line: { color: lineCol, width: 2 }, fill: 'tozeroy', fillcolor: areaCol + '25',
+      hovertemplate: `${xLabel}: %{x:.3f}<br>density: %{y:.3f}<extra>${name}</extra>`
+    } as Data;
+  };
+
+  let data: Data[];
+  if (splitFields.length === 0) {
+    const t = trace(xLabel, rows, COLORS.primary, COLORS.primary);
+    data = t ? [t] : [];
+  } else {
+    const combos = new Map<string, FeatureRow[]>();
+    for (const r of rows) {
+      const key = splitFields.map(f => asCat(r[f])).join(' · ');
+      (combos.get(key) ?? combos.set(key, []).get(key)!).push(r);
+    }
+    data = [...combos.entries()]
+      .map(([key, sub]) => {
+        const rep = sub[0];
+        const lineCol = colorAes ? color(colorCats.indexOf(asCat(rep[colorAes]))) : COLORS.primary;
+        const areaCol = fill ? color(fillCats.indexOf(asCat(rep[fill]))) : lineCol;
+        return trace(key, sub, lineCol, areaCol);
+      })
+      .filter((t): t is Data => t != null);
+  }
+
+  if (data.length === 0) return empty('Not enough numeric values to estimate a density.');
+
+  return {
+    data,
+    layout: themedLayout({
+      xaxis: { title: { text: xLabel }, automargin: true },
+      yaxis: { title: { text: 'Density' } },
+      showlegend: splitFields.length > 0,
+      margin: { l: 70, r: 20, t: 10, b: 60 }
+    }),
+    warning: null
+  };
+}
+
+function fmt(v: string | number | null): string {
+  if (v == null || v === '') return '—';
+  if (typeof v === 'number') return Number.isInteger(v) ? String(v) : v.toFixed(3);
+  return String(v);
+}
