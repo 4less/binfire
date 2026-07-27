@@ -21,26 +21,51 @@
   import { setContext, type Snippet } from 'svelte';
 
   interface Props {
-    /** Committed height scale (1 = intrinsic). Persisted by the parent block. */
+    /**
+     * Applied scale (1 = intrinsic) — drives the actual plot via context. This
+     * only changes on "update" (immediately in auto-apply mode; on Apply in
+     * manual mode), so the plot never re-lays-out mid-drag.
+     */
     scale?: number;
+    /**
+     * Target/pending scale — drives the *container* height for live feedback.
+     * May lead `scale` while a manual-apply block waits for Apply. Defaults to
+     * `scale` (auto-apply, where the two always match).
+     */
+    targetScale?: number;
     /** Commit a new scale after a drag-resize. */
     onScaleChange?: (scale: number) => void;
     children: Snippet;
   }
 
-  let { scale = 1, onScaleChange, children }: Props = $props();
+  let { scale = 1, targetScale, onScaleChange, children }: Props = $props();
 
   const MIN_S = 0.5;
   const MAX_S = 3;
 
-  let wrap: HTMLDivElement;
-  let dragging = $state(false);
-  // Live scale while dragging; falls back to the committed prop.
-  let dragScale = $state<number | null>(null);
-  const effScale = $derived(dragScale ?? scale);
+  // Broadcast ONLY the applied scale to child charts. It never changes during a
+  // drag, so dragging — or just holding — the handle can't resize/recompute the
+  // plot. The plot follows once the new scale is committed/applied.
+  setContext(PLOT_SCALE, { get: () => scale });
 
-  // Broadcast the effective scale to every PlotlyChart rendered inside.
-  setContext(PLOT_SCALE, { get: () => effScale });
+  let wrap: HTMLDivElement;
+  let content: HTMLDivElement;
+  let dragging = $state(false);
+  // Live scale while dragging (null when idle).
+  let dragScale = $state<number | null>(null);
+  // Natural height of the plot content as currently rendered (at `scale`).
+  let contentH = $state(0);
+
+  // Scale the *container* should reflect: live drag → pending prop → applied.
+  const effTarget = $derived(dragScale ?? targetScale ?? scale);
+  // Pin the container height only when it differs from what the plot renders at
+  // (during a drag, or while a manual-apply resize is pending). Otherwise let it
+  // size to the content so it tracks the plot after an update.
+  const pinnedHeight = $derived(
+    contentH > 0 && Math.abs(effTarget - scale) > 0.001
+      ? Math.round(contentH * (effTarget / scale))
+      : null
+  );
 
   let startY = 0;
   let startH = 0;
@@ -50,13 +75,13 @@
     dragging = true;
     startY = e.clientY;
     startH = Math.max(1, wrap.getBoundingClientRect().height);
-    startScale = effScale;
+    startScale = effTarget;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     e.preventDefault();
   }
   function onPointerMove(e: PointerEvent) {
     if (!dragging) return;
-    // Natural 1:1 drag feel: grow the scale in proportion to pixel drag.
+    // Natural 1:1 feel: grow the pending scale in proportion to the pixel drag.
     const newH = Math.max(1, startH + (e.clientY - startY));
     dragScale = Math.max(MIN_S, Math.min(MAX_S, Number((startScale * newH / startH).toFixed(3))));
   }
@@ -64,15 +89,18 @@
     if (!dragging) return;
     dragging = false;
     if (dragScale != null) {
-      if (dragScale !== scale) onScaleChange?.(dragScale);
-      // Let the committed prop drive again (it now equals dragScale).
+      const next = dragScale;
       dragScale = null;
+      if (next !== scale) onScaleChange?.(next);
     }
   }
 </script>
 
-<div bind:this={wrap} class="plot-wrap" class:dragging>
-  {@render children()}
+<div bind:this={wrap} class="plot-wrap" class:dragging class:pinned={pinnedHeight != null}
+     style:height={pinnedHeight != null ? `${pinnedHeight}px` : undefined}>
+  <div bind:this={content} bind:clientHeight={contentH}>
+    {@render children()}
+  </div>
 </div>
 
 <!-- Drag the bottom edge to resize -->
@@ -92,6 +120,9 @@
 </div>
 
 <style>
+  /* When the container leads the plot (dragging / pending Apply), clip the
+     overflow so a shrink reads as a smaller frame rather than spilling. */
+  .plot-wrap.pinned { overflow: hidden; }
   /* While dragging, don't let the chart eat pointer moves. */
   .plot-wrap.dragging :global(*) { pointer-events: none; }
 

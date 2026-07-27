@@ -1,7 +1,7 @@
 <script lang="ts">
-  import type { PlotBlock, NormalizationMethod, RankLevel, Geom, PlotAes, AxisTransform, LegendPos } from '$lib/types.js';
+  import type { PlotBlock, NormalizationMethod, RankLevel, Geom, PlotAes, AxisTransform, LegendPos, BetaView } from '$lib/types.js';
   import type { AppStore } from '$lib/store.svelte.js';
-  import { PLOT_META, NORMALIZATION_LABELS, DISTANCE_LABELS, ALPHA_METRIC_LABELS, ALPHA_NORMALIZATION_EFFECTS } from './blockMeta.js';
+  import { PLOT_META, NORMALIZATION_LABELS, DISTANCE_LABELS, ALPHA_METRIC_LABELS, ALPHA_NORMALIZATION_EFFECTS, BETA_VIEW_LABELS } from './blockMeta.js';
   import { featureFields, GEOM_AES, GEOM_LABELS, type FieldType } from './customPlot.js';
   import TaxonMultiSelect from './TaxonMultiSelect.svelte';
 
@@ -88,6 +88,19 @@
   }
   function setAes(a: AesKey, value: string | null) {
     set({ aes: { ...aes, [a]: value } });
+  }
+
+  // ─── Data Table: which per-sample feature columns to display ──────────────────
+  // `tableColumns` undefined/empty = show every column.
+  const tableCols = $derived(p.tableColumns ?? []);
+  const showingAllCols = $derived(tableCols.length === 0);
+  function toggleColumn(key: string) {
+    // Materialize "all" into an explicit list on first deselect, so unchecking one
+    // column keeps the rest visible instead of collapsing back to the all-columns
+    // default. Drop the "none" sentinel so it never lingers in the saved list.
+    const base = (tableCols.length ? tableCols : customFields.map(f => f.key)).filter(k => k !== '__none__');
+    const next = base.includes(key) ? base.filter(k => k !== key) : [...base, key];
+    set({ tableColumns: next });
   }
 </script>
 
@@ -192,6 +205,33 @@
     {/if}
   {/if}
 
+  {#if meta.dataTable}
+    <div class="field sm:col-span-2">
+      <div class="flex items-center justify-between">
+        <span class="label">Columns</span>
+        <div class="flex gap-3">
+          <button type="button" class="col-link" onclick={() => set({ tableColumns: [] })}>All</button>
+          <button type="button" class="col-link" onclick={() => set({ tableColumns: ['__none__'] })}>None</button>
+        </div>
+      </div>
+      {#if customFields.length === 0}
+        <p class="hint">No dataset loaded — columns become available once data is imported.</p>
+      {:else}
+        <div class="rank-grid">
+          {#each customFields as f}
+            {@const checked = showingAllCols || tableCols.includes(f.key)}
+            <label class="rank-chip {checked ? 'on' : ''}" for="col-{block.id}-{f.key}">
+              <input id="col-{block.id}-{f.key}" type="checkbox" {checked}
+                onchange={() => toggleColumn(f.key)} />
+              {f.label}
+            </label>
+          {/each}
+        </div>
+        <p class="hint">The Sample column is always shown. Sort, per-column filtering, row selection and CSV export live on the table itself.</p>
+      {/if}
+    </div>
+  {/if}
+
   {#if meta.groupBy}
     <div class="field">
       <label for="grp-{block.id}">Group / color by</label>
@@ -239,6 +279,25 @@
         {#each Object.entries(DISTANCE_LABELS) as [key, label]}<option value={key}>{label}</option>{/each}
       </select>
     </div>
+
+    <div class="field">
+      <label for="betaview-{block.id}">View</label>
+      <select id="betaview-{block.id}" class="select-field"
+        value={p.betaView ?? 'all'}
+        onchange={(e) => set({ betaView: (e.target as HTMLSelectElement).value as BetaView })}>
+        {#each Object.entries(BETA_VIEW_LABELS) as [key, label]}<option value={key}>{label}</option>{/each}
+      </select>
+    </div>
+
+    {#if (p.betaView ?? 'all') === 'all'}
+      <div class="field sm:col-span-2 flex items-end">
+        <button type="button" onclick={() => store.splitBetaViews(block.id)}
+          class="text-[11px] px-3 py-2 rounded border border-outline-variant/40 text-on-surface-variant hover:text-primary hover:border-primary/40 flex items-center gap-1.5 transition-all">
+          <span class="material-symbols-outlined" style="font-size:15px">call_split</span>
+          Pull apart into separate blocks
+        </button>
+      </div>
+    {/if}
   {/if}
 
   {#if meta.topN}
@@ -398,6 +457,8 @@
     border-left: 2px solid color-mix(in srgb, var(--md-sys-color-tertiary) 60%, transparent);
     padding-left: 0.6rem;
   }
+  .col-link { font-size: 0.625rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--md-sys-color-primary); }
+  .col-link:hover { text-decoration: underline; }
   .rank-grid { display: flex; flex-wrap: wrap; gap: 0.4rem; }
   .rank-chip {
     display: inline-flex;

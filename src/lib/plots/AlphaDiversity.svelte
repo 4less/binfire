@@ -1,8 +1,7 @@
 <script lang="ts">
-  import type { Data } from 'plotly.js';
   import PlotlyChart from './PlotlyChart.svelte';
-  import { themedLayout, COLORS, CATEGORICAL_PALETTE } from '../plotTheme.js';
   import type { AlphaDiversityResult, AlphaParams, PhyloseqData } from '../types.js';
+  import { buildCustomTraces, type FeatureTable, type FeatureField, type FeatureRow, type CustomPlotSpec } from '$lib/report/customPlot.js';
 
   interface Props {
     results: AlphaDiversityResult[];
@@ -37,174 +36,60 @@
     }
   };
 
-  function getMetricValues(metric: MetricKey): number[] {
-    return results.map(r => r[metric]);
-  }
-
-  function buildBoxTraces(metric: MetricKey): Data[] {
-    if (!params.groupBy || !phyloseqData) {
-      // Single box for all samples
-      return [{
-        type: 'box',
-        y: getMetricValues(metric),
-        name: metricMeta[metric].label,
-        boxpoints: 'all',
-        jitter: 0.3,
-        pointpos: 0,
-        marker: {
-          color: COLORS.primary,
-          size: 5,
-          opacity: 0.7,
-          line: { color: COLORS.primaryContainer, width: 1 }
-        },
-        line: { color: COLORS.primary, width: 2 },
-        fillcolor: COLORS.primary + '20',
-        hovertemplate: '<b>%{text}</b><br>' + metricMeta[metric].label + ': %{y:.3f}<extra></extra>',
-        text: results.map(r => r.sampleName)
-      }];
-    }
-
-    // Group by metadata column
-    const groupCol = params.groupBy;
-    const groups = new Map<string, { y: number[]; names: string[] }>();
-
-    for (let i = 0; i < results.length; i++) {
-      const meta = phyloseqData.sampleData[i];
-      const group = meta?.[groupCol]?.toString() ?? 'Unknown';
-      if (!groups.has(group)) groups.set(group, { y: [], names: [] });
-      const g = groups.get(group)!;
-      g.y.push(results[i][metric]);
-      g.names.push(results[i].sampleName);
-    }
-
-    return Array.from(groups.entries()).map(([group, data], i) => ({
-      type: 'box' as const,
-      y: data.y,
-      name: group,
-      boxpoints: 'all' as const,
-      jitter: 0.3,
-      pointpos: 0,
-      marker: {
-        color: CATEGORICAL_PALETTE[i % CATEGORICAL_PALETTE.length],
-        size: 5,
-        opacity: 0.8,
-        line: { color: COLORS.surfaceContainerHigh, width: 1 }
-      },
-      line: { color: CATEGORICAL_PALETTE[i % CATEGORICAL_PALETTE.length], width: 2 },
-      fillcolor: CATEGORICAL_PALETTE[i % CATEGORICAL_PALETTE.length] + '20',
-      hovertemplate: `<b>%{text}</b><br>${metricMeta[metric].label}: %{y:.3f}<extra></extra>`,
-      text: data.names
-    }));
-  }
-
   const activeMetrics = $derived(params.metrics.filter(m => m in metricMeta) as MetricKey[]);
 
-  function makeLayout(metric: MetricKey) {
-    return themedLayout({
-      yaxis: {
-        title: { text: `${metricMeta[metric].label} (${metricMeta[metric].unit})` },
-        gridcolor: COLORS.outlineVariant + '40',
-        linecolor: COLORS.outlineVariant,
-        tickcolor: COLORS.outlineVariant,
-        tickfont: { color: COLORS.onSurfaceVariant, size: 11 },
-        zerolinecolor: COLORS.outlineVariant,
-        zerolinewidth: 1
-      },
-      xaxis: {
-        gridcolor: COLORS.outlineVariant + '40',
-        linecolor: COLORS.outlineVariant,
-        tickcolor: COLORS.outlineVariant,
-        tickfont: { color: COLORS.onSurfaceVariant, size: 11 }
-      },
-      showlegend: params.groupBy !== null,
-      margin: { l: 70, r: 20, t: 10, b: 40 }
+  // Per-sample feature table for the custom-plot engine. Built from the block's
+  // already-computed `results` (which honour its normalization) plus the group
+  // column — NOT the engine's buildFeatureTable, which recomputes alpha at
+  // normalization 'none' and would ignore rarefaction/relative here.
+  const table = $derived.by<FeatureTable>(() => {
+    const groupBy = params.groupBy;
+    const fields: FeatureField[] = [];
+    if (groupBy) fields.push({ key: groupBy, label: groupBy, type: 'categorical' });
+    fields.push(
+      { key: 'shannon', label: "Shannon H'", type: 'numeric' },
+      { key: 'simpson', label: 'Simpson 1-D', type: 'numeric' },
+      { key: 'observed', label: 'Observed', type: 'numeric' },
+      { key: 'chao1', label: 'Chao1', type: 'numeric' }
+    );
+    const rows: FeatureRow[] = results.map((r, i) => {
+      const row: FeatureRow = {
+        __sample: r.sampleName,
+        shannon: r.shannon, simpson: r.simpson, observed: r.observed, chao1: r.chao1
+      };
+      if (groupBy) row[groupBy] = phyloseqData?.sampleData[i]?.[groupBy]?.toString() ?? null;
+      return row;
     });
+    return { fields, rows };
+  });
+
+  /** One box-per-group (or a single box) for a metric, via the engine's boxplot geom. */
+  function boxResult(metric: MetricKey) {
+    const spec: CustomPlotSpec = {
+      geom: 'boxplot', x: null, y: metric,
+      color: params.groupBy ?? null, fill: null, shape: null, size: null, group: null,
+      legendPos: 'right'
+    };
+    const res = buildCustomTraces(table, spec);
+    // Restore the metric's unit in the axis title (engine uses the plain label).
+    const ya = ((res.layout.yaxis ??= {}) as { title?: { text?: string } });
+    ya.title = { ...ya.title, text: `${metricMeta[metric].label} (${metricMeta[metric].unit})` };
+    return res;
   }
 
-  // Scatter: Shannon vs Simpson to show diversity landscape
-  const scatterData: Data[] = $derived((() => {
-    if (results.length === 0) return [];
-
-    const groupCol = params.groupBy;
-    if (groupCol && phyloseqData) {
-      const groups = new Map<string, { shannon: number[]; simpson: number[]; names: string[] }>();
-      for (let i = 0; i < results.length; i++) {
-        const group = phyloseqData.sampleData[i]?.[groupCol]?.toString() ?? 'Unknown';
-        if (!groups.has(group)) groups.set(group, { shannon: [], simpson: [], names: [] });
-        const g = groups.get(group)!;
-        g.shannon.push(results[i].shannon);
-        g.simpson.push(results[i].simpson);
-        g.names.push(results[i].sampleName);
-      }
-      return Array.from(groups.entries()).map(([group, d], i) => ({
-        type: 'scatter' as const,
-        mode: 'markers' as const,
-        name: group,
-        x: d.shannon,
-        y: d.simpson,
-        text: d.names,
-        marker: {
-          color: CATEGORICAL_PALETTE[i % CATEGORICAL_PALETTE.length],
-          size: 9,
-          opacity: 0.85,
-          line: { color: COLORS.surfaceContainerHigh, width: 1 }
-        },
-        hovertemplate: `<b>%{text}</b><br>Shannon: %{x:.3f}<br>Simpson: %{y:.3f}<extra></extra>`
-      }));
-    }
-
-    return [{
-      type: 'scatter',
-      mode: 'markers',
-      x: results.map(r => r.shannon),
-      y: results.map(r => r.simpson),
-      text: results.map(r => r.sampleName),
-      marker: {
-        color: results.map(r => r.observed),
-        colorscale: [[0, COLORS.primaryContainer], [1, COLORS.primary]],
-        showscale: true,
-        colorbar: {
-          title: { text: 'Observed', side: 'right' as const },
-          tickfont: { color: COLORS.onSurfaceVariant, size: 10 },
-          outlinewidth: 0,
-          bgcolor: COLORS.surfaceContainer
-        },
-        size: 9,
-        opacity: 0.9,
-        line: { color: COLORS.surfaceContainerHigh, width: 0.5 }
-      },
-      hovertemplate: '<b>%{text}</b><br>Shannon: %{x:.3f}<br>Simpson: %{y:.3f}<br>Observed: %{marker.color}<extra></extra>'
-    }];
-  })());
-
-  const scatterLayout = $derived(themedLayout({
-    xaxis: {
-      title: { text: "Shannon H'" },
-      gridcolor: COLORS.outlineVariant + '40',
-      linecolor: COLORS.outlineVariant,
-      tickcolor: COLORS.outlineVariant,
-      tickfont: { color: COLORS.onSurfaceVariant, size: 11 },
-      zerolinecolor: COLORS.outlineVariant,
-      zerolinewidth: 1
-    },
-    yaxis: {
-      title: { text: 'Simpson 1-D' },
-      range: [0, 1],
-      gridcolor: COLORS.outlineVariant + '40',
-      linecolor: COLORS.outlineVariant,
-      tickcolor: COLORS.outlineVariant,
-      tickfont: { color: COLORS.onSurfaceVariant, size: 11 },
-      zerolinecolor: COLORS.outlineVariant,
-      zerolinewidth: 1
-    },
-    showlegend: params.groupBy !== null,
-    margin: { l: 70, r: 20, t: 10, b: 60 }
+  // Shannon vs Simpson landscape via the engine's point geom. Grouped → colour by
+  // group; ungrouped → numeric colour by observed richness.
+  const scatter = $derived.by(() => buildCustomTraces(table, {
+    geom: 'point', x: 'shannon', y: 'simpson',
+    color: params.groupBy ?? 'observed', fill: null, shape: null, size: null, group: null,
+    legendPos: 'right'
   }));
 </script>
 
 <div class="space-y-8">
   <!-- Metric boxes -->
   {#each activeMetrics as metric}
+    {@const res = boxResult(metric)}
     <div>
       <div class="flex items-start gap-3 mb-3">
         <div class="flex-1">
@@ -212,7 +97,7 @@
           <p class="text-[11px] text-on-surface-variant mt-1 italic">{metricMeta[metric].description}</p>
         </div>
       </div>
-      <PlotlyChart data={buildBoxTraces(metric)} layout={makeLayout(metric)} height={220} class="w-full" />
+      <PlotlyChart data={res.data} layout={res.layout} height={220} class="w-full" />
     </div>
   {/each}
 
@@ -224,7 +109,7 @@
         Samples with high Shannon but low Simpson have high richness but are dominated by few taxa.
         {params.groupBy ? `Color-coded by ${params.groupBy}.` : 'Color intensity encodes observed richness.'}
       </p>
-      <PlotlyChart data={scatterData} layout={scatterLayout} height={260} class="w-full" />
+      <PlotlyChart data={scatter.data} layout={scatter.layout} height={260} class="w-full" />
     </div>
   {/if}
 </div>

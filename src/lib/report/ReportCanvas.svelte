@@ -32,7 +32,7 @@
     <BlockInserter index={0} onAddText={addText} onAddPlot={addPlot} />
 
     {#each store.blocks as block, i (block.id)}
-      <div class="block-row group/block relative">
+      <div id="block-{block.id}" class="block-row group/block relative scroll-mt-24">
         <!-- Hover toolbar -->
         <div class="block-toolbar absolute -top-3 right-0 z-20 flex items-center gap-1
                     opacity-0 group-hover/block:opacity-100 transition-opacity">

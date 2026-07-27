@@ -23,6 +23,8 @@ export interface PlotTypeMeta {
   da?: boolean;
   /** Custom plot: ggplot-style geom + aesthetic mapping panel. */
   custom?: boolean;
+  /** Data Table: a sortable/filterable table over the dataset's per-sample feature columns. */
+  dataTable?: boolean;
 }
 
 export const PLOT_TYPES: PlotTypeMeta[] = [
@@ -81,6 +83,13 @@ export const PLOT_TYPES: PlotTypeMeta[] = [
     icon: 'tune',
     desc: 'Build a plot from the dataset: pick a geom and map columns to aesthetics (ggplot-style).',
     rank: false, groupBy: false, normalization: false, metrics: false, distance: false, topN: false, focus: false, custom: true
+  },
+  {
+    type: 'data-table',
+    label: 'Data Table',
+    icon: 'table_rows',
+    desc: 'Tabulate the dataset per sample: pick columns, filter and sort rows, select and export.',
+    rank: false, groupBy: false, normalization: false, metrics: false, distance: false, topN: false, focus: false, dataTable: true
   }
 ];
 
@@ -99,6 +108,15 @@ export const DISTANCE_LABELS: Record<string, string> = {
   braycurtis: 'Bray-Curtis',
   jaccard: 'Jaccard (binary)',
   aitchison: 'Aitchison (CLR)'
+};
+
+/** Labels for the beta-diversity sub-plots (the "pull apart" views). */
+export const BETA_VIEW_LABELS: Record<string, string> = {
+  all: 'All views',
+  ordination: 'Ordination (2D)',
+  ordination3d: 'Ordination (3D)',
+  scree: 'Scree plot',
+  heatmap: 'Distance heatmap'
 };
 
 export const ALPHA_METRIC_LABELS: Record<string, string> = {

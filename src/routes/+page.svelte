@@ -4,7 +4,7 @@
   import { initWebR, parsePhyloseq, parseCSV } from '$lib/webrParser.js';
   import ReportCanvas from '$lib/report/ReportCanvas.svelte';
   import FilterDrawer from '$lib/report/FilterDrawer.svelte';
-  import { PLOT_META } from '$lib/report/blockMeta.js';
+  import { PLOT_META, BETA_VIEW_LABELS } from '$lib/report/blockMeta.js';
   import type { WebR } from 'webr';
 
   // ─── WebR instance ──────────────────────────────────────────────────────────
@@ -37,6 +37,18 @@
 
   // Right drawer
   let drawerOpen = $state(false);
+  // Left sidebar retract state
+  let sidebarOpen = $state(true);
+
+  /** Smooth-scroll the main canvas to a block and briefly flag it as active. */
+  let activeBlockId = $state<string | null>(null);
+  let activeFlagTimer: ReturnType<typeof setTimeout> | undefined;
+  function scrollToBlock(id: string) {
+    document.getElementById(`block-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    activeBlockId = id;
+    clearTimeout(activeFlagTimer);
+    activeFlagTimer = setTimeout(() => (activeBlockId = null), 1500);
+  }
 
   // ─── Initialization ─────────────────────────────────────────────────────────
   onMount(async () => {
@@ -56,13 +68,29 @@
   });
 
   // ─── File handling ──────────────────────────────────────────────────────────
+  /** A shared bundle carries data + report together; needs no WebR to open. */
+  const isBundleName = (name: string) => /\.(binfire|zip)$/i.test(name);
+
   async function handleFile(file: File) {
     if (!file) return;
+
+    // Shared bundle: restore dataset + report in one step (no parse / WebR).
+    if (isBundleName(file.name)) {
+      store.setStatus('parsing', `Opening ${file.name}...`);
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        store.loadBundle(bytes);
+      } catch (err) {
+        store.setStatus('error', `Could not open bundle: ${err}`);
+      }
+      return;
+    }
+
     const isRds = file.name.endsWith('.rds') || file.name.endsWith('.RDS');
     const isCsv = file.name.endsWith('.csv') || file.name.endsWith('.tsv');
 
     if (!isRds && !isCsv) {
-      store.setStatus('error', 'Unsupported file type. Please upload a .rds or .csv file.');
+      store.setStatus('error', 'Unsupported file type. Please upload a .rds, .csv/.tsv, or .binfire file.');
       return;
     }
 
@@ -82,19 +110,35 @@
     }
   }
 
+  /** Bundles need no WebR; raw .rds/.csv wait until the runtime is ready. */
+  const canAccept = (file: File) => isBundleName(file.name) || store.webrReady || store.hasData;
+
   function onFileInput(event: Event) {
-    if (!store.webrReady && !store.hasData) return;
     const input = event.target as HTMLInputElement;
     const file = input.files?.[0];
-    if (file) handleFile(file);
+    if (file && canAccept(file)) handleFile(file);
+    // Reset so picking the same file again (e.g. reloading an edited .tsv) refires.
+    input.value = '';
   }
 
   function onDrop(event: DragEvent) {
     event.preventDefault();
     dragOver = false;
-    if (!store.webrReady && !store.hasData) return;
     const file = event.dataTransfer?.files[0];
-    if (file) handleFile(file);
+    if (file && canAccept(file)) handleFile(file);
+  }
+
+  // ─── Download shared bundle ───────────────────────────────────────────────────
+  function downloadBundle() {
+    const blob = store.exportBundle();
+    if (!blob) return;
+    const base = (store.fileName ?? 'report').replace(/\.[^.]+$/, '');
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${base}.binfire`;
+    a.click();
+    URL.revokeObjectURL(url);
   }
 
   // ─── Share ──────────────────────────────────────────────────────────────────
@@ -134,7 +178,13 @@
   /** Short label for a block in the left-sidebar outline. */
   function blockLabel(b: typeof store.blocks[number]): string {
     if (b.kind === 'text') return b.content || (b.style === 'heading' ? 'Heading' : 'Text');
-    if (b.kind === 'plot') return PLOT_META[b.plotType].label;
+    if (b.kind === 'plot') {
+      // Distinguish pulled-apart beta-diversity sub-plots in the outline.
+      if (b.plotType === 'beta-diversity' && b.params.betaView && b.params.betaView !== 'all') {
+        return `${PLOT_META[b.plotType].label} · ${BETA_VIEW_LABELS[b.params.betaView]}`;
+      }
+      return PLOT_META[b.plotType].label;
+    }
     return 'Table';
   }
   function blockIcon(b: typeof store.blocks[number]): string {
@@ -190,6 +240,15 @@
           <span class="text-[9px] font-mono">{store.sampleFilters.length + store.taxonFilters.length}</span>
         {/if}
       </button>
+      <label class="btn-secondary flex items-center gap-2 text-xs py-1.5 cursor-pointer"
+        title="Load new data — a phyloseq .rds, an OTU .csv/.tsv, or a saved .binfire session — replacing the current one">
+        <span class="material-symbols-outlined text-sm">upload_file</span>Load Data
+        <input type="file" accept=".rds,.RDS,.csv,.tsv,.binfire,.zip" class="hidden" onchange={onFileInput} />
+      </label>
+      <button onclick={downloadBundle} class="btn-secondary flex items-center gap-2 text-xs py-1.5"
+        title="Save a .binfire file (dataset + report) to share with collaborators — they open it directly, no re-upload or WebR needed">
+        <span class="material-symbols-outlined text-sm">download</span>Save
+      </button>
       <button onclick={() => store.reset()} class="btn-ghost text-xs">
         <span class="material-symbols-outlined text-sm align-middle mr-1">close</span>Reset
       </button>
@@ -210,19 +269,33 @@
   </div>
 </header>
 
+<!-- Floating reopen button (shown when the sidebar is retracted) -->
+{#if !sidebarOpen}
+  <button onclick={() => (sidebarOpen = true)}
+    class="fixed left-3 top-20 z-40 w-9 h-9 rounded-full bg-surface-container-high border border-outline-variant text-on-surface-variant hover:text-primary hover:border-primary/40 shadow-md flex items-center justify-center transition-all"
+    title="Show sidebar" aria-label="Show sidebar">
+    <span class="material-symbols-outlined text-lg">menu</span>
+  </button>
+{/if}
+
 <!-- LEFT SIDEBAR -->
-<aside class="fixed left-0 top-16 h-[calc(100vh-4rem-2rem)] w-60 z-40 bg-surface-container-low flex flex-col py-6 overflow-y-auto custom-scrollbar">
+<aside class="fixed left-0 top-16 h-[calc(100vh-4rem-2rem)] w-60 z-40 bg-surface-container-low flex flex-col py-6 overflow-y-auto custom-scrollbar transition-transform duration-300 {sidebarOpen ? 'translate-x-0' : '-translate-x-full'}">
   <div class="px-5 mb-6">
     <div class="flex items-center gap-2.5">
-      <div class="w-7 h-7 bg-primary/10 rounded flex items-center justify-center">
+      <div class="w-7 h-7 bg-primary/10 rounded flex items-center justify-center flex-shrink-0">
         <span class="material-symbols-outlined text-primary" style="font-size:14px">science</span>
       </div>
-      <div>
+      <div class="min-w-0 flex-grow">
         <div class="text-on-surface font-semibold text-[11px] leading-none">Metagenomics v1</div>
         <div class="text-[9px] text-primary/60 font-mono mt-0.5">
           {store.webrReady ? 'WASM Runtime: Active' : 'WASM Runtime: Loading...'}
         </div>
       </div>
+      <button onclick={() => (sidebarOpen = false)}
+        class="flex-shrink-0 w-6 h-6 rounded text-on-surface-variant/60 hover:text-primary hover:bg-primary/10 flex items-center justify-center transition-all"
+        title="Hide sidebar" aria-label="Hide sidebar">
+        <span class="material-symbols-outlined text-lg">left_panel_close</span>
+      </button>
     </div>
   </div>
 
@@ -231,7 +304,7 @@
       <label class="w-full bg-primary/10 border border-primary/20 text-primary py-2 px-4 rounded text-[11px] font-bold uppercase tracking-widest hover:bg-primary/20 transition-all cursor-pointer flex items-center justify-center gap-2">
         <span class="material-symbols-outlined text-sm">upload_file</span>
         Upload Data
-        <input type="file" accept=".rds,.RDS,.csv,.tsv" class="hidden" onchange={onFileInput} />
+        <input type="file" accept=".rds,.RDS,.csv,.tsv,.binfire,.zip" class="hidden" onchange={onFileInput} />
       </label>
     </div>
   {:else}
@@ -242,12 +315,16 @@
         <span class="font-mono text-on-surface-variant/40">{store.blocks.length}</span>
       </div>
       {#each store.blocks as block (block.id)}
-        <div class="w-full flex items-center gap-3 px-5 py-2 text-on-surface-variant">
+        <button type="button" onclick={() => scrollToBlock(block.id)}
+          class="outline-item w-full flex items-center gap-3 px-5 py-2 text-left transition-colors
+                 {activeBlockId === block.id
+                   ? 'text-primary border-l-2 border-primary bg-primary/5'
+                   : 'text-on-surface-variant border-l-2 border-transparent hover:text-primary hover:bg-primary/5'}">
           <span class="material-symbols-outlined text-[16px] flex-shrink-0">{blockIcon(block)}</span>
           <span class="text-xs truncate {block.kind === 'text' && block.style === 'heading' ? 'font-semibold text-on-surface' : ''}">
             {blockLabel(block)}
           </span>
-        </div>
+        </button>
       {/each}
     </nav>
 
@@ -275,7 +352,7 @@
 {/if}
 
 <!-- MAIN CONTENT AREA -->
-<main class="ml-60 {drawerOpen && store.hasData ? 'mr-80' : 'mr-0'} pt-20 px-8 pb-14 min-h-screen bg-surface-dim transition-all duration-300">
+<main class="{sidebarOpen ? 'ml-60' : 'ml-0'} {drawerOpen && store.hasData ? 'mr-80' : 'mr-0'} pt-20 px-8 pb-14 min-h-screen bg-surface-dim transition-all duration-300">
   <div class="max-w-5xl mx-auto">
 
     <header class="flex justify-between items-end mb-8">
@@ -303,7 +380,7 @@
           class="relative block {dragOver ? 'drop-zone-active' : 'border border-dashed border-outline-variant hover:border-primary'}
                  bg-surface-container transition-all duration-300 cursor-pointer group {isProcessing ? 'wasm-processing pointer-events-none' : ''}"
         >
-          <input type="file" accept=".rds,.RDS,.csv,.tsv" class="hidden" onchange={onFileInput} />
+          <input type="file" accept=".rds,.RDS,.csv,.tsv,.binfire,.zip" class="hidden" onchange={onFileInput} />
 
           <div class="flex flex-col items-center justify-center py-20 px-12 text-center">
             {#if store.status === 'loading_webr'}
@@ -322,7 +399,7 @@
                 <span class="material-symbols-outlined text-primary text-3xl">upload_file</span>
               </div>
               <h2 class="text-lg font-headline font-semibold text-on-surface mb-2">Drop your phyloseq file here</h2>
-              <p class="text-sm text-on-surface-variant mb-1">Accepts <span class="text-primary font-mono">.rds</span> (phyloseq object) or <span class="text-primary font-mono">.csv</span> (OTU table)</p>
+              <p class="text-sm text-on-surface-variant mb-1">Accepts <span class="text-primary font-mono">.rds</span> (phyloseq object), <span class="text-primary font-mono">.csv</span>/<span class="text-primary font-mono">.tsv</span> (OTU table), or <span class="text-primary font-mono">.binfire</span> (a saved session — dataset + report)</p>
               <p class="text-[11px] text-on-surface-variant/60">All processing happens locally in your browser — no data is uploaded to any server</p>
 
               <div class="mt-8 flex items-center gap-3">

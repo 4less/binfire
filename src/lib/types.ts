@@ -198,7 +198,8 @@ export type PlotType =
   | 'beta-diversity'
   | 'abundance-plot'
   | 'differential-abundance'
-  | 'custom';
+  | 'custom'
+  | 'data-table';
 
 /** Custom-plot geoms (ggplot2 grammar). */
 export type Geom = 'point' | 'line' | 'boxplot' | 'violin' | 'density';
@@ -208,6 +209,13 @@ export type AxisTransform = 'linear' | 'log' | 'reverse';
 
 /** Where the legend sits (bottom by default so it clears the plot toolbar). */
 export type LegendPos = 'bottom' | 'right' | 'top' | 'hidden';
+
+/**
+ * Which sub-plot a beta-diversity block shows. `all` renders every view stacked
+ * (default); the others isolate one view so a composite block can be "pulled
+ * apart" into separate, independently-placeable blocks.
+ */
+export type BetaView = 'all' | 'ordination' | 'ordination3d' | 'scree' | 'heatmap';
 
 /** Custom-plot aesthetic mapping: each aesthetic → a dataset field key (or null). */
 export interface PlotAes {
@@ -238,6 +246,8 @@ export interface PlotParams {
   distanceMetric?: 'braycurtis' | 'jaccard' | 'aitchison';
   ordinationMethod?: 'pcoa' | 'nmds' | 'tsne';
   nAxes?: number;
+  /** Beta only: which sub-plot to show (default 'all' = every view stacked). */
+  betaView?: BetaView;
   /** Taxonomic barplot: number of top taxa to show before collapsing to "Other". */
   topN?: number;
   /** Taxonomic barplot: names (at the current rank) of taxa to highlight at the base of each bar. */
@@ -266,6 +276,11 @@ export interface PlotParams {
   yTrans?: AxisTransform;
   /** Custom plot: legend placement. */
   legendPos?: LegendPos;
+  /**
+   * Data Table: dataset feature columns (field keys) to display, in order.
+   * Undefined or empty = every available column. The Sample column is always shown.
+   */
+  tableColumns?: string[];
   /** Plot height scale (1 = intrinsic). Set by dragging the plot's bottom edge. */
   plotScale?: number;
   /** Id of a saved sample filter, or null = all samples. */

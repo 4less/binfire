@@ -1,8 +1,7 @@
 <script lang="ts">
-  import type { Data } from 'plotly.js';
   import PlotlyChart from './PlotlyChart.svelte';
-  import { themedLayout, COLORS, CATEGORICAL_PALETTE } from '../plotTheme.js';
   import type { PhyloseqData, DifferentialAbundance } from '../types.js';
+  import { buildCustomTraces, type FeatureTable, type FeatureField, type FeatureRow, type CustomPlotSpec } from '$lib/report/customPlot.js';
 
   interface Props {
     data: PhyloseqData;
@@ -125,68 +124,40 @@
     return v;
   }
 
-  const traces = $derived((() => {
-    if (taxonIdx < 0) return [] as Data[];
-
-    // Bucket samples into groups (one synthetic group when ungrouped).
-    const groups = new Map<string, { y: number[]; names: string[] }>();
-    for (let j = 0; j < rawValues.length; j++) {
-      const y = plotted(rawValues[j]);
-      if (y === null) continue;
-      const g = groupBy ? (data.sampleData[j]?.[groupBy]?.toString() ?? 'Unknown') : 'All samples';
-      if (!groups.has(g)) groups.set(g, { y: [], names: [] });
-      const entry = groups.get(g)!;
-      entry.y.push(y);
-      entry.names.push(data.sampleNames[j]);
-    }
-
-    return Array.from(groups.entries()).map(([group, d], i) => {
-      const color = groupBy ? CATEGORICAL_PALETTE[i % CATEGORICAL_PALETTE.length] : COLORS.primary;
-      const common = {
-        y: d.y,
-        name: group,
-        text: d.names,
-        marker: { color, size: 5, opacity: 0.75, line: { color: COLORS.surfaceContainerHigh, width: 1 } },
-        line: { color, width: 2 },
-        fillcolor: color + '20',
-        hovertemplate: `<b>%{text}</b><br>Abundance: %{y}<br>${groupBy ?? 'Group'}: ${group}<extra></extra>`
-      };
-      if (showViolin) {
-        return {
-          ...common,
-          type: 'violin' as const,
-          points: 'all' as const,
-          jitter: 0.3,
-          pointpos: 0,
-          box: { visible: true },
-          meanline: { visible: false },
-          spanmode: 'hard' as const
-        };
+  // Per-sample feature table: the taxon's plotted abundance (pseudocount /
+  // exclude-absent already applied) + the group column, fed to the shared engine.
+  const table = $derived.by<FeatureTable>(() => {
+    const fields: FeatureField[] = [];
+    if (groupBy) fields.push({ key: groupBy, label: groupBy, type: 'categorical' });
+    fields.push({ key: 'abundance', label: 'Abundance', type: 'numeric' });
+    const rows: FeatureRow[] = [];
+    if (taxonIdx >= 0) {
+      for (let j = 0; j < rawValues.length; j++) {
+        const y = plotted(rawValues[j]);
+        if (y === null) continue;
+        const row: FeatureRow = { __sample: data.sampleNames[j], abundance: y };
+        if (groupBy) row[groupBy] = data.sampleData[j]?.[groupBy]?.toString() ?? 'Unknown';
+        rows.push(row);
       }
-      return {
-        ...common,
-        type: 'box' as const,
-        boxpoints: 'all' as const,
-        jitter: 0.3,
-        pointpos: 0
-      };
-    });
-  })());
+    }
+    return { fields, rows };
+  });
 
-  const layout = $derived(themedLayout({
-    xaxis: { tickfont: { color: COLORS.onSurfaceVariant, size: 11 }, automargin: true },
-    yaxis: {
-      title: { text: logScale ? 'Abundance (log10)' : 'Abundance' },
-      type: logScale ? ('log' as const) : ('linear' as const),
-      gridcolor: COLORS.outlineVariant + '40',
-      linecolor: COLORS.outlineVariant,
-      tickcolor: COLORS.outlineVariant,
-      tickfont: { color: COLORS.onSurfaceVariant, size: 11 },
-      zerolinecolor: COLORS.outlineVariant
-    },
-    showlegend: !!groupBy,
-    margin: { l: 70, r: 20, t: 10, b: 40 }
-  }));
+  // Box or violin of the taxon across groups, via the custom-plot engine. Log is
+  // a native axis over the (pseudocount-substituted) values, not the engine's
+  // data-space log transform — so we set it on the returned layout ourselves.
+  const plotResult = $derived.by(() => {
+    const spec: CustomPlotSpec = {
+      geom: showViolin ? 'violin' : 'boxplot', x: null, y: 'abundance',
+      color: groupBy ?? null, fill: null, shape: null, size: null, group: null,
+      legendPos: 'right'
+    };
+    const res = buildCustomTraces(table, spec);
+    const ya = ((res.layout.yaxis ??= {}) as Record<string, unknown>);
+    ya.title = { text: logScale ? 'Abundance (log10)' : 'Abundance' };
+    if (logScale) ya.type = 'log';
+    return res;
+  });
 
   const caption = $derived((() => {
     const parts: string[] = [];
@@ -202,7 +173,7 @@
   <p class="text-on-surface-variant text-sm p-6 text-center italic">
     "{taxon}" is not present at this rank level or after filtering.
   </p>
-{:else if traces.length === 0}
+{:else if plotResult.data.length === 0}
   <p class="text-on-surface-variant text-sm p-6 text-center italic">No samples to display for this taxon.</p>
 {:else}
   <div>
@@ -273,7 +244,7 @@
         </div>
       {/if}
     {/if}
-    <PlotlyChart data={traces} {layout} height={300} class="w-full" />
+    <PlotlyChart data={plotResult.data} layout={plotResult.layout} height={300} class="w-full" />
     {#if caption}
       <p class="text-[11px] text-on-surface-variant mt-2 italic">{caption}</p>
     {/if}

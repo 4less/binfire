@@ -2,16 +2,20 @@
   import type { Data } from 'plotly.js';
   import PlotlyChart from './PlotlyChart.svelte';
   import { themedLayout, COLORS, CATEGORICAL_PALETTE } from '../plotTheme.js';
-  import type { PCoAResult, DistanceMatrix, BetaParams, PhyloseqData } from '../types.js';
+  import type { PCoAResult, DistanceMatrix, BetaParams, PhyloseqData, BetaView } from '../types.js';
 
   interface Props {
     pcoaResult: PCoAResult;
     distanceMatrix: DistanceMatrix;
     params: BetaParams;
     phyloseqData: PhyloseqData;
+    /** Which sub-plot(s) to render. 'all' stacks every view (default). */
+    betaView?: BetaView;
   }
 
-  let { pcoaResult, distanceMatrix, params, phyloseqData }: Props = $props();
+  let { pcoaResult, distanceMatrix, params, phyloseqData, betaView = 'all' }: Props = $props();
+
+  const show = (v: BetaView) => betaView === 'all' || betaView === v;
 
   // ─── PCoA scatter (Axis 1 vs 2) ──────────────────────────────────────────
   const pcoaTraces: Data[] = $derived((() => {
@@ -313,46 +317,56 @@
 
 <div class="space-y-8">
   <!-- PCoA 2D -->
-  <div>
-    <h4 class="text-xs font-bold uppercase tracking-widest text-on-surface-variant mb-1">PCoA Ordination (Axes 1 & 2)</h4>
-    <p class="text-[11px] text-on-surface-variant mb-3 italic">
-      Principal Coordinates Analysis using {params.distanceMetric === 'braycurtis' ? 'Bray-Curtis' : params.distanceMetric === 'jaccard' ? 'Jaccard' : 'Aitchison (CLR-Euclidean)'} distance.
-      Samples clustering together are more similar in community composition.
-      {params.colorBy ? `Points colored by ${params.colorBy}.` : 'Upload sample metadata to color by groups.'}
-    </p>
-    <PlotlyChart data={pcoaTraces} layout={pcoaLayout} height={340} class="w-full" />
-  </div>
+  {#if show('ordination')}
+    <div>
+      <h4 class="text-xs font-bold uppercase tracking-widest text-on-surface-variant mb-1">PCoA Ordination (Axes 1 & 2)</h4>
+      <p class="text-[11px] text-on-surface-variant mb-3 italic">
+        Principal Coordinates Analysis using {params.distanceMetric === 'braycurtis' ? 'Bray-Curtis' : params.distanceMetric === 'jaccard' ? 'Jaccard' : 'Aitchison (CLR-Euclidean)'} distance.
+        Samples clustering together are more similar in community composition.
+        {params.colorBy ? `Points colored by ${params.colorBy}.` : 'Upload sample metadata to color by groups.'}
+      </p>
+      <PlotlyChart data={pcoaTraces} layout={pcoaLayout} height={340} class="w-full" />
+    </div>
+  {/if}
 
   <!-- PCoA 3D (only if enough axes) -->
-  {#if pcoaResult.nAxes >= 3 && pcoaResult.nSamples >= 4}
+  {#if show('ordination3d') && pcoaResult.nAxes >= 3 && pcoaResult.nSamples >= 4}
     <div>
       <h4 class="text-xs font-bold uppercase tracking-widest text-on-surface-variant mb-1">PCoA 3D View</h4>
       <p class="text-[11px] text-on-surface-variant mb-3 italic">Interactive 3D view — drag to rotate, scroll to zoom.</p>
       <PlotlyChart data={pcoa3DTraces} layout={pcoa3DLayout} height={380} class="w-full" />
     </div>
+  {:else if betaView === 'ordination3d'}
+    <p class="text-[11px] text-on-surface-variant italic p-4 text-center">
+      3D view needs ≥ 3 axes and ≥ 4 samples.
+    </p>
   {/if}
 
   <!-- Scree plot -->
-  <div>
-    <h4 class="text-xs font-bold uppercase tracking-widest text-on-surface-variant mb-1">Scree Plot</h4>
-    <p class="text-[11px] text-on-surface-variant mb-3 italic">
-      Variance explained by each principal coordinate. Look for the "elbow" to determine how many axes capture meaningful structure.
-    </p>
-    <PlotlyChart data={screeData} layout={screeLayout} height={220} class="w-full" />
-  </div>
+  {#if show('scree')}
+    <div>
+      <h4 class="text-xs font-bold uppercase tracking-widest text-on-surface-variant mb-1">Scree Plot</h4>
+      <p class="text-[11px] text-on-surface-variant mb-3 italic">
+        Variance explained by each principal coordinate. Look for the "elbow" to determine how many axes capture meaningful structure.
+      </p>
+      <PlotlyChart data={screeData} layout={screeLayout} height={220} class="w-full" />
+    </div>
+  {/if}
 
   <!-- Distance heatmap (only for small-ish n) -->
-  {#if distanceMatrix.n <= 80}
-    <div>
-      <h4 class="text-xs font-bold uppercase tracking-widest text-on-surface-variant mb-1">Sample Distance Heatmap</h4>
-      <p class="text-[11px] text-on-surface-variant mb-3 italic">
-        Pairwise {params.distanceMetric} distances. Dark = similar; light = dissimilar.
+  {#if show('heatmap')}
+    {#if distanceMatrix.n <= 80}
+      <div>
+        <h4 class="text-xs font-bold uppercase tracking-widest text-on-surface-variant mb-1">Sample Distance Heatmap</h4>
+        <p class="text-[11px] text-on-surface-variant mb-3 italic">
+          Pairwise {params.distanceMetric} distances. Dark = similar; light = dissimilar.
+        </p>
+        <PlotlyChart data={heatmapData} layout={heatmapLayout} height={Math.min(500, distanceMatrix.n * 12 + 160)} class="w-full" />
+      </div>
+    {:else}
+      <p class="text-[11px] text-on-surface-variant italic">
+        Distance heatmap hidden for n &gt; 80 samples to preserve performance.
       </p>
-      <PlotlyChart data={heatmapData} layout={heatmapLayout} height={Math.min(500, distanceMatrix.n * 12 + 160)} class="w-full" />
-    </div>
-  {:else}
-    <p class="text-[11px] text-on-surface-variant italic">
-      Distance heatmap hidden for n &gt; 80 samples to preserve performance.
-    </p>
+    {/if}
   {/if}
 </div>

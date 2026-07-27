@@ -4,7 +4,7 @@
   import { deriveView, computeSampleQC, computeAlphaDiversity, applySampleFilter, applyTaxonFilter } from '$lib/computations.js';
   import type { BarplotResult } from '$lib/computations.js';
   import { compute, type BetaResult } from '$lib/compute.js';
-  import { PLOT_META } from './blockMeta.js';
+  import { PLOT_META, BETA_VIEW_LABELS } from './blockMeta.js';
 
   import SequencingDepthPlot from './SequencingDepthPlot.svelte';
   import ObservedTaxaPlot from './ObservedTaxaPlot.svelte';
@@ -14,6 +14,7 @@
   import TaxonomicBarplot from './TaxonomicBarplot.svelte';
   import DifferentialAbundanceModule from './DifferentialAbundanceModule.svelte';
   import CustomPlot from './CustomPlot.svelte';
+  import DataTable from './DataTable.svelte';
   import type { CustomPlotSpec } from './customPlot.js';
   import ResizablePlot from '$lib/plots/ResizablePlot.svelte';
   import PlotParamsPanel from './PlotParamsPanel.svelte';
@@ -46,6 +47,14 @@
   const params = $derived(input.params);
 
   /**
+   * Whether this block should compute/render now. Manual blocks on a large
+   * dataset (or a heavy plot type) default to off and stay un-rendered until the
+   * user hits "Render" — avoids janking the UI computing every plot at once.
+   */
+  const shouldRender = $derived(store.shouldRender(block));
+  const awaitingRender = $derived(store.blockAwaitingRender(block));
+
+  /**
    * Plot types whose heavy compute runs entirely in the worker
    * (taxonomic-barplot via `compute.barplot`, differential-abundance via
    * `compute.diff` on Run) never need the main-thread `view` — deriving it would
@@ -56,7 +65,7 @@
   /** Self-contained, filtered + rank-aggregated dataset for this block, derived on the main thread. */
   const view = $derived<PhyloseqData | null>((() => {
     const data = store.phyloseqData;
-    if (!data || !usesSyncView) return null;
+    if (!data || !usesSyncView || !shouldRender) return null;
     return deriveView(data, {
       sampleFilter: input.sampleFilter,
       taxonFilter: input.taxonFilter,
@@ -139,7 +148,7 @@
   let betaComputing = $state(false);
 
   $effect(() => {
-    if (block.plotType !== 'beta-diversity' || !store.phyloseqData) {
+    if (block.plotType !== 'beta-diversity' || !store.phyloseqData || !shouldRender) {
       betaResult = null;
       return;
     }
@@ -162,7 +171,7 @@
   let daComputing = $state(false);
 
   $effect(() => {
-    if (block.plotType !== 'abundance-plot' || !store.phyloseqData || !(params.diffAbundance ?? true) || !params.groupBy) {
+    if (block.plotType !== 'abundance-plot' || !store.phyloseqData || !shouldRender || !(params.diffAbundance ?? true) || !params.groupBy) {
       daResult = null;
       daComputing = false;
       return;
@@ -183,7 +192,7 @@
 
   // ─── Taxonomic barplot: aggregation off-main-thread via the compute worker ───
   $effect(() => {
-    if (block.plotType !== 'taxonomic-barplot' || !store.phyloseqData) {
+    if (block.plotType !== 'taxonomic-barplot' || !store.phyloseqData || !shouldRender) {
       barplotResult = null;
       barplotComputing = false;
       return;
@@ -241,6 +250,7 @@
     if (meta.groupBy && params.groupBy) parts.push(`grouped by ${params.groupBy}`);
     if (meta.normalization && params.normalization && params.normalization !== 'none') parts.push(params.normalization);
     if (meta.distance && params.distanceMetric) parts.push(params.distanceMetric);
+    if (block.plotType === 'beta-diversity' && params.betaView && params.betaView !== 'all') parts.push(BETA_VIEW_LABELS[params.betaView]);
     if (input.sampleFilter) parts.push(`samples: ${input.sampleFilter.name}`);
     if (input.taxonFilter) parts.push(`taxa: ${input.taxonFilter.name}`);
     return parts.join(' · ');
@@ -278,13 +288,25 @@
     <PlotParamsPanel {block} {store} {focusOptions} />
   {/if}
 
-  {#if block.plotType === 'taxonomic-barplot'}
+  {#if awaitingRender && block.plotType !== 'differential-abundance'}
+    <div class="flex flex-col items-center justify-center gap-3 p-10 text-center">
+      <span class="material-symbols-outlined text-tertiary/70" style="font-size:34px">bolt</span>
+      <p class="text-sm text-on-surface-variant max-w-xs">
+        Auto-render is off{#if store.isLargeDataset} for this large dataset ({store.phyloseqData?.nSamples} samples × {store.phyloseqData?.nTaxa} taxa){:else} for this plot type{/if}.
+      </p>
+      <button onclick={() => store.applyBlock(block.id)}
+        class="btn-primary text-xs py-1.5 px-4 flex items-center gap-1.5">
+        <span class="material-symbols-outlined text-sm">play_arrow</span>Render plot
+      </button>
+      <p class="text-[10px] text-on-surface-variant/60">Enable “Auto-apply changes” in the params panel to render live.</p>
+    </div>
+  {:else if block.plotType === 'taxonomic-barplot'}
     {#if barplotResult && barplotResult.nSamples > 0}
       <div class="relative">
         {#if barplotComputing}
           <div class="compute-overlay"><span class="material-symbols-outlined animate-spin text-tertiary">progress_activity</span> Recomputing…</div>
         {/if}
-        <ResizablePlot scale={params.plotScale ?? 1} onScaleChange={onScale}>
+        <ResizablePlot scale={params.plotScale ?? 1} targetScale={block.params.plotScale ?? 1} onScaleChange={onScale}>
           <TaxonomicBarplot result={barplotResult} groupBy={params.groupBy} />
         </ResizablePlot>
       </div>
@@ -306,27 +328,29 @@
   {:else if view.nSamples === 0}
     <p class="text-on-surface-variant text-sm p-4 text-center italic">No samples match the current filters.</p>
   {:else if block.plotType === 'sequencing-depth'}
-    <ResizablePlot scale={params.plotScale ?? 1} onScaleChange={onScale}>
+    <ResizablePlot scale={params.plotScale ?? 1} targetScale={block.params.plotScale ?? 1} onScaleChange={onScale}>
       <SequencingDepthPlot {qcMetrics} isRawCounts={view.isRawCounts} />
     </ResizablePlot>
   {:else if block.plotType === 'observed-taxa'}
-    <ResizablePlot scale={params.plotScale ?? 1} onScaleChange={onScale}>
+    <ResizablePlot scale={params.plotScale ?? 1} targetScale={block.params.plotScale ?? 1} onScaleChange={onScale}>
       <ObservedTaxaPlot {qcMetrics} groupBy={params.groupBy} phyloseqData={view}
         chartStyle={params.chartStyle ?? 'bar'} sortByGroup={params.sortByGroup ?? false} />
     </ResizablePlot>
   {:else if block.plotType === 'abundance-plot'}
-    <ResizablePlot scale={params.plotScale ?? 1} onScaleChange={onScale}>
+    <ResizablePlot scale={params.plotScale ?? 1} targetScale={block.params.plotScale ?? 1} onScaleChange={onScale}>
       <AbundancePlot data={view} groupBy={params.groupBy} taxon={params.taxon}
         showViolin={params.showViolin ?? false} logScale={params.logScale ?? false}
         excludeAbsent={params.excludeAbsent ?? false}
         da={daResult} daComputing={daComputing} />
     </ResizablePlot>
   {:else if block.plotType === 'custom'}
-    <ResizablePlot scale={params.plotScale ?? 1} onScaleChange={onScale}>
+    <ResizablePlot scale={params.plotScale ?? 1} targetScale={block.params.plotScale ?? 1} onScaleChange={onScale}>
       <CustomPlot data={view} spec={customSpec} />
     </ResizablePlot>
+  {:else if block.plotType === 'data-table'}
+    <DataTable data={view} columns={params.tableColumns} fileName={store.fileName} />
   {:else if block.plotType === 'alpha-diversity'}
-    <ResizablePlot scale={params.plotScale ?? 1} onScaleChange={onScale}>
+    <ResizablePlot scale={params.plotScale ?? 1} targetScale={block.params.plotScale ?? 1} onScaleChange={onScale}>
       <AlphaDiversity results={alphaResults} params={alphaParams} phyloseqData={view} />
     </ResizablePlot>
   {:else if block.plotType === 'beta-diversity'}
@@ -335,8 +359,8 @@
         {#if betaComputing}
           <div class="compute-overlay"><span class="material-symbols-outlined animate-spin text-tertiary">progress_activity</span> Recomputing…</div>
         {/if}
-        <ResizablePlot scale={params.plotScale ?? 1} onScaleChange={onScale}>
-          <BetaDiversity pcoaResult={betaResult.pcoaResult} distanceMatrix={betaResult.distanceMatrix} params={betaParams} phyloseqData={view} />
+        <ResizablePlot scale={params.plotScale ?? 1} targetScale={block.params.plotScale ?? 1} onScaleChange={onScale}>
+          <BetaDiversity pcoaResult={betaResult.pcoaResult} distanceMatrix={betaResult.distanceMatrix} params={betaParams} phyloseqData={view} betaView={params.betaView ?? 'all'} />
         </ResizablePlot>
       </div>
     {:else if betaComputing}

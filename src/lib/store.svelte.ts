@@ -11,6 +11,7 @@ import type {
   PlotBlock,
   PlotType,
   PlotParams,
+  BetaView,
   SampleFilter,
   TaxonFilter,
   SavedFilter,
@@ -22,6 +23,7 @@ import type {
 
 import { collapseToLeafTaxa } from './computations.js';
 import { compute } from './compute.js';
+import { packBundle, unpackBundle } from './report/bundle.js';
 
 /** The full computation input for a plot block (params + resolved filters). */
 export interface BlockInput {
@@ -55,6 +57,8 @@ function defaultPlotParams(plotType: PlotType): PlotParams {
       return { ...base, ranks: [], topN: 20 };
     case 'custom':
       return { ...base, geom: 'point', aes: { x: null, y: null, color: null, fill: null, shape: null, size: null, group: null }, yTrans: 'linear', legendPos: 'bottom' };
+    case 'data-table':
+      return { ...base, tableColumns: undefined };
     case 'sequencing-depth':
     default:
       return base;
@@ -127,7 +131,6 @@ export class AppStore {
     // Snapshot to a plain object so it survives structured-clone postMessage.
     compute.setData($state.snapshot(this.phyloseqData) as PhyloseqData);
     if (this.blocks.length === 0) this.blocks = this.defaultBlocks();
-    this.syncAppliedInputs();
     this.status = 'ready';
     this.statusMessage = `Loaded ${data.nSamples} samples × ${data.nTaxa} taxa`;
   }
@@ -150,6 +153,41 @@ export class AppStore {
 
   isAutoApply(block: PlotBlock): boolean {
     return block.autoApply !== false;
+  }
+
+  // ─── Auto-render heuristics ───────────────────────────────────────────────────
+  // Above these sizes, or for inherently expensive plot types, new blocks default
+  // to manual render so a big dataset doesn't jank the UI computing every plot at
+  // once. The user can flip "Auto-apply changes" on per block.
+  static readonly HEAVY_SAMPLE_COUNT = 200;
+  static readonly HEAVY_TAXA_COUNT = 8000;
+  /** Plot types whose compute is expensive regardless of dataset size. */
+  static readonly HEAVY_PLOT_TYPES: PlotType[] = ['beta-diversity', 'taxonomic-barplot'];
+
+  /** Whether the current dataset is large enough to defer auto-render by default. */
+  get isLargeDataset(): boolean {
+    const d = this.phyloseqData;
+    return !!d && (d.nSamples > AppStore.HEAVY_SAMPLE_COUNT || d.nTaxa > AppStore.HEAVY_TAXA_COUNT);
+  }
+
+  /**
+   * Default auto-apply for a freshly-added plot of this type: off (manual render)
+   * when the dataset is large or the plot type is heavy, on otherwise.
+   * Differential abundance has its own explicit Run, so it's always left on.
+   */
+  autoRenderDefault(plotType: PlotType): boolean {
+    if (plotType === 'differential-abundance') return true;
+    return !(this.isLargeDataset || AppStore.HEAVY_PLOT_TYPES.includes(plotType));
+  }
+
+  /** True when a plot block should compute now: auto-apply, or a manual block already rendered once. */
+  shouldRender(block: PlotBlock): boolean {
+    return this.isAutoApply(block) || this.appliedInputs[block.id] !== undefined;
+  }
+
+  /** True when a manual block is waiting for the user to hit Render (never computed yet). */
+  blockAwaitingRender(block: PlotBlock): boolean {
+    return !this.isAutoApply(block) && this.appliedInputs[block.id] === undefined;
   }
 
   /** True when a manual block's live input differs from what's currently applied. */
@@ -248,24 +286,16 @@ export class AppStore {
     }
   }
 
-  /** Ensure every manual block has a baseline snapshot (e.g. after load / new data). */
-  private syncAppliedInputs() {
-    for (const b of this.blocks) {
-      if (b.kind === 'plot' && !this.isAutoApply(b) && this.appliedInputs[b.id] === undefined) {
-        this.appliedInputs = { ...this.appliedInputs, [b.id]: this.blockInputKey(b) };
-      }
-    }
-  }
 
   /** A sensible starter report so users see something on first load. */
   private defaultBlocks(): ReportBlock[] {
     const make = (b: Partial<ReportBlock> & { kind: ReportBlock['kind'] }): ReportBlock => b as ReportBlock;
     const blocks: ReportBlock[] = [
       make({ id: uid(), kind: 'text', order: 0, style: 'heading', content: 'Analysis Report' } as TextBlock),
-      make({ id: uid(), kind: 'plot', order: 1, plotType: 'observed-taxa', params: defaultPlotParams('observed-taxa') } as PlotBlock),
-      make({ id: uid(), kind: 'plot', order: 2, plotType: 'taxonomic-barplot', params: defaultPlotParams('taxonomic-barplot') } as PlotBlock),
-      make({ id: uid(), kind: 'plot', order: 3, plotType: 'alpha-diversity', params: defaultPlotParams('alpha-diversity') } as PlotBlock),
-      make({ id: uid(), kind: 'plot', order: 4, plotType: 'beta-diversity', params: defaultPlotParams('beta-diversity') } as PlotBlock)
+      make({ id: uid(), kind: 'plot', order: 1, plotType: 'observed-taxa', params: defaultPlotParams('observed-taxa'), autoApply: this.autoRenderDefault('observed-taxa') } as PlotBlock),
+      make({ id: uid(), kind: 'plot', order: 2, plotType: 'taxonomic-barplot', params: defaultPlotParams('taxonomic-barplot'), autoApply: this.autoRenderDefault('taxonomic-barplot') } as PlotBlock),
+      make({ id: uid(), kind: 'plot', order: 3, plotType: 'alpha-diversity', params: defaultPlotParams('alpha-diversity'), autoApply: this.autoRenderDefault('alpha-diversity') } as PlotBlock),
+      make({ id: uid(), kind: 'plot', order: 4, plotType: 'beta-diversity', params: defaultPlotParams('beta-diversity'), autoApply: this.autoRenderDefault('beta-diversity') } as PlotBlock)
     ];
     return blocks;
   }
@@ -295,7 +325,8 @@ export class AppStore {
       kind: 'plot',
       order: 0,
       plotType,
-      params: defaultPlotParams(plotType)
+      params: defaultPlotParams(plotType),
+      autoApply: this.autoRenderDefault(plotType)
     };
     this.insertBlock(block, index);
   }
@@ -314,6 +345,53 @@ export class AppStore {
       this.daResults = rest;
     }
     this.renumber();
+  }
+
+  /**
+   * "Pull apart" a combined beta-diversity block into one block per sub-plot.
+   * The source block keeps the first view (ordination); the remaining applicable
+   * views (3D, scree, heatmap) become sibling blocks right after it, so each can
+   * be reordered, resized, and filtered independently. Views that can't render
+   * for the current dataset (3D without enough axes/samples, heatmap for n > 80)
+   * are skipped.
+   */
+  splitBetaViews(id: string) {
+    const idx = this.blocks.findIndex(b => b.id === id);
+    if (idx < 0) return;
+    const block = this.blocks[idx];
+    if (block.kind !== 'plot' || block.plotType !== 'beta-diversity') return;
+
+    const data = this.phyloseqData;
+    const nAxes = block.params.nAxes ?? 3;
+    const views: BetaView[] = ['ordination'];
+    if (data && nAxes >= 3 && data.nSamples >= 4) views.push('ordination3d');
+    views.push('scree');
+    if (data && data.nSamples <= 80) views.push('heatmap');
+
+    const wasRendered = this.appliedInputs[id] !== undefined;
+
+    // First view stays on the existing block (preserves its id / applied state).
+    block.params = { ...$state.snapshot(block.params), betaView: views[0] } as PlotParams;
+
+    // Remaining views become sibling blocks, cloning the source params + filters.
+    const clones: PlotBlock[] = views.slice(1).map(v => ({
+      id: uid(),
+      kind: 'plot',
+      order: 0,
+      plotType: 'beta-diversity',
+      params: { ...$state.snapshot(block.params), betaView: v } as PlotParams,
+      autoApply: block.autoApply
+    }));
+    this.blocks.splice(idx + 1, 0, ...clones);
+    this.renumber();
+
+    // Keep everything rendered if the source was: re-baseline it and seed clones.
+    if (wasRendered) {
+      this.applyBlock(id);
+      for (const c of clones) {
+        this.appliedInputs = { ...this.appliedInputs, [c.id]: this.blockInputKey(c) };
+      }
+    }
   }
 
   /** Move a block up (-1) or down (+1). */
@@ -429,10 +507,40 @@ export class AppStore {
       if (config.blocks) this.blocks = config.blocks;
       if (config.sampleFilters) this.sampleFilters = config.sampleFilters;
       if (config.taxonFilters) this.taxonFilters = config.taxonFilters;
-      this.syncAppliedInputs();
     } catch {
       // Ignore malformed config
     }
+  }
+
+  // ─── Shared bundle (data + report in one .binfire file) ───────────────────────
+
+  /** Current report config (blocks + filters), the same shape a share link uses. */
+  private currentConfig(): ReportConfig {
+    return {
+      blocks: this.blocks,
+      sampleFilters: this.sampleFilters,
+      taxonFilters: this.taxonFilters,
+      version: 2
+    };
+  }
+
+  /** Pack the loaded dataset + current report into a downloadable .binfire blob. */
+  exportBundle(): Blob | null {
+    if (!this.phyloseqData) return null;
+    const bytes = packBundle(this.phyloseqData, this.currentConfig(), this.fileName);
+    return new Blob([bytes as unknown as BlobPart], { type: 'application/zip' });
+  }
+
+  /** Restore a full session (dataset + report) from a .binfire bundle's bytes. */
+  loadBundle(bytes: Uint8Array) {
+    const { data, config, fileName } = unpackBundle(bytes);
+    // Seed the report first so setData keeps these blocks instead of defaulting.
+    this.blocks = config.blocks ?? [];
+    this.sampleFilters = config.sampleFilters ?? [];
+    this.taxonFilters = config.taxonFilters ?? [];
+    this.appliedInputs = {};
+    this.daResults = {};
+    this.setData(data, fileName ?? 'shared-bundle');
   }
 }
 

@@ -415,9 +415,11 @@ function buildBoxViolin(rows: FeatureRow[], spec: CustomPlotSpec, xLabel: string
   const colorCats = colorAes ? categories(rows, colorAes) : [];
   const splitFields = [...new Set([fill, colorAes].filter((f): f is string => !!f))];
 
-  // Dodge boxes within an x tick only when a mapped aesthetic other than x
-  // actually subdivides it — mapping fill/color to x itself just recolours.
-  const dodge = splitFields.some(f => f !== x);
+  // Dodge boxes within an x tick only when x is mapped AND another aesthetic
+  // subdivides that tick. When x is unmapped each series sits on its own tick
+  // (its `key`), so 'group' mode would offset the lone box off its label —
+  // overlay keeps every box centred on its tick.
+  const dodge = !!x && splitFields.some(f => f !== x);
   const legendWorthy = splitFields.some(f => f !== x);
 
   const interiorFor = (r: FeatureRow, lineCol: string): string =>

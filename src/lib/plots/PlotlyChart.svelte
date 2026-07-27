@@ -23,6 +23,7 @@
   let container: HTMLDivElement;
   let Plotly: typeof import('plotly.js') | null = null;
   let plotInitialized = false;
+  let resizeObserver: ResizeObserver | null = null;
 
   async function loadPlotly() {
     if (!Plotly) {
@@ -48,9 +49,25 @@
 
   onMount(() => {
     renderPlot();
+
+    // `responsive: true` only reacts to window resizes, so the chart misses
+    // container-only width changes (e.g. collapsing the sidebar). Observe the
+    // container and re-measure whenever its box changes; rAF-coalesced to avoid
+    // the ResizeObserver feedback-loop warning.
+    if (typeof ResizeObserver !== 'undefined') {
+      let raf = 0;
+      resizeObserver = new ResizeObserver(() => {
+        if (raf) cancelAnimationFrame(raf);
+        raf = requestAnimationFrame(() => {
+          if (container && plotInitialized && Plotly) Plotly.Plots.resize(container);
+        });
+      });
+      resizeObserver.observe(container);
+    }
   });
 
   onDestroy(() => {
+    resizeObserver?.disconnect();
     if (container && plotInitialized && Plotly) {
       Plotly.purge(container);
     }
