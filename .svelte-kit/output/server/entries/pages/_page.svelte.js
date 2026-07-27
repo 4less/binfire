@@ -1,8 +1,8 @@
-import { J as is_array, G as get_prototype_of, y as object_prototype, a0 as ssr_context, a1 as attr_class, a2 as stringify, a3 as attr, e as escape_html, $ as derived, a4 as clsx, a5 as attr_style, a6 as ensure_array_like } from "../../chunks/index.js";
+import { J as is_array, G as get_prototype_of, y as object_prototype, a0 as ssr_context, a1 as attr_class, a2 as stringify, a3 as attr, e as escape_html, $ as derived, _ as setContext, g as getContext, a4 as clsx, a5 as attr_style, a6 as ensure_array_like } from "../../chunks/index.js";
 import "clsx";
-const empty = [];
+const empty$1 = [];
 function snapshot(value, skip_warning = false, no_tojson = false) {
-  return clone(value, /* @__PURE__ */ new Map(), "", empty, null, no_tojson);
+  return clone(value, /* @__PURE__ */ new Map(), "", empty$1, null, no_tojson);
 }
 function clone(value, cloned, path, paths, original = null, no_tojson = false) {
   if (typeof value === "object" && value !== null) {
@@ -560,6 +560,22 @@ function defaultPlotParams(plotType) {
       };
     case "differential-abundance":
       return { ...base, ranks: [], topN: 20 };
+    case "custom":
+      return {
+        ...base,
+        geom: "point",
+        aes: {
+          x: null,
+          y: null,
+          color: null,
+          fill: null,
+          shape: null,
+          size: null,
+          group: null
+        },
+        yTrans: "linear",
+        legendPos: "bottom"
+      };
     case "sequencing-depth":
     default:
       return base;
@@ -1006,6 +1022,20 @@ const PLOT_TYPES = [
     topN: false,
     focus: false,
     da: true
+  },
+  {
+    type: "custom",
+    label: "Custom Plot",
+    icon: "tune",
+    desc: "Build a plot from the dataset: pick a geom and map columns to aesthetics (ggplot-style).",
+    rank: false,
+    groupBy: false,
+    normalization: false,
+    metrics: false,
+    distance: false,
+    topN: false,
+    focus: false,
+    custom: true
   }
 ];
 const PLOT_META = Object.fromEntries(
@@ -1061,8 +1091,10 @@ function TextBlockView($$renderer, $$props) {
 const COLORS = {
   primary: "#55d7ed",
   primaryContainer: "#005f6b",
+  onPrimaryContainer: "#5bdcf2",
   secondary: "#bbc8d0",
   tertiary: "#d4bbff",
+  tertiaryContainer: "#663fa9",
   surfaceContainer: "#1e2022",
   surfaceContainerLow: "#1a1c1e",
   surfaceContainerHigh: "#282a2c",
@@ -1169,6 +1201,21 @@ function themedLayout(overrides = {}) {
     margin: { ...BASE_LAYOUT.margin, ...overrides.margin }
   };
 }
+const PLOT_SCALE = Symbol("plot-height-scale");
+function getPlotScaleCtx() {
+  return getContext(PLOT_SCALE);
+}
+function ResizablePlot($$renderer, $$props) {
+  $$renderer.component(($$renderer2) => {
+    let { scale = 1, onScaleChange, children } = $$props;
+    let dragging = false;
+    const effScale = derived(() => scale);
+    setContext(PLOT_SCALE, { get: () => effScale() });
+    $$renderer2.push(`<div${attr_class("plot-wrap svelte-1kugv9w", void 0, { "dragging": dragging })}>`);
+    children($$renderer2);
+    $$renderer2.push(`<!----></div> <div${attr_class("resize-handle svelte-1kugv9w", void 0, { "active": dragging })} role="separator" aria-orientation="horizontal" aria-label="Drag to resize plot" title="Drag to resize"><span class="material-symbols-outlined svelte-1kugv9w">drag_handle</span></div>`);
+  });
+}
 function PlotlyChart($$renderer, $$props) {
   $$renderer.component(($$renderer2) => {
     let {
@@ -1178,13 +1225,17 @@ function PlotlyChart($$renderer, $$props) {
       class: className = "",
       height = 320
     } = $$props;
+    const scaleCtx = getPlotScaleCtx();
+    const effHeight = derived(() => Math.round(height * (scaleCtx?.get() ?? 1)));
     onDestroy(() => {
     });
     $$renderer2.push(`<div${attr_class(clsx(
       // Re-render when data/layout change
       // Access reactive inputs so this effect reruns when they change
+      // Resize the Plotly canvas when the container height changes. `react()` keeps
+      // the previous size, so a height change needs an explicit re-measure.
       className
-    ))}${attr_style("", { height: `${stringify(height)}px` })}></div>`);
+    ))}${attr_style("", { height: `${stringify(effHeight())}px` })}></div>`);
   });
 }
 function SequencingDepthPlot($$renderer, $$props) {
@@ -1777,19 +1828,19 @@ function AbundancePlot($$renderer, $$props) {
         entry.names.push(data.sampleNames[j]);
       }
       return Array.from(groups.entries()).map(([group, d], i) => {
-        const color = groupBy ? CATEGORICAL_PALETTE[i % CATEGORICAL_PALETTE.length] : COLORS.primary;
+        const color2 = groupBy ? CATEGORICAL_PALETTE[i % CATEGORICAL_PALETTE.length] : COLORS.primary;
         const common = {
           y: d.y,
           name: group,
           text: d.names,
           marker: {
-            color,
+            color: color2,
             size: 5,
             opacity: 0.75,
             line: { color: COLORS.surfaceContainerHigh, width: 1 }
           },
-          line: { color, width: 2 },
-          fillcolor: color + "20",
+          line: { color: color2, width: 2 },
+          fillcolor: color2 + "20",
           hovertemplate: `<b>%{text}</b><br>Abundance: %{y}<br>${groupBy ?? "Group"}: ${group}<extra></extra>`
         };
         if (showViolin) {
@@ -2134,6 +2185,475 @@ function DifferentialAbundanceModule($$renderer, $$props) {
     $$renderer2.push(`<!--]--></div>`);
   });
 }
+const GEOM_AES = {
+  point: ["x", "y", "color", "shape", "size"],
+  line: ["x", "y", "color", "group"],
+  boxplot: ["x", "y", "color", "fill"],
+  violin: ["x", "y", "color", "fill"],
+  density: ["x", "color", "fill"]
+};
+const GEOM_LABELS = {
+  point: "Points (geom_point)",
+  line: "Line (geom_line)",
+  boxplot: "Box plot (geom_boxplot)",
+  violin: "Violin (geom_violin)",
+  density: "Density (geom_density)"
+};
+const SHAPE_SYMBOLS = [
+  "circle",
+  "square",
+  "diamond",
+  "triangle-up",
+  "cross",
+  "x",
+  "star",
+  "triangle-down",
+  "pentagon",
+  "hexagon"
+];
+const COMPUTED_FIELDS = [
+  { key: "totalReads", label: "Total reads", type: "numeric" },
+  { key: "observedTaxa", label: "Observed taxa", type: "numeric" },
+  { key: "meanReadsPerTaxon", label: "Mean reads / taxon", type: "numeric" },
+  { key: "dominance", label: "Dominance (top taxon)", type: "numeric" },
+  { key: "shannon", label: "Shannon H'", type: "numeric" },
+  { key: "simpson", label: "Simpson 1-D", type: "numeric" },
+  { key: "evenness", label: "Pielou evenness", type: "numeric" },
+  { key: "chao1", label: "Chao1", type: "numeric" }
+];
+function featureFields(view) {
+  const meta = view.sampleData;
+  const metaKeys = meta.length ? Object.keys(meta[0]).filter((k) => k !== "sample_id") : [];
+  const metaFields = metaKeys.map((key) => {
+    let sawValue = false;
+    let allNumeric = true;
+    for (const row of meta) {
+      const v = row?.[key];
+      if (v == null || v === "") continue;
+      sawValue = true;
+      if (typeof v !== "number") {
+        allNumeric = false;
+        break;
+      }
+    }
+    return { key, label: key, type: sawValue && allNumeric ? "numeric" : "categorical" };
+  });
+  const taken = new Set(metaKeys);
+  return [...metaFields, ...COMPUTED_FIELDS.filter((f) => !taken.has(f.key))];
+}
+function buildFeatureTable(view) {
+  const fields = featureFields(view);
+  const meta = view.sampleData;
+  const metaKeys = meta.length ? Object.keys(meta[0]).filter((k) => k !== "sample_id") : [];
+  const qc = computeSampleQC(view);
+  const alpha = computeAlphaDiversity(view, { normalization: "none" });
+  const qcBy = new Map(qc.map((m) => [m.sampleName, m]));
+  const alphaBy = new Map(alpha.map((a) => [a.sampleName, a]));
+  const rows = view.sampleNames.map((name, i) => {
+    const m = qcBy.get(name);
+    const a = alphaBy.get(name);
+    const row = { __sample: name };
+    for (const key of metaKeys) {
+      const v = meta[i]?.[key];
+      row[key] = v == null ? null : v;
+    }
+    row.totalReads = m?.totalReads ?? null;
+    row.observedTaxa = m?.nObservedTaxa ?? null;
+    row.meanReadsPerTaxon = m?.meanReadPerTaxon ?? null;
+    row.dominance = m?.dominance ?? null;
+    row.shannon = a?.shannon ?? null;
+    row.simpson = a?.simpson ?? null;
+    row.evenness = a?.evenness ?? null;
+    row.chao1 = a?.chao1 ?? null;
+    return row;
+  });
+  return { fields, rows };
+}
+const labelOf = (fields, key) => key ? fields.find((f) => f.key === key)?.label ?? key : "";
+const typeOf = (fields, key) => key ? fields.find((f) => f.key === key)?.type : void 0;
+const axisVal = (fields, key, r) => typeOf(fields, key) === "numeric" ? asNum(r[key]) : asCat(r[key]);
+const asNum = (v) => typeof v === "number" ? v : v != null && v !== "" && !isNaN(Number(v)) ? Number(v) : null;
+const asCat = (v) => v == null || v === "" ? "Unknown" : String(v);
+const color = (i) => CATEGORICAL_PALETTE[i % CATEGORICAL_PALETTE.length];
+function categories(rows, key) {
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const r of rows) {
+    const c = asCat(r[key]);
+    if (!seen.has(c)) {
+      seen.add(c);
+      out.push(c);
+    }
+  }
+  return out;
+}
+function empty(warning) {
+  return { data: [], layout: themedLayout({}), warning };
+}
+function buildCustomTraces(table, spec) {
+  const { fields, rows } = table;
+  const xLabel = labelOf(fields, spec.x);
+  const yLabel = labelOf(fields, spec.y);
+  let res;
+  switch (spec.geom) {
+    case "point":
+      res = !spec.x || !spec.y ? empty("Map fields to both the X and Y aesthetics.") : buildPoint(fields, rows, spec, xLabel, yLabel);
+      break;
+    case "line":
+      res = !spec.x || !spec.y ? empty("Map fields to both the X and Y aesthetics.") : buildLine(rows, spec, xLabel, yLabel);
+      break;
+    case "boxplot":
+    case "violin":
+      res = !spec.y ? empty("Map a numeric field to the Y aesthetic.") : buildBoxViolin(rows, spec, xLabel, yLabel);
+      break;
+    case "density":
+      res = !spec.x ? empty("Map a numeric field to the X aesthetic.") : buildDensity(fields, rows, spec, xLabel);
+      break;
+  }
+  return applyLayoutOptions(res, spec);
+}
+function applyLayoutOptions(res, spec) {
+  const L = res.layout;
+  const boxlike = spec.geom === "boxplot" || spec.geom === "violin";
+  const ya = L.yaxis ?? (L.yaxis = {});
+  if (spec.yTrans === "log" && !boxlike) ya.type = "log";
+  else if (spec.yTrans === "reverse") ya.autorange = "reversed";
+  if (L.showlegend) {
+    const pos = spec.legendPos ?? "bottom";
+    if (pos === "hidden") {
+      L.showlegend = false;
+    } else if (pos === "bottom") {
+      L.legend = { ...L.legend, orientation: "h", x: 0.5, xanchor: "center", y: -0.2, yanchor: "top" };
+      L.margin = { ...L.margin, b: Math.max(L.margin?.b ?? 60, 100) };
+    } else if (pos === "top") {
+      L.legend = { ...L.legend, orientation: "h", x: 0.5, xanchor: "center", y: 1.15, yanchor: "bottom" };
+      L.margin = { ...L.margin, t: Math.max(L.margin?.t ?? 10, 30) };
+    } else {
+      L.legend = { ...L.legend, orientation: "v", x: 1.02, xanchor: "left", y: 0.98, yanchor: "top" };
+    }
+  }
+  return res;
+}
+function buildPoint(fields, rows, spec, xLabel, yLabel) {
+  const { x, y, color: colorAes, shape, size } = spec;
+  const colorType = typeOf(fields, colorAes);
+  const shapes = shape ? categories(rows, shape) : [];
+  const symbolFor = (r) => shape ? SHAPE_SYMBOLS[shapes.indexOf(asCat(r[shape])) % SHAPE_SYMBOLS.length] : "circle";
+  const sizeVals = size ? rows.map((r) => asNum(r[size])).filter((v) => v != null) : [];
+  const sMin = sizeVals.length ? Math.min(...sizeVals) : 0;
+  const sMax = sizeVals.length ? Math.max(...sizeVals) : 0;
+  const sizeFor = (r) => {
+    if (!size) return 8;
+    const v = asNum(r[size]);
+    if (v == null || sMax === sMin) return 10;
+    return 6 + (v - sMin) / (sMax - sMin) * 16;
+  };
+  const hover = (r, extra) => `<b>${r.__sample}</b><br>${xLabel}: ${fmt(r[x])}<br>${yLabel}: ${fmt(r[y])}` + (size ? `<br>${labelOf(fields, size)}: ${fmt(r[size])}` : "") + (shape ? `<br>${labelOf(fields, shape)}: ${asCat(r[shape])}` : "") + `<extra>${extra}</extra>`;
+  let data;
+  if (colorAes && colorType === "categorical") {
+    const cats = categories(rows, colorAes);
+    data = cats.map((cat, i) => {
+      const sub = rows.filter((r) => asCat(r[colorAes]) === cat);
+      const c = color(i);
+      return {
+        type: "scatter",
+        mode: "markers",
+        name: cat,
+        x: sub.map((r) => axisVal(fields, x, r)),
+        y: sub.map((r) => axisVal(fields, y, r)),
+        marker: {
+          color: c,
+          opacity: 0.85,
+          line: { color: COLORS.surfaceContainerHigh, width: 1 },
+          size: sub.map(sizeFor),
+          symbol: sub.map(symbolFor)
+        },
+        text: sub.map((r) => hover(r, cat)),
+        hovertemplate: "%{text}"
+      };
+    });
+  } else {
+    const numericColor = colorAes && colorType === "numeric";
+    data = [{
+      type: "scatter",
+      mode: "markers",
+      name: yLabel,
+      x: rows.map((r) => axisVal(fields, x, r)),
+      y: rows.map((r) => axisVal(fields, y, r)),
+      marker: {
+        opacity: 0.85,
+        line: { color: COLORS.surfaceContainerHigh, width: 1 },
+        size: rows.map(sizeFor),
+        symbol: rows.map(symbolFor),
+        ...numericColor ? {
+          color: rows.map((r) => asNum(r[colorAes])),
+          colorscale: [[0, COLORS.tertiaryContainer], [0.5, COLORS.primary], [1, COLORS.onPrimaryContainer]],
+          showscale: true,
+          colorbar: { title: { text: labelOf(fields, colorAes) }, thickness: 12, outlinewidth: 0 }
+        } : { color: COLORS.primary }
+      },
+      text: rows.map((r) => hover(r, "")),
+      hovertemplate: "%{text}"
+    }];
+  }
+  return {
+    data,
+    layout: themedLayout({
+      xaxis: { title: { text: xLabel }, automargin: true },
+      yaxis: { title: { text: yLabel } },
+      showlegend: !!(colorAes && colorType === "categorical"),
+      margin: { l: 70, r: 20, t: 10, b: 60 }
+    }),
+    warning: null
+  };
+}
+function buildLine(rows, spec, xLabel, yLabel) {
+  const { x, y, color: colorAes, group } = spec;
+  const splitBy = colorAes ?? group;
+  const xVal = (r) => asNum(r[x]) ?? asCat(r[x]);
+  const sortRows = (rs) => [...rs].sort((a, b) => {
+    const na = asNum(a[x]);
+    const nb = asNum(b[x]);
+    if (na != null && nb != null) return na - nb;
+    return asCat(a[x]).localeCompare(asCat(b[x]));
+  });
+  let data;
+  if (splitBy) {
+    const cats = categories(rows, splitBy);
+    data = cats.map((cat, i) => {
+      const sub = sortRows(rows.filter((r) => asCat(r[splitBy]) === cat));
+      const c = color(i);
+      return {
+        type: "scatter",
+        mode: "lines+markers",
+        name: cat,
+        x: sub.map(xVal),
+        y: sub.map((r) => asNum(r[y])),
+        text: sub.map((r) => String(r.__sample)),
+        line: { color: c, width: 2 },
+        marker: { color: c, size: 6 },
+        hovertemplate: `<b>%{text}</b><br>${xLabel}: %{x}<br>${yLabel}: %{y}<extra>${cat}</extra>`
+      };
+    });
+  } else {
+    const sub = sortRows(rows);
+    data = [{
+      type: "scatter",
+      mode: "lines+markers",
+      name: yLabel,
+      x: sub.map(xVal),
+      y: sub.map((r) => asNum(r[y])),
+      text: sub.map((r) => String(r.__sample)),
+      line: { color: COLORS.primary, width: 2 },
+      marker: { color: COLORS.primary, size: 6 },
+      hovertemplate: `<b>%{text}</b><br>${xLabel}: %{x}<br>${yLabel}: %{y}<extra></extra>`
+    }];
+  }
+  return {
+    data,
+    layout: themedLayout({
+      xaxis: { title: { text: xLabel }, automargin: true },
+      yaxis: { title: { text: yLabel } },
+      showlegend: !!splitBy,
+      margin: { l: 70, r: 20, t: 10, b: 60 }
+    }),
+    warning: null
+  };
+}
+function log10Ticks(minL, maxL) {
+  const lo = Math.floor(minL);
+  const hi = Math.ceil(maxL);
+  const tickvals = [];
+  const ticktext = [];
+  for (let e = lo; e <= hi; e++) {
+    const v = Math.pow(10, e);
+    tickvals.push(e);
+    ticktext.push(v >= 1 ? String(v) : v.toPrecision(1));
+  }
+  return { tickvals, ticktext };
+}
+function buildBoxViolin(rows, spec, xLabel, yLabel) {
+  const { x, y, color: colorAes, fill, geom } = spec;
+  const isViolin = geom === "violin";
+  const logY = spec.yTrans === "log";
+  const yValid = (r) => {
+    const v = asNum(r[y]);
+    return v != null && (!logY || v > 0);
+  };
+  const yVal = (r) => {
+    const v = asNum(r[y]);
+    return logY ? Math.log10(v) : v;
+  };
+  rows = rows.filter(yValid);
+  const base = (extra) => isViolin ? { type: "violin", points: "all", jitter: 0.3, pointpos: 0, meanline: { visible: true }, ...extra } : { type: "box", boxpoints: "all", jitter: 0.3, pointpos: 0, ...extra };
+  const fillCats = fill ? categories(rows, fill) : [];
+  const colorCats = colorAes ? categories(rows, colorAes) : [];
+  const splitFields = [...new Set([fill, colorAes].filter((f) => !!f))];
+  const dodge = splitFields.some((f) => f !== x);
+  const legendWorthy = splitFields.some((f) => f !== x);
+  const interiorFor = (r, lineCol) => fill ? color(fillCats.indexOf(asCat(r[fill]))) + "40" : colorAes ? lineCol + "1a" : COLORS.primary + "20";
+  const outlineFor = (r) => colorAes ? color(colorCats.indexOf(asCat(r[colorAes]))) : fill ? COLORS.onSurfaceVariant : COLORS.primary;
+  const yTok = logY ? "%{customdata}" : "%{y}";
+  let data;
+  if (splitFields.length === 0) {
+    const c = COLORS.primary;
+    data = [base({
+      name: yLabel,
+      y: rows.map(yVal),
+      x: x ? rows.map((r) => asCat(r[x])) : void 0,
+      text: rows.map((r) => String(r.__sample)),
+      customdata: rows.map((r) => asNum(r[y])),
+      marker: { color: c, size: 5, opacity: 0.7, line: { color: COLORS.primaryContainer, width: 1 } },
+      line: { color: c, width: 2 },
+      fillcolor: c + "20",
+      hovertemplate: `<b>%{text}</b><br>${yLabel}: ${yTok}<extra></extra>`
+    })];
+  } else {
+    const combos = /* @__PURE__ */ new Map();
+    for (const r of rows) {
+      const key = splitFields.map((f) => asCat(r[f])).join(" · ");
+      (combos.get(key) ?? combos.set(key, []).get(key)).push(r);
+    }
+    data = [...combos.entries()].map(([key, sub]) => {
+      const rep = sub[0];
+      const lineCol = outlineFor(rep);
+      return base({
+        name: key,
+        y: sub.map(yVal),
+        x: sub.map((r) => x ? asCat(r[x]) : key),
+        text: sub.map((r) => String(r.__sample)),
+        customdata: sub.map((r) => asNum(r[y])),
+        marker: { color: lineCol, size: 5, opacity: 0.8, line: { color: COLORS.surfaceContainerHigh, width: 1 } },
+        line: { color: lineCol, width: 2 },
+        fillcolor: interiorFor(rep, lineCol),
+        hovertemplate: `<b>%{text}</b><br>${yLabel}: ${yTok}<extra>${key}</extra>`
+      });
+    });
+  }
+  const yl = rows.map(yVal);
+  const yaxis = logY && yl.length ? { title: { text: `${yLabel} (log₁₀)` }, ...log10Ticks(Math.min(...yl), Math.max(...yl)) } : { title: { text: yLabel } };
+  return {
+    data,
+    layout: themedLayout({
+      ...isViolin ? { violinmode: dodge ? "group" : "overlay" } : { boxmode: dodge ? "group" : "overlay" },
+      xaxis: { title: { text: xLabel }, automargin: true },
+      yaxis,
+      showlegend: legendWorthy,
+      margin: { l: 70, r: 20, t: 10, b: 60 }
+    }),
+    warning: null
+  };
+}
+function kde(values) {
+  const v = values.filter((x) => Number.isFinite(x));
+  const n = v.length;
+  if (n < 2) return null;
+  const mean = v.reduce((a, b) => a + b, 0) / n;
+  const variance = v.reduce((a, b) => a + (b - mean) ** 2, 0) / n;
+  const sd = Math.sqrt(variance);
+  if (sd === 0) return null;
+  const h = 1.06 * sd * Math.pow(n, -1 / 5);
+  const lo = Math.min(...v) - 3 * h;
+  const hi = Math.max(...v) + 3 * h;
+  const steps = 128;
+  const gx = [];
+  const gy = [];
+  const norm = 1 / (n * h * Math.sqrt(2 * Math.PI));
+  for (let i = 0; i < steps; i++) {
+    const x = lo + (hi - lo) * i / (steps - 1);
+    let sum = 0;
+    for (const xi of v) {
+      const u = (x - xi) / h;
+      sum += Math.exp(-0.5 * u * u);
+    }
+    gx.push(x);
+    gy.push(norm * sum);
+  }
+  return { x: gx, y: gy };
+}
+function buildDensity(fields, rows, spec, xLabel) {
+  const { x, color: colorAes, fill } = spec;
+  if (typeOf(fields, x) !== "numeric") return empty("Density needs a numeric field on the X aesthetic.");
+  const fillCats = fill ? categories(rows, fill) : [];
+  const colorCats = colorAes ? categories(rows, colorAes) : [];
+  const splitFields = [...new Set([fill, colorAes].filter((f) => !!f))];
+  const trace = (name, sub, lineCol, areaCol) => {
+    const vals = sub.map((r) => asNum(r[x])).filter((n) => n != null);
+    const d = kde(vals);
+    if (!d) return null;
+    return {
+      type: "scatter",
+      mode: "lines",
+      name,
+      showlegend: splitFields.length > 0,
+      x: d.x,
+      y: d.y,
+      line: { color: lineCol, width: 2 },
+      fill: "tozeroy",
+      fillcolor: areaCol + "25",
+      hovertemplate: `${xLabel}: %{x:.3f}<br>density: %{y:.3f}<extra>${name}</extra>`
+    };
+  };
+  let data;
+  if (splitFields.length === 0) {
+    const t = trace(xLabel, rows, COLORS.primary, COLORS.primary);
+    data = t ? [t] : [];
+  } else {
+    const combos = /* @__PURE__ */ new Map();
+    for (const r of rows) {
+      const key = splitFields.map((f) => asCat(r[f])).join(" · ");
+      (combos.get(key) ?? combos.set(key, []).get(key)).push(r);
+    }
+    data = [...combos.entries()].map(([key, sub]) => {
+      const rep = sub[0];
+      const lineCol = colorAes ? color(colorCats.indexOf(asCat(rep[colorAes]))) : COLORS.primary;
+      const areaCol = fill ? color(fillCats.indexOf(asCat(rep[fill]))) : lineCol;
+      return trace(key, sub, lineCol, areaCol);
+    }).filter((t) => t != null);
+  }
+  if (data.length === 0) return empty("Not enough numeric values to estimate a density.");
+  return {
+    data,
+    layout: themedLayout({
+      xaxis: { title: { text: xLabel }, automargin: true },
+      yaxis: { title: { text: "Density" } },
+      showlegend: splitFields.length > 0,
+      margin: { l: 70, r: 20, t: 10, b: 60 }
+    }),
+    warning: null
+  };
+}
+function fmt(v) {
+  if (v == null || v === "") return "—";
+  if (typeof v === "number") return Number.isInteger(v) ? String(v) : v.toFixed(3);
+  return String(v);
+}
+function CustomPlot($$renderer, $$props) {
+  $$renderer.component(($$renderer2) => {
+    let { data, spec } = $$props;
+    const table = derived(() => buildFeatureTable(data));
+    const result = derived(() => buildCustomTraces(table(), spec));
+    const BASE_H = 360;
+    if (result().warning) {
+      $$renderer2.push("<!--[0-->");
+      $$renderer2.push(`<p class="text-on-surface-variant text-sm p-8 text-center italic svelte-8jvjki">${escape_html(result().warning)}</p>`);
+    } else if (result().data.length === 0) {
+      $$renderer2.push("<!--[1-->");
+      $$renderer2.push(`<p class="text-on-surface-variant text-sm p-8 text-center italic svelte-8jvjki">Nothing to plot for the current mapping.</p>`);
+    } else {
+      $$renderer2.push("<!--[-1-->");
+      $$renderer2.push(`<div>`);
+      PlotlyChart($$renderer2, {
+        data: result().data,
+        layout: result().layout,
+        height: BASE_H,
+        class: "w-full"
+      });
+      $$renderer2.push(`<!----> <p class="text-[11px] text-on-surface-variant mt-1 italic svelte-8jvjki">One point per sample, built from metadata columns and per-sample diversity / QC features.</p></div>`);
+    }
+    $$renderer2.push(`<!--]-->`);
+  });
+}
 function TaxonMultiSelect($$renderer, $$props) {
   $$renderer.component(($$renderer2) => {
     let {
@@ -2177,6 +2697,32 @@ function PlotParamsPanel($$renderer, $$props) {
     })());
     const metricEntries = derived(() => Object.entries(ALPHA_METRIC_LABELS).filter(([k]) => isRawCounts() || k !== "chao1"));
     const metricValue = derived(() => !isRawCounts() && selectedMetric() === "chao1" ? "shannon" : selectedMetric());
+    const customFields = derived(() => store2.phyloseqData ? featureFields(store2.phyloseqData) : []);
+    const geom = derived(() => p().geom ?? "point");
+    const aes = derived(() => p().aes ?? {});
+    const AES_LABELS = {
+      x: "X",
+      y: "Y",
+      color: "Color",
+      fill: "Fill",
+      shape: "Shape (pch)",
+      size: "Size",
+      group: "Group"
+    };
+    function allowedTypes(a) {
+      if (a === "size") return ["numeric"];
+      if (a === "shape" || a === "fill" || a === "group") return ["categorical"];
+      if (a === "y" && (geom() === "boxplot" || geom() === "violin")) return ["numeric"];
+      if (a === "x" && geom() === "density") return ["numeric"];
+      return void 0;
+    }
+    function fieldsFor(a) {
+      const allow = allowedTypes(a);
+      return allow ? customFields().filter((f) => allow.includes(f.type)) : customFields();
+    }
+    function setAes(a, value) {
+      set({ aes: { ...aes(), [a]: value } });
+    }
     $$renderer2.push(`<div class="params-panel grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4 p-4 mb-4 bg-surface-container-low rounded-lg border border-outline-variant/20 svelte-dmhdz7">`);
     if (!meta().da) {
       $$renderer2.push("<!--[0-->");
@@ -2206,6 +2752,120 @@ function PlotParamsPanel($$renderer, $$props) {
       $$renderer2.push("<!--[-1-->");
     }
     $$renderer2.push(`<!--]--> `);
+    if (meta().custom) {
+      $$renderer2.push("<!--[0-->");
+      $$renderer2.push(`<div class="field sm:col-span-2 svelte-dmhdz7"><label${attr("for", `geom-${stringify(block.id)}`)} class="svelte-dmhdz7">Geom</label> `);
+      $$renderer2.select(
+        {
+          id: `geom-${stringify(block.id)}`,
+          class: "select-field",
+          value: geom(),
+          onchange: (e) => set({ geom: e.target.value })
+        },
+        ($$renderer3) => {
+          $$renderer3.push(`<!--[-->`);
+          const each_array_1 = ensure_array_like(Object.entries(GEOM_LABELS));
+          for (let $$index_1 = 0, $$length = each_array_1.length; $$index_1 < $$length; $$index_1++) {
+            let [key, label] = each_array_1[$$index_1];
+            $$renderer3.option({ value: key }, ($$renderer4) => {
+              $$renderer4.push(`${escape_html(label)}`);
+            });
+          }
+          $$renderer3.push(`<!--]-->`);
+        }
+      );
+      $$renderer2.push(`</div> `);
+      if (customFields().length === 0) {
+        $$renderer2.push("<!--[0-->");
+        $$renderer2.push(`<p class="hint sm:col-span-2 svelte-dmhdz7">No dataset loaded — aesthetics become available once data is imported.</p>`);
+      } else {
+        $$renderer2.push("<!--[-1-->");
+        $$renderer2.push(`<!--[-->`);
+        const each_array_2 = ensure_array_like(GEOM_AES[geom()]);
+        for (let $$index_3 = 0, $$length = each_array_2.length; $$index_3 < $$length; $$index_3++) {
+          let a = each_array_2[$$index_3];
+          $$renderer2.push(`<div class="field svelte-dmhdz7"><label${attr("for", `aes-${stringify(a)}-${stringify(block.id)}`)} class="svelte-dmhdz7">${escape_html(AES_LABELS[a])}</label> `);
+          $$renderer2.select(
+            {
+              id: `aes-${stringify(a)}-${stringify(block.id)}`,
+              class: "select-field",
+              value: aes()[a] ?? "",
+              onchange: (e) => setAes(a, e.target.value || null)
+            },
+            ($$renderer3) => {
+              $$renderer3.option({ value: "" }, ($$renderer4) => {
+                $$renderer4.push(`None`);
+              });
+              $$renderer3.push(`<!--[-->`);
+              const each_array_3 = ensure_array_like(fieldsFor(a));
+              for (let $$index_2 = 0, $$length2 = each_array_3.length; $$index_2 < $$length2; $$index_2++) {
+                let f = each_array_3[$$index_2];
+                $$renderer3.option({ value: f.key }, ($$renderer4) => {
+                  $$renderer4.push(`${escape_html(f.label)}`);
+                });
+              }
+              $$renderer3.push(`<!--]-->`);
+            }
+          );
+          $$renderer2.push(`</div>`);
+        }
+        $$renderer2.push(`<!--]--> `);
+        if (GEOM_AES[geom()].includes("y")) {
+          $$renderer2.push("<!--[0-->");
+          $$renderer2.push(`<div class="field svelte-dmhdz7"><label${attr("for", `ytrans-${stringify(block.id)}`)} class="svelte-dmhdz7">Y axis scale</label> `);
+          $$renderer2.select(
+            {
+              id: `ytrans-${stringify(block.id)}`,
+              class: "select-field",
+              value: p().yTrans ?? "linear",
+              onchange: (e) => set({ yTrans: e.target.value })
+            },
+            ($$renderer3) => {
+              $$renderer3.option({ value: "linear" }, ($$renderer4) => {
+                $$renderer4.push(`Linear`);
+              });
+              $$renderer3.option({ value: "log" }, ($$renderer4) => {
+                $$renderer4.push(`Log₁₀`);
+              });
+              $$renderer3.option({ value: "reverse" }, ($$renderer4) => {
+                $$renderer4.push(`Reversed`);
+              });
+            }
+          );
+          $$renderer2.push(`</div>`);
+        } else {
+          $$renderer2.push("<!--[-1-->");
+        }
+        $$renderer2.push(`<!--]--> <div class="field svelte-dmhdz7"><label${attr("for", `legend-${stringify(block.id)}`)} class="svelte-dmhdz7">Legend position</label> `);
+        $$renderer2.select(
+          {
+            id: `legend-${stringify(block.id)}`,
+            class: "select-field",
+            value: p().legendPos ?? "bottom",
+            onchange: (e) => set({ legendPos: e.target.value })
+          },
+          ($$renderer3) => {
+            $$renderer3.option({ value: "bottom" }, ($$renderer4) => {
+              $$renderer4.push(`Bottom`);
+            });
+            $$renderer3.option({ value: "right" }, ($$renderer4) => {
+              $$renderer4.push(`Right`);
+            });
+            $$renderer3.option({ value: "top" }, ($$renderer4) => {
+              $$renderer4.push(`Top`);
+            });
+            $$renderer3.option({ value: "hidden" }, ($$renderer4) => {
+              $$renderer4.push(`Hidden`);
+            });
+          }
+        );
+        $$renderer2.push(`</div>`);
+      }
+      $$renderer2.push(`<!--]-->`);
+    } else {
+      $$renderer2.push("<!--[-1-->");
+    }
+    $$renderer2.push(`<!--]--> `);
     if (meta().groupBy) {
       $$renderer2.push("<!--[0-->");
       $$renderer2.push(`<div class="field svelte-dmhdz7"><label${attr("for", `grp-${stringify(block.id)}`)} class="svelte-dmhdz7">Group / color by</label> `);
@@ -2221,9 +2881,9 @@ function PlotParamsPanel($$renderer, $$props) {
             $$renderer4.push(`None (all samples)`);
           });
           $$renderer3.push(`<!--[-->`);
-          const each_array_1 = ensure_array_like(store2.metadataColumns);
-          for (let $$index_1 = 0, $$length = each_array_1.length; $$index_1 < $$length; $$index_1++) {
-            let col = each_array_1[$$index_1];
+          const each_array_4 = ensure_array_like(store2.metadataColumns);
+          for (let $$index_4 = 0, $$length = each_array_4.length; $$index_4 < $$length; $$index_4++) {
+            let col = each_array_4[$$index_4];
             $$renderer3.option({ value: col }, ($$renderer4) => {
               $$renderer4.push(`${escape_html(col)}`);
             });
@@ -2251,9 +2911,9 @@ function PlotParamsPanel($$renderer, $$props) {
             $$renderer4.push(`OTU / ASV (no aggregation)`);
           });
           $$renderer3.push(`<!--[-->`);
-          const each_array_2 = ensure_array_like(store2.taxonomyRanks);
-          for (let $$index_2 = 0, $$length = each_array_2.length; $$index_2 < $$length; $$index_2++) {
-            let rank = each_array_2[$$index_2];
+          const each_array_5 = ensure_array_like(store2.taxonomyRanks);
+          for (let $$index_5 = 0, $$length = each_array_5.length; $$index_5 < $$length; $$index_5++) {
+            let rank = each_array_5[$$index_5];
             $$renderer3.option({ value: rank }, ($$renderer4) => {
               $$renderer4.push(`${escape_html(rank)}`);
             });
@@ -2278,9 +2938,9 @@ function PlotParamsPanel($$renderer, $$props) {
         },
         ($$renderer3) => {
           $$renderer3.push(`<!--[-->`);
-          const each_array_3 = ensure_array_like(normEntries());
-          for (let $$index_3 = 0, $$length = each_array_3.length; $$index_3 < $$length; $$index_3++) {
-            let [key, label] = each_array_3[$$index_3];
+          const each_array_6 = ensure_array_like(normEntries());
+          for (let $$index_6 = 0, $$length = each_array_6.length; $$index_6 < $$length; $$index_6++) {
+            let [key, label] = each_array_6[$$index_6];
             $$renderer3.option({ value: key }, ($$renderer4) => {
               $$renderer4.push(`${escape_html(label)}`);
             });
@@ -2312,9 +2972,9 @@ function PlotParamsPanel($$renderer, $$props) {
         },
         ($$renderer3) => {
           $$renderer3.push(`<!--[-->`);
-          const each_array_4 = ensure_array_like(Object.entries(DISTANCE_LABELS));
-          for (let $$index_4 = 0, $$length = each_array_4.length; $$index_4 < $$length; $$index_4++) {
-            let [key, label] = each_array_4[$$index_4];
+          const each_array_7 = ensure_array_like(Object.entries(DISTANCE_LABELS));
+          for (let $$index_7 = 0, $$length = each_array_7.length; $$index_7 < $$length; $$index_7++) {
+            let [key, label] = each_array_7[$$index_7];
             $$renderer3.option({ value: key }, ($$renderer4) => {
               $$renderer4.push(`${escape_html(label)}`);
             });
@@ -2398,9 +3058,9 @@ function PlotParamsPanel($$renderer, $$props) {
         },
         ($$renderer3) => {
           $$renderer3.push(`<!--[-->`);
-          const each_array_5 = ensure_array_like(metricEntries());
-          for (let $$index_5 = 0, $$length = each_array_5.length; $$index_5 < $$length; $$index_5++) {
-            let [key, label] = each_array_5[$$index_5];
+          const each_array_8 = ensure_array_like(metricEntries());
+          for (let $$index_8 = 0, $$length = each_array_8.length; $$index_8 < $$length; $$index_8++) {
+            let [key, label] = each_array_8[$$index_8];
             $$renderer3.option({ value: key }, ($$renderer4) => {
               $$renderer4.push(`${escape_html(label)}`);
             });
@@ -2448,9 +3108,9 @@ function PlotParamsPanel($$renderer, $$props) {
           $$renderer4.push(`None (all samples)`);
         });
         $$renderer3.push(`<!--[-->`);
-        const each_array_6 = ensure_array_like(store2.sampleFilters);
-        for (let $$index_6 = 0, $$length = each_array_6.length; $$index_6 < $$length; $$index_6++) {
-          let f = each_array_6[$$index_6];
+        const each_array_9 = ensure_array_like(store2.sampleFilters);
+        for (let $$index_9 = 0, $$length = each_array_9.length; $$index_9 < $$length; $$index_9++) {
+          let f = each_array_9[$$index_9];
           $$renderer3.option({ value: f.id }, ($$renderer4) => {
             $$renderer4.push(`${escape_html(f.name)}`);
           });
@@ -2471,9 +3131,9 @@ function PlotParamsPanel($$renderer, $$props) {
           $$renderer4.push(`None (all taxa)`);
         });
         $$renderer3.push(`<!--[-->`);
-        const each_array_7 = ensure_array_like(store2.taxonFilters);
-        for (let $$index_7 = 0, $$length = each_array_7.length; $$index_7 < $$length; $$index_7++) {
-          let f = each_array_7[$$index_7];
+        const each_array_10 = ensure_array_like(store2.taxonFilters);
+        for (let $$index_10 = 0, $$length = each_array_10.length; $$index_10 < $$length; $$index_10++) {
+          let f = each_array_10[$$index_10];
           $$renderer3.option({ value: f.id }, ($$renderer4) => {
             $$renderer4.push(`${escape_html(f.name)}`);
           });
@@ -2488,6 +3148,7 @@ function PlotBlockView($$renderer, $$props) {
   $$renderer.component(($$renderer2) => {
     let { block, store: store2, showParams } = $$props;
     const meta = derived(() => PLOT_META[block.plotType]);
+    const onScale = (s) => store2.updatePlotParams(block.id, { plotScale: s });
     const input = derived(() => store2.isAutoApply(block) ? store2.blockInput(block) : store2.appliedInputs[block.id] != null ? JSON.parse(store2.appliedInputs[block.id]) : store2.blockInput(block));
     const params = derived(() => input().params);
     const usesSyncView = derived(() => block.plotType !== "taxonomic-barplot" && block.plotType !== "differential-abundance");
@@ -2520,6 +3181,18 @@ function PlotBlockView($$renderer, $$props) {
       if (normalization === "clr") normalization = "none";
       return { metrics, groupBy: params().groupBy ?? null, normalization };
     })());
+    const customSpec = derived(() => ({
+      geom: params().geom ?? "point",
+      x: params().aes?.x ?? null,
+      y: params().aes?.y ?? null,
+      color: params().aes?.color ?? null,
+      fill: params().aes?.fill ?? null,
+      shape: params().aes?.shape ?? null,
+      size: params().aes?.size ?? null,
+      group: params().aes?.group ?? null,
+      yTrans: params().yTrans ?? "linear",
+      legendPos: params().legendPos ?? "bottom"
+    }));
     const qcMetrics = derived(() => view() && (block.plotType === "sequencing-depth" || block.plotType === "observed-taxa") ? computeSampleQC(view()) : []);
     const alphaResults = derived(() => view() && block.plotType === "alpha-diversity" ? computeAlphaDiversity(view(), alphaParams()) : []);
     let daResult = null;
@@ -2589,37 +3262,70 @@ function PlotBlockView($$renderer, $$props) {
       $$renderer2.push(`<p class="text-on-surface-variant text-sm p-4 text-center italic svelte-tuigo7">No samples match the current filters.</p>`);
     } else if (block.plotType === "sequencing-depth") {
       $$renderer2.push("<!--[4-->");
-      SequencingDepthPlot($$renderer2, { qcMetrics: qcMetrics(), isRawCounts: view().isRawCounts });
+      ResizablePlot($$renderer2, {
+        scale: params().plotScale ?? 1,
+        onScaleChange: onScale,
+        children: ($$renderer3) => {
+          SequencingDepthPlot($$renderer3, { qcMetrics: qcMetrics(), isRawCounts: view().isRawCounts });
+        }
+      });
     } else if (block.plotType === "observed-taxa") {
       $$renderer2.push("<!--[5-->");
-      ObservedTaxaPlot($$renderer2, {
-        qcMetrics: qcMetrics(),
-        groupBy: params().groupBy,
-        phyloseqData: view(),
-        chartStyle: params().chartStyle ?? "bar",
-        sortByGroup: params().sortByGroup ?? false
+      ResizablePlot($$renderer2, {
+        scale: params().plotScale ?? 1,
+        onScaleChange: onScale,
+        children: ($$renderer3) => {
+          ObservedTaxaPlot($$renderer3, {
+            qcMetrics: qcMetrics(),
+            groupBy: params().groupBy,
+            phyloseqData: view(),
+            chartStyle: params().chartStyle ?? "bar",
+            sortByGroup: params().sortByGroup ?? false
+          });
+        }
       });
     } else if (block.plotType === "abundance-plot") {
       $$renderer2.push("<!--[6-->");
-      AbundancePlot($$renderer2, {
-        data: view(),
-        groupBy: params().groupBy,
-        taxon: params().taxon,
-        showViolin: params().showViolin ?? false,
-        logScale: params().logScale ?? false,
-        excludeAbsent: params().excludeAbsent ?? false,
-        da: daResult,
-        daComputing
+      ResizablePlot($$renderer2, {
+        scale: params().plotScale ?? 1,
+        onScaleChange: onScale,
+        children: ($$renderer3) => {
+          AbundancePlot($$renderer3, {
+            data: view(),
+            groupBy: params().groupBy,
+            taxon: params().taxon,
+            showViolin: params().showViolin ?? false,
+            logScale: params().logScale ?? false,
+            excludeAbsent: params().excludeAbsent ?? false,
+            da: daResult,
+            daComputing
+          });
+        }
+      });
+    } else if (block.plotType === "custom") {
+      $$renderer2.push("<!--[7-->");
+      ResizablePlot($$renderer2, {
+        scale: params().plotScale ?? 1,
+        onScaleChange: onScale,
+        children: ($$renderer3) => {
+          CustomPlot($$renderer3, { data: view(), spec: customSpec() });
+        }
       });
     } else if (block.plotType === "alpha-diversity") {
-      $$renderer2.push("<!--[7-->");
-      AlphaDiversity($$renderer2, {
-        results: alphaResults(),
-        params: alphaParams(),
-        phyloseqData: view()
+      $$renderer2.push("<!--[8-->");
+      ResizablePlot($$renderer2, {
+        scale: params().plotScale ?? 1,
+        onScaleChange: onScale,
+        children: ($$renderer3) => {
+          AlphaDiversity($$renderer3, {
+            results: alphaResults(),
+            params: alphaParams(),
+            phyloseqData: view()
+          });
+        }
       });
     } else if (block.plotType === "beta-diversity") {
-      $$renderer2.push("<!--[8-->");
+      $$renderer2.push("<!--[9-->");
       {
         $$renderer2.push("<!--[-1-->");
         $$renderer2.push(`<p class="text-on-surface-variant text-sm p-4 text-center italic svelte-tuigo7">Beta diversity needs at least 3 samples after filtering.</p>`);

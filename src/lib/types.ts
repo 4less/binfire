@@ -197,7 +197,28 @@ export type PlotType =
   | 'alpha-diversity'
   | 'beta-diversity'
   | 'abundance-plot'
-  | 'differential-abundance';
+  | 'differential-abundance'
+  | 'custom';
+
+/** Custom-plot geoms (ggplot2 grammar). */
+export type Geom = 'point' | 'line' | 'boxplot' | 'violin' | 'density';
+
+/** Axis scale transform (ggplot: scale_*_log10 / scale_*_reverse). */
+export type AxisTransform = 'linear' | 'log' | 'reverse';
+
+/** Where the legend sits (bottom by default so it clears the plot toolbar). */
+export type LegendPos = 'bottom' | 'right' | 'top' | 'hidden';
+
+/** Custom-plot aesthetic mapping: each aesthetic → a dataset field key (or null). */
+export interface PlotAes {
+  x?: string | null;
+  y?: string | null;
+  color?: string | null;
+  fill?: string | null;
+  shape?: string | null;
+  size?: string | null;
+  group?: string | null;
+}
 
 /** Per-block plot parameters. Only the keys relevant to `plotType` are used. */
 export interface PlotParams {
@@ -237,6 +258,16 @@ export interface PlotParams {
   excludeAbsent?: boolean;
   /** Abundance plot: annotate the taxon with a CLR + Wilcoxon/Kruskal-Wallis (BH-FDR) test. */
   diffAbundance?: boolean;
+  /** Custom plot: chosen geom (ggplot-style). */
+  geom?: Geom;
+  /** Custom plot: aesthetic → field mapping. */
+  aes?: PlotAes;
+  /** Custom plot: Y-axis scale transform. */
+  yTrans?: AxisTransform;
+  /** Custom plot: legend placement. */
+  legendPos?: LegendPos;
+  /** Plot height scale (1 = intrinsic). Set by dragging the plot's bottom edge. */
+  plotScale?: number;
   /** Id of a saved sample filter, or null = all samples. */
   sampleFilter?: string | null;
   /** Id of a saved taxon filter, or null = all taxa. */

@@ -2,6 +2,7 @@
   import { onMount, onDestroy } from 'svelte';
   import type { Data, Layout, Config } from 'plotly.js';
   import { BASE_CONFIG } from '../plotTheme.js';
+  import { getPlotScaleCtx } from './ResizablePlot.svelte';
 
   interface Props {
     data: Data[];
@@ -12,6 +13,12 @@
   }
 
   let { data, layout = {}, config = {}, class: className = '', height = 320 }: Props = $props();
+
+  // Effective height = intrinsic height × the scale broadcast by an enclosing
+  // ResizablePlot (1 when unwrapped). Lets a single bottom handle resize every
+  // chart in a block uniformly, including multi-chart plots.
+  const scaleCtx = getPlotScaleCtx();
+  const effHeight = $derived(Math.round(height * (scaleCtx?.get() ?? 1)));
 
   let container: HTMLDivElement;
   let Plotly: typeof import('plotly.js') | null = null;
@@ -58,6 +65,15 @@
       renderPlot();
     }
   });
+
+  // Resize the Plotly canvas when the container height changes. `react()` keeps
+  // the previous size, so a height change needs an explicit re-measure.
+  $effect(() => {
+    const _h = effHeight;
+    if (container && plotInitialized && Plotly) {
+      Plotly.Plots.resize(container);
+    }
+  });
 </script>
 
-<div bind:this={container} class={className} style:height="{height}px"></div>
+<div bind:this={container} class={className} style:height="{effHeight}px"></div>

@@ -1,7 +1,8 @@
 <script lang="ts">
-  import type { PlotBlock, NormalizationMethod, RankLevel } from '$lib/types.js';
+  import type { PlotBlock, NormalizationMethod, RankLevel, Geom, PlotAes, AxisTransform, LegendPos } from '$lib/types.js';
   import type { AppStore } from '$lib/store.svelte.js';
   import { PLOT_META, NORMALIZATION_LABELS, DISTANCE_LABELS, ALPHA_METRIC_LABELS, ALPHA_NORMALIZATION_EFFECTS } from './blockMeta.js';
+  import { featureFields, GEOM_AES, GEOM_LABELS, type FieldType } from './customPlot.js';
   import TaxonMultiSelect from './TaxonMultiSelect.svelte';
 
   interface Props {
@@ -63,6 +64,31 @@
     Object.entries(ALPHA_METRIC_LABELS).filter(([k]) => isRawCounts || k !== 'chao1')
   );
   const metricValue = $derived(!isRawCounts && selectedMetric === 'chao1' ? 'shannon' : selectedMetric);
+
+  // ─── Custom plot: ggplot-style geom + aesthetic mapping ───────────────────────
+  const customFields = $derived(store.phyloseqData ? featureFields(store.phyloseqData) : []);
+  const geom = $derived((p.geom ?? 'point') as Geom);
+  const aes = $derived((p.aes ?? {}) as PlotAes);
+
+  type AesKey = keyof PlotAes;
+  const AES_LABELS: Record<AesKey, string> = {
+    x: 'X', y: 'Y', color: 'Color', fill: 'Fill', shape: 'Shape (pch)', size: 'Size', group: 'Group'
+  };
+  /** Which field types an aesthetic accepts; undefined = any. */
+  function allowedTypes(a: AesKey): FieldType[] | undefined {
+    if (a === 'size') return ['numeric'];
+    if (a === 'shape' || a === 'fill' || a === 'group') return ['categorical'];
+    if (a === 'y' && (geom === 'boxplot' || geom === 'violin')) return ['numeric'];
+    if (a === 'x' && geom === 'density') return ['numeric'];
+    return undefined;
+  }
+  function fieldsFor(a: AesKey) {
+    const allow = allowedTypes(a);
+    return allow ? customFields.filter(f => allow.includes(f.type)) : customFields;
+  }
+  function setAes(a: AesKey, value: string | null) {
+    set({ aes: { ...aes, [a]: value } });
+  }
 </script>
 
 <div class="params-panel grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4 p-4 mb-4
@@ -111,6 +137,59 @@
         value={p.topN ?? 20}
         oninput={(e) => set({ topN: Math.max(5, Number((e.target as HTMLInputElement).value) || 20) })} />
     </div>
+  {/if}
+
+  {#if meta.custom}
+    <div class="field sm:col-span-2">
+      <label for="geom-{block.id}">Geom</label>
+      <select id="geom-{block.id}" class="select-field"
+        value={geom}
+        onchange={(e) => set({ geom: (e.target as HTMLSelectElement).value as Geom })}>
+        {#each Object.entries(GEOM_LABELS) as [key, label]}<option value={key}>{label}</option>{/each}
+      </select>
+    </div>
+
+    {#if customFields.length === 0}
+      <p class="hint sm:col-span-2">No dataset loaded — aesthetics become available once data is imported.</p>
+    {:else}
+      {#each GEOM_AES[geom] as a}
+        <div class="field">
+          <label for="aes-{a}-{block.id}">{AES_LABELS[a]}</label>
+          <select id="aes-{a}-{block.id}" class="select-field"
+            value={aes[a] ?? ''}
+            onchange={(e) => setAes(a, (e.target as HTMLSelectElement).value || null)}>
+            <option value="">None</option>
+            {#each fieldsFor(a) as f}<option value={f.key}>{f.label}</option>{/each}
+          </select>
+        </div>
+      {/each}
+
+      {#if GEOM_AES[geom].includes('y')}
+        <div class="field">
+          <label for="ytrans-{block.id}">Y axis scale</label>
+          <select id="ytrans-{block.id}" class="select-field"
+            value={p.yTrans ?? 'linear'}
+            onchange={(e) => set({ yTrans: (e.target as HTMLSelectElement).value as AxisTransform })}>
+            <option value="linear">Linear</option>
+            <option value="log">Log₁₀</option>
+            <option value="reverse">Reversed</option>
+          </select>
+        </div>
+      {/if}
+
+      <div class="field">
+        <label for="legend-{block.id}">Legend position</label>
+        <select id="legend-{block.id}" class="select-field"
+          value={p.legendPos ?? 'bottom'}
+          onchange={(e) => set({ legendPos: (e.target as HTMLSelectElement).value as LegendPos })}>
+          <option value="bottom">Bottom</option>
+          <option value="right">Right</option>
+          <option value="top">Top</option>
+          <option value="hidden">Hidden</option>
+        </select>
+      </div>
+
+    {/if}
   {/if}
 
   {#if meta.groupBy}

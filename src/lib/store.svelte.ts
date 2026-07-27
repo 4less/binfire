@@ -53,6 +53,8 @@ function defaultPlotParams(plotType: PlotType): PlotParams {
       return { ...base, rankLevel: null, taxon: null, showViolin: false, logScale: false, excludeAbsent: false, diffAbundance: true };
     case 'differential-abundance':
       return { ...base, ranks: [], topN: 20 };
+    case 'custom':
+      return { ...base, geom: 'point', aes: { x: null, y: null, color: null, fill: null, shape: null, size: null, group: null }, yTrans: 'linear', legendPos: 'bottom' };
     case 'sequencing-depth':
     default:
       return base;

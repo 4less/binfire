@@ -21,6 +21,8 @@ export interface PlotTypeMeta {
   abundance?: boolean;
   /** Differential-abundance module: multi-rank picker + run-to-queue, no live plot. */
   da?: boolean;
+  /** Custom plot: ggplot-style geom + aesthetic mapping panel. */
+  custom?: boolean;
 }
 
 export const PLOT_TYPES: PlotTypeMeta[] = [
@@ -72,6 +74,13 @@ export const PLOT_TYPES: PlotTypeMeta[] = [
     icon: 'science',
     desc: 'Test every taxon across groups at one or more ranks (CLR · Wilcoxon / Kruskal–Wallis, BH-FDR).',
     rank: false, groupBy: true, normalization: false, metrics: false, distance: false, topN: false, focus: false, da: true
+  },
+  {
+    type: 'custom',
+    label: 'Custom Plot',
+    icon: 'tune',
+    desc: 'Build a plot from the dataset: pick a geom and map columns to aesthetics (ggplot-style).',
+    rank: false, groupBy: false, normalization: false, metrics: false, distance: false, topN: false, focus: false, custom: true
   }
 ];
 

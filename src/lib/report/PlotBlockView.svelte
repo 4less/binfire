@@ -13,6 +13,9 @@
   import AbundancePlot from '$lib/plots/AbundancePlot.svelte';
   import TaxonomicBarplot from './TaxonomicBarplot.svelte';
   import DifferentialAbundanceModule from './DifferentialAbundanceModule.svelte';
+  import CustomPlot from './CustomPlot.svelte';
+  import type { CustomPlotSpec } from './customPlot.js';
+  import ResizablePlot from '$lib/plots/ResizablePlot.svelte';
   import PlotParamsPanel from './PlotParamsPanel.svelte';
 
   interface Props {
@@ -24,6 +27,9 @@
   let { block, store, showParams }: Props = $props();
 
   const meta = $derived(PLOT_META[block.plotType]);
+
+  /** Persist a new height scale after the user drags a plot's bottom edge. */
+  const onScale = (s: number) => store.updatePlotParams(block.id, { plotScale: s });
 
   /**
    * The committed computation input. In auto-apply mode this tracks the live
@@ -110,6 +116,19 @@
       ? 'none'
       : (params.normalization ?? 'none'),
     nAxes: params.nAxes ?? 3
+  });
+
+  const customSpec = $derived<CustomPlotSpec>({
+    geom: params.geom ?? 'point',
+    x: params.aes?.x ?? null,
+    y: params.aes?.y ?? null,
+    color: params.aes?.color ?? null,
+    fill: params.aes?.fill ?? null,
+    shape: params.aes?.shape ?? null,
+    size: params.aes?.size ?? null,
+    group: params.aes?.group ?? null,
+    yTrans: params.yTrans ?? 'linear',
+    legendPos: params.legendPos ?? 'bottom'
   });
 
   const qcMetrics = $derived(view && (block.plotType === 'sequencing-depth' || block.plotType === 'observed-taxa') ? computeSampleQC(view) : []);
@@ -265,7 +284,9 @@
         {#if barplotComputing}
           <div class="compute-overlay"><span class="material-symbols-outlined animate-spin text-tertiary">progress_activity</span> Recomputing…</div>
         {/if}
-        <TaxonomicBarplot result={barplotResult} groupBy={params.groupBy} />
+        <ResizablePlot scale={params.plotScale ?? 1} onScaleChange={onScale}>
+          <TaxonomicBarplot result={barplotResult} groupBy={params.groupBy} />
+        </ResizablePlot>
       </div>
     {:else if barplotComputing}
       <div class="flex items-center justify-center gap-2 p-10 text-on-surface-variant text-sm">
@@ -285,24 +306,38 @@
   {:else if view.nSamples === 0}
     <p class="text-on-surface-variant text-sm p-4 text-center italic">No samples match the current filters.</p>
   {:else if block.plotType === 'sequencing-depth'}
-    <SequencingDepthPlot {qcMetrics} isRawCounts={view.isRawCounts} />
+    <ResizablePlot scale={params.plotScale ?? 1} onScaleChange={onScale}>
+      <SequencingDepthPlot {qcMetrics} isRawCounts={view.isRawCounts} />
+    </ResizablePlot>
   {:else if block.plotType === 'observed-taxa'}
-    <ObservedTaxaPlot {qcMetrics} groupBy={params.groupBy} phyloseqData={view}
-      chartStyle={params.chartStyle ?? 'bar'} sortByGroup={params.sortByGroup ?? false} />
+    <ResizablePlot scale={params.plotScale ?? 1} onScaleChange={onScale}>
+      <ObservedTaxaPlot {qcMetrics} groupBy={params.groupBy} phyloseqData={view}
+        chartStyle={params.chartStyle ?? 'bar'} sortByGroup={params.sortByGroup ?? false} />
+    </ResizablePlot>
   {:else if block.plotType === 'abundance-plot'}
-    <AbundancePlot data={view} groupBy={params.groupBy} taxon={params.taxon}
-      showViolin={params.showViolin ?? false} logScale={params.logScale ?? false}
-      excludeAbsent={params.excludeAbsent ?? false}
-      da={daResult} daComputing={daComputing} />
+    <ResizablePlot scale={params.plotScale ?? 1} onScaleChange={onScale}>
+      <AbundancePlot data={view} groupBy={params.groupBy} taxon={params.taxon}
+        showViolin={params.showViolin ?? false} logScale={params.logScale ?? false}
+        excludeAbsent={params.excludeAbsent ?? false}
+        da={daResult} daComputing={daComputing} />
+    </ResizablePlot>
+  {:else if block.plotType === 'custom'}
+    <ResizablePlot scale={params.plotScale ?? 1} onScaleChange={onScale}>
+      <CustomPlot data={view} spec={customSpec} />
+    </ResizablePlot>
   {:else if block.plotType === 'alpha-diversity'}
-    <AlphaDiversity results={alphaResults} params={alphaParams} phyloseqData={view} />
+    <ResizablePlot scale={params.plotScale ?? 1} onScaleChange={onScale}>
+      <AlphaDiversity results={alphaResults} params={alphaParams} phyloseqData={view} />
+    </ResizablePlot>
   {:else if block.plotType === 'beta-diversity'}
     {#if betaResult}
       <div class="relative">
         {#if betaComputing}
           <div class="compute-overlay"><span class="material-symbols-outlined animate-spin text-tertiary">progress_activity</span> Recomputing…</div>
         {/if}
-        <BetaDiversity pcoaResult={betaResult.pcoaResult} distanceMatrix={betaResult.distanceMatrix} params={betaParams} phyloseqData={view} />
+        <ResizablePlot scale={params.plotScale ?? 1} onScaleChange={onScale}>
+          <BetaDiversity pcoaResult={betaResult.pcoaResult} distanceMatrix={betaResult.distanceMatrix} params={betaParams} phyloseqData={view} />
+        </ResizablePlot>
       </div>
     {:else if betaComputing}
       <div class="flex items-center justify-center gap-2 p-10 text-on-surface-variant text-sm">
