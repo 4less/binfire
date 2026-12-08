@@ -350,7 +350,7 @@ export class AppStore {
   /**
    * "Pull apart" a combined beta-diversity block into one block per sub-plot.
    * The source block keeps the first view (ordination); the remaining applicable
-   * views (3D, scree, heatmap) become sibling blocks right after it, so each can
+   * views (metadata drivers, 3D, scree, heatmap) become sibling blocks right after it, so each can
    * be reordered, resized, and filtered independently. Views that can't render
    * for the current dataset (3D without enough axes/samples, heatmap for n > 80)
    * are skipped.
@@ -364,6 +364,7 @@ export class AppStore {
     const data = this.phyloseqData;
     const nAxes = block.params.nAxes ?? 3;
     const views: BetaView[] = ['ordination'];
+    if (this.metadataColumns.length > 0) views.push('drivers');
     if (data && nAxes >= 3 && data.nSamples >= 4) views.push('ordination3d');
     views.push('scree');
     if (data && data.nSamples <= 80) views.push('heatmap');

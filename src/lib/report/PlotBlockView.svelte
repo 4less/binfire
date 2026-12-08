@@ -360,7 +360,8 @@
           <div class="compute-overlay"><span class="material-symbols-outlined animate-spin text-tertiary">progress_activity</span> Recomputing…</div>
         {/if}
         <ResizablePlot scale={params.plotScale ?? 1} targetScale={block.params.plotScale ?? 1} onScaleChange={onScale}>
-          <BetaDiversity pcoaResult={betaResult.pcoaResult} distanceMatrix={betaResult.distanceMatrix} params={betaParams} phyloseqData={view} betaView={params.betaView ?? 'all'} />
+          <BetaDiversity pcoaResult={betaResult.pcoaResult} distanceMatrix={betaResult.distanceMatrix} params={betaParams} phyloseqData={view} betaView={params.betaView ?? 'all'}
+            permanova={betaResult.permanova} onColorBy={(v) => store.updatePlotParams(block.id, { groupBy: v })} />
         </ResizablePlot>
       </div>
     {:else if betaComputing}

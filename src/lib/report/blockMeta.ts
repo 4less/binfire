@@ -114,6 +114,7 @@ export const DISTANCE_LABELS: Record<string, string> = {
 export const BETA_VIEW_LABELS: Record<string, string> = {
   all: 'All views',
   ordination: 'Ordination (2D)',
+  drivers: 'Metadata drivers (PERMANOVA)',
   ordination3d: 'Ordination (3D)',
   scree: 'Scree plot',
   heatmap: 'Distance heatmap'

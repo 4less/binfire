@@ -142,6 +142,34 @@ export interface PCoAResult {
   varianceExplained: number[];
 }
 
+/** One metadata variable's single-term PERMANOVA against the distance matrix. */
+export interface MetadataAssociation {
+  variable: string;
+  /** Fitted as a factor (categorical) or a linear covariate (numeric). */
+  kind: 'categorical' | 'numeric';
+  /** Samples with a non-missing value (the test runs on these only). */
+  n: number;
+  /** Number of groups for a categorical variable; null for numeric. */
+  levels: number | null;
+  df: number;
+  /** Share of total distance variation explained (SS_model / SS_total). */
+  r2: number;
+  fStat: number;
+  /** Permutation p-value. */
+  pValue: number;
+  /** Benjamini–Hochberg FDR across the tested variables. */
+  qValue: number;
+}
+
+export interface PermanovaResult {
+  /** Permutations used per variable. */
+  permutations: number;
+  /** Tested variables, sorted by R² (highest first). */
+  rows: MetadataAssociation[];
+  /** Variables that could not be tested, with the reason. */
+  skipped: { variable: string; reason: string }[];
+}
+
 /** Module types shown in the main analysis page sidebar */
 export type ModuleId = 'qc' | 'alpha' | 'beta';
 
@@ -215,7 +243,7 @@ export type LegendPos = 'bottom' | 'right' | 'top' | 'hidden';
  * (default); the others isolate one view so a composite block can be "pulled
  * apart" into separate, independently-placeable blocks.
  */
-export type BetaView = 'all' | 'ordination' | 'ordination3d' | 'scree' | 'heatmap';
+export type BetaView = 'all' | 'ordination' | 'drivers' | 'ordination3d' | 'scree' | 'heatmap';
 
 /** Custom-plot aesthetic mapping: each aesthetic → a dataset field key (or null). */
 export interface PlotAes {

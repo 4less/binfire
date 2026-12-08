@@ -4,7 +4,7 @@
  * The dataset is sent to the worker once per upload and cached there, so each
  * beta request only ships the (small) spec and gets typed-array results back.
  */
-import type { PhyloseqData, BetaParams, SavedFilter, RankLevel, DistanceMatrix, PCoAResult, DifferentialAbundance } from './types.js';
+import type { PhyloseqData, BetaParams, SavedFilter, RankLevel, DistanceMatrix, PCoAResult, DifferentialAbundance, PermanovaResult } from './types.js';
 import type { BarplotResult, BarplotOptions } from './computations.js';
 
 interface ViewSpec {
@@ -20,11 +20,14 @@ interface BetaWorkerResult {
   coordinates: Float64Array;
   nAxes: number;
   varianceExplained: number[];
+  permanova: PermanovaResult;
 }
 
 export interface BetaResult {
   distanceMatrix: DistanceMatrix;
   pcoaResult: PCoAResult;
+  /** Per-metadata-variable PERMANOVA on the same distance matrix. */
+  permanova: PermanovaResult;
 }
 
 class ComputeService {
@@ -117,7 +120,8 @@ class ComputeService {
         nSamples: r.n,
         nAxes: r.nAxes,
         varianceExplained: r.varianceExplained
-      }
+      },
+      permanova: r.permanova
     };
   }
 }

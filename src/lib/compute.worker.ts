@@ -10,7 +10,8 @@
  * requests sharing the same view (e.g. a barplot and its taxon picker) only
  * pay the matrix copy once.
  */
-import type { PhyloseqData, BetaParams, SavedFilter, RankLevel } from './types.js';
+import type { PhyloseqData, BetaParams, SavedFilter, RankLevel, PermanovaResult } from './types.js';
+import { computeMetadataPermanova } from './permanova.js';
 import {
   deriveView,
   computeDistanceMatrix,
@@ -58,6 +59,14 @@ function getView(spec: ViewSpec): PhyloseqData {
   return view;
 }
 
+/**
+ * PERMANOVA results keyed by view + distance settings. Colour-by changes re-run
+ * the beta request but leave the distances untouched, so this avoids repeating
+ * the permutations.
+ */
+const permanovaCache = new Map<string, PermanovaResult>();
+const PERMANOVA_CACHE_MAX = 12;
+
 const post = (msg: Record<string, unknown>, transfer: Transferable[] = []) =>
   (self as unknown as Worker).postMessage(msg, transfer);
 
@@ -67,6 +76,7 @@ self.onmessage = (e: MessageEvent<InMsg>) => {
   if (msg.type === 'setData') {
     dataset = msg.data;
     viewCache.clear();
+    permanovaCache.clear();
     post({ id: msg.id, ok: true });
     return;
   }
@@ -83,13 +93,24 @@ self.onmessage = (e: MessageEvent<InMsg>) => {
         if (view.nSamples < 3) { post({ id: msg.id, result: null }); return; }
         const dist = computeDistanceMatrix(view, msg.betaParams);
         const pcoa = computePCoA(dist, msg.betaParams.nAxes);
+        const permKey = JSON.stringify([msg.viewSpec, msg.betaParams.distanceMetric, msg.betaParams.normalization]);
+        let permanova = permanovaCache.get(permKey);
+        if (!permanova) {
+          permanova = computeMetadataPermanova(dist, view.sampleData);
+          permanovaCache.set(permKey, permanova);
+          if (permanovaCache.size > PERMANOVA_CACHE_MAX) {
+            const oldest = permanovaCache.keys().next().value;
+            if (oldest !== undefined) permanovaCache.delete(oldest);
+          }
+        }
         const result = {
           sampleNames: view.sampleNames,
           n: dist.n,
           distanceValues: dist.values,
           coordinates: pcoa.coordinates,
           nAxes: pcoa.nAxes,
-          varianceExplained: pcoa.varianceExplained
+          varianceExplained: pcoa.varianceExplained,
+          permanova
         };
         post({ id: msg.id, result }, [dist.values.buffer, pcoa.coordinates.buffer]);
         return;
