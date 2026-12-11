@@ -145,7 +145,7 @@ html.printing .resize-handle,
 html.printing .style-toggle,
 html.printing .compute-overlay,
 html.printing .modebar-container,
-html.printing .report-canvas button:not(.var-btn),
+html.printing .report-canvas button:not(.cell-btn),
 html.printing .report-canvas input,
 html.printing .report-canvas tr.filter-row {
   display: none !important;
@@ -172,14 +172,16 @@ html.printing .module-card {
   background: var(--md-sys-color-surface-container) !important;
   padding: 5mm;
 }
+html.printing .tv-wrap,
 html.printing .dt-wrap,
 html.printing .table-wrap,
 html.printing .overflow-x-auto {
   overflow: visible !important;
   max-height: none !important;
 }
-html.printing .dt-table thead th { position: static !important; }
-html.printing .var-btn { text-decoration: none; cursor: default; }
+html.printing .tv-table thead th { position: static !important; }
+html.printing .tv-more { display: none !important; }
+html.printing .cell-btn { text-decoration: none; cursor: default; }
 
 /* Page breaks: keep charts, table rows and headings whole */
 html.printing .block-row { margin-bottom: 5mm; }

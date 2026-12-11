@@ -1,8 +1,9 @@
 <script lang="ts">
   import type { Data } from 'plotly.js';
   import PlotlyChart from './PlotlyChart.svelte';
+  import TableView, { type TableColumn } from '../report/TableView.svelte';
   import { themedLayout, COLORS, CATEGORICAL_PALETTE } from '../plotTheme.js';
-  import type { PCoAResult, DistanceMatrix, BetaParams, PhyloseqData, BetaView, PermanovaResult } from '../types.js';
+  import type { PCoAResult, DistanceMatrix, BetaParams, PhyloseqData, BetaView, PermanovaResult, MetadataAssociation } from '../types.js';
 
   interface Props {
     pcoaResult: PCoAResult;
@@ -23,8 +24,26 @@
 
   // ─── Metadata drivers (PERMANOVA) ─────────────────────────────────────────
   const driverRows = $derived(permanova?.rows ?? []);
-  const maxR2 = $derived(Math.max(0, ...driverRows.map(r => r.r2)));
   const fmtP = (p: number) => (p < 0.001 ? p.toExponential(1) : p.toFixed(3));
+  const driverColumns = $derived<TableColumn<MetadataAssociation>[]>([
+    {
+      key: 'variable', label: 'Variable', type: 'text', value: r => r.variable, truncate: true,
+      ...(onColorBy ? { onClick: (r: MetadataAssociation) => onColorBy?.(r.variable), clickTitle: (r: MetadataAssociation) => `Colour ordination by ${r.variable}` } : {})
+    },
+    {
+      key: 'kind', label: 'Type', type: 'text', value: r => (r.kind === 'numeric' ? 'numeric' : 'categorical'),
+      options: [{ value: 'categorical', label: 'Categorical' }, { value: 'numeric', label: 'Numeric' }]
+    },
+    { key: 'levels', label: 'Groups', type: 'number', value: r => r.levels, title: 'Number of groups (categorical variables)', defaultDir: 1 },
+    { key: 'n', label: 'Samples', type: 'number', value: r => r.n, title: 'Samples with a value for this variable' },
+    {
+      key: 'r2', label: 'R² (% variance explained)', type: 'number', bar: true, filterHint: '>5',
+      value: r => r.r2 * 100, format: v => `${(v as number).toFixed(1)}%`
+    },
+    { key: 'f', label: 'F', type: 'number', value: r => (Number.isFinite(r.fStat) ? r.fStat : null), format: v => (v == null ? '∞' : (v as number).toFixed(2)) },
+    { key: 'p', label: 'p', type: 'number', value: r => r.pValue, format: v => fmtP(v as number), defaultDir: 1, filterHint: '<0.05' },
+    { key: 'q', label: 'q (BH)', type: 'number', value: r => r.qValue, format: v => fmtP(v as number), defaultDir: 1, filterHint: '<0.05' }
+  ]);
 
   const show = (v: BetaView) => betaView === 'all' || betaView === v;
 
@@ -430,52 +449,18 @@
   {/if}
 
   <!-- Metadata drivers: per-variable PERMANOVA -->
-  {#if show('drivers') && permanova && (betaView === 'drivers' || driverRows.length > 0)}
+  {#if show('drivers') && permanova && (betaView === 'drivers' || driverRows.length > 0 || permanova.skipped.length > 0)}
     <div>
       <h4 class="text-xs font-bold uppercase tracking-widest text-on-surface-variant mb-1">Metadata Drivers (PERMANOVA)</h4>
       <p class="text-[11px] text-on-surface-variant mb-3 italic">
         Share of the between-sample distance variation (R²) explained by each metadata variable, tested one at a time
-        with {permanova.permutations} permutations. Highest R² first{onColorBy ? ' — click a variable to colour the ordination by it' : ''}.
+        with {permanova.permutations} permutations. Click a column to sort{onColorBy ? ', or a variable to colour the ordination by it' : ''}.
       </p>
-      {#if driverRows.length === 0}
-        <p class="text-[11px] text-on-surface-variant italic">No metadata variable could be tested.</p>
-      {:else}
-        <div class="overflow-x-auto">
-          <table class="drivers">
-            <thead>
-              <tr>
-                <th class="left">Variable</th>
-                <th class="left">Type</th>
-                <th>Samples</th>
-                <th class="left bar-col">R² (variance explained)</th>
-                <th>F</th>
-                <th>p</th>
-                <th>q (BH)</th>
-              </tr>
-            </thead>
-            <tbody>
-              {#each driverRows as r (r.variable)}
-                <tr class:sig={r.qValue < 0.05} class:active={params.colorBy === r.variable}>
-                  <td class="left">
-                    {#if onColorBy}
-                      <button type="button" class="var-btn" title="Colour ordination by {r.variable}" onclick={() => onColorBy?.(r.variable)}>{r.variable}</button>
-                    {:else}{r.variable}{/if}
-                  </td>
-                  <td class="left">{r.kind === 'numeric' ? 'numeric' : `${r.levels} groups`}</td>
-                  <td>{r.n}</td>
-                  <td class="left bar-col">
-                    <span class="bar-wrap"><span class="bar" style="width:{maxR2 > 0 ? Math.max(0, r.r2) / maxR2 * 100 : 0}%"></span></span>
-                    <span class="r2">{(r.r2 * 100).toFixed(1)}%</span>
-                  </td>
-                  <td>{Number.isFinite(r.fStat) ? r.fStat.toFixed(2) : '∞'}</td>
-                  <td>{fmtP(r.pValue)}</td>
-                  <td>{fmtP(r.qValue)}</td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        </div>
-      {/if}
+      <TableView columns={driverColumns} rows={driverRows} rowKey={(r) => r.variable}
+        sort={{ key: 'r2', dir: -1 }} pageSize={15} searchable searchPlaceholder="Search variables…"
+        noun="variables" csvName="permanova_metadata_drivers" maxHeight="28rem"
+        emphasize={(r) => r.qValue < 0.05} highlight={(r) => params.colorBy === r.variable}
+        emptyText="No variable matches the current filters." />
       <p class="text-[10px] text-on-surface-variant mt-2 italic leading-snug">
         Each variable is fitted alone (equivalent to <code>adonis2(dist ~ variable)</code>) on the samples that have a value for it,
         so R² values of correlated variables overlap and do not add up. Bold rows have q &lt; 0.05.
@@ -528,25 +513,3 @@
     {/if}
   {/if}
 </div>
-
-<style>
-  .drivers { width: 100%; border-collapse: collapse; font-size: 0.6875rem; font-variant-numeric: tabular-nums; }
-  .drivers th, .drivers td { padding: 0.3rem 0.6rem; text-align: right; color: var(--md-sys-color-on-surface-variant); white-space: nowrap; }
-  .drivers th.left, .drivers td.left { text-align: left; }
-  .drivers thead th {
-    font-size: 0.625rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em;
-    border-bottom: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 40%, transparent);
-  }
-  .drivers tbody tr:not(:last-child) td { border-bottom: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 18%, transparent); }
-  .drivers tbody tr.sig td { color: var(--md-sys-color-on-surface); font-weight: 600; }
-  .drivers tbody tr.active td { background: color-mix(in srgb, var(--md-sys-color-primary) 10%, transparent); }
-  .drivers .bar-col { width: 40%; min-width: 11rem; }
-  .bar-wrap {
-    display: inline-block; vertical-align: middle; width: calc(100% - 3.5rem); height: 0.5rem; border-radius: 2px;
-    background: color-mix(in srgb, var(--md-sys-color-outline-variant) 22%, transparent);
-  }
-  .bar { display: block; height: 100%; border-radius: 2px; background: var(--md-sys-color-primary); }
-  .r2 { display: inline-block; width: 3rem; text-align: right; }
-  .var-btn { color: inherit; font: inherit; text-align: left; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 2px; }
-  .var-btn:hover { color: var(--md-sys-color-primary); }
-</style>

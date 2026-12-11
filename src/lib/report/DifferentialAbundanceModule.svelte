@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { PlotBlock, RankDAResult, TaxonDA } from '$lib/types.js';
   import type { AppStore } from '$lib/store.svelte.js';
-  import { matchNumeric, matchText, NUMERIC_FILTER_HINT } from './tableFilter.js';
+  import TableView, { type TableColumn } from './TableView.svelte';
 
   interface Props {
     block: PlotBlock;
@@ -10,25 +10,8 @@
 
   let { block, store }: Props = $props();
 
-  type SortCol = 'rank' | 'taxon' | 'prevalence' | 'effect' | 'p' | 'q';
-  let sortCol = $state<SortCol>('q');
-  let sortDir = $state<1 | -1>(1); // 1 = ascending, -1 = descending
-  let search = $state('');
-  /** Per-column filter expressions (keyed by column id). Empty = no filter. */
-  let colFilters = $state<Record<string, string>>({});
-  let showColFilters = $state(false);
   /** Which comparison the table ranks/shows: 'omnibus' or a "groupA|||groupB" pair key. */
   let contrastChoice = $state<string>('omnibus');
-
-  const anyColFilter = $derived(Object.values(colFilters).some(v => v.trim().length > 0));
-
-  /** Sensible default direction when switching to a column (significance asc, magnitude desc). */
-  const DEFAULT_DIR: Record<SortCol, 1 | -1> = { rank: 1, taxon: 1, prevalence: -1, effect: -1, p: 1, q: 1 };
-  function sortByCol(col: SortCol) {
-    if (sortCol === col) sortDir = (sortDir === 1 ? -1 : 1) as 1 | -1;
-    else { sortCol = col; sortDir = DEFAULT_DIR[col]; }
-  }
-  const sortArrow = (col: SortCol) => (sortCol === col ? (sortDir === 1 ? ' ▲' : ' ▼') : '');
 
   const p = $derived(block.params);
   const run = $derived(store.daRun(block.id));
@@ -111,43 +94,34 @@
     return rows;
   })());
 
-  /** Rows after the global search + every active per-column filter. */
-  const filteredRows = $derived((() => {
-    const q = search.trim().toLowerCase();
-    const f = colFilters;
-    return allRows.filter(r => {
-      if (q && !(r.taxon.toLowerCase().includes(q) || r.rank.toLowerCase().includes(q))) return false;
-      if (!matchText(f.rank ?? '', r.rank)) return false;
-      if (!matchText(f.taxon ?? '', r.taxon)) return false;
-      // Prevalence is stored 0–1 but shown as a percentage — filter in percent so ">50" reads naturally.
-      if (!matchNumeric(f.prevalence ?? '', r.prevalence * 100)) return false;
-      if (!matchText(f.direction ?? '', `${r.direction} ${r.contrast}`)) return false;
-      if (!matchNumeric(f.effect ?? '', r.effectSize)) return false;
-      if (!matchNumeric(f.p ?? '', r.pValue)) return false;
-      if (!matchNumeric(f.q ?? '', r.qValue)) return false;
-      const sig = f.sig ?? '';
-      if (sig === 'sig' && !r.sig) return false;
-      if (sig === 'ns' && r.sig) return false;
-      return true;
-    });
-  })());
+  /**
+   * Table input, pre-ordered by p so that the default sort (q ascending, stable)
+   * breaks q ties by p.
+   */
+  const tableRows = $derived([...allRows].sort((a, b) => a.pValue - b.pValue));
 
-  const sortedRows = $derived((() => {
-    const rows = [...filteredRows];
-    const dir = sortDir;
-    const cmp: Record<SortCol, (a: DARow, b: DARow) => number> = {
-      rank: (a, b) => a.rank.localeCompare(b.rank) || a.taxon.localeCompare(b.taxon),
-      taxon: (a, b) => a.taxon.localeCompare(b.taxon),
-      prevalence: (a, b) => a.prevalence - b.prevalence,
-      effect: (a, b) => a.effectSize - b.effectSize,
-      p: (a, b) => a.pValue - b.pValue,
-      q: (a, b) => (a.qValue - b.qValue) || (a.pValue - b.pValue)
-    };
-    rows.sort((a, b) => cmp[sortCol](a, b) * dir);
-    return rows;
-  })());
-
-  const visibleRows = $derived(sortedRows.slice(0, topN));
+  const columns = $derived<TableColumn<DARow>[]>([
+    { key: 'rank', label: 'Rank', type: 'text', value: r => r.rank },
+    { key: 'taxon', label: 'Taxon', type: 'text', value: r => r.taxon, truncate: true },
+    {
+      key: 'prevalence', label: 'Prevalence', type: 'number', filterHint: '>50',
+      title: 'Share of samples in which the taxon is present (filter in percent)',
+      value: r => r.prevalence * 100, format: v => `${(v as number).toFixed(0)}%`
+    },
+    {
+      key: 'direction', label: multiGroup && activeContrast === 'omnibus' ? 'Higher in (contrast)' : 'Higher in', type: 'text',
+      value: r => r.direction,
+      ...(multiGroup && activeContrast === 'omnibus' ? { note: (r: DARow) => r.contrast } : {})
+    },
+    { key: 'effect', label: 'Δ CLR', type: 'number', value: r => r.effectSize, format: v => fmtEff(v as number), filterHint: '>0' },
+    { key: 'p', label: 'p', type: 'number', value: r => r.pValue, format: v => fmtP(v as number), defaultDir: 1, filterHint: '<0.05' },
+    { key: 'q', label: 'q', type: 'number', value: r => r.qValue, format: v => fmtP(v as number), defaultDir: 1, filterHint: '<0.05' },
+    {
+      key: 'sig', label: 'Significant', type: 'text', value: r => (r.sig ? 'q<0.05' : 'n.s.'),
+      badge: r => ({ on: r.sig }), sortable: false, noExport: true,
+      options: [{ value: 'q<0.05', label: 'q<0.05' }, { value: 'n.s.', label: 'n.s.' }]
+    }
+  ]);
 
   const nSignificant = $derived(allRows.filter(r => r.sig).length);
   const testLabel = $derived(
@@ -280,92 +254,10 @@
     {/if}
 
     {#if allRows.length > 0}
-      <!-- Search + result count -->
-      <div class="sort-row">
-        <div class="search-box">
-          <span class="material-symbols-outlined" style="font-size:15px">search</span>
-          <input type="text" placeholder="Filter taxa…" value={search}
-            oninput={(e) => (search = (e.target as HTMLInputElement).value)} />
-          {#if search}
-            <button class="clear-search" onclick={() => (search = '')} aria-label="Clear search">
-              <span class="material-symbols-outlined" style="font-size:15px">close</span>
-            </button>
-          {/if}
-        </div>
-        <button class="colfilter-toggle {showColFilters ? 'on' : ''}" onclick={() => (showColFilters = !showColFilters)}>
-          <span class="material-symbols-outlined" style="font-size:14px">filter_alt</span>
-          Column filters{anyColFilter ? ' ·' : ''}
-        </button>
-        {#if anyColFilter}
-          <button class="clear-colfilters" onclick={() => (colFilters = {})}>Clear</button>
-        {/if}
-        <span class="sort-caption">
-          Showing {Math.min(topN, sortedRows.length)} of {sortedRows.length}{search || anyColFilter ? ` matched` : ''} · click a column to sort
-        </span>
-      </div>
-
-      <div class="table-wrap">
-        <table class="da-table">
-          <thead>
-            <tr>
-              <th class="left sortable" onclick={() => sortByCol('rank')}>Rank{sortArrow('rank')}</th>
-              <th class="left sortable" onclick={() => sortByCol('taxon')}>Taxon{sortArrow('taxon')}</th>
-              <th class="sortable" onclick={() => sortByCol('prevalence')}>Prevalence{sortArrow('prevalence')}</th>
-              <th class="left">Higher in{multiGroup && activeContrast === 'omnibus' ? ' (contrast)' : ''}</th>
-              <th class="sortable" onclick={() => sortByCol('effect')}>Δ CLR{sortArrow('effect')}</th>
-              <th class="sortable" onclick={() => sortByCol('p')}>p{sortArrow('p')}</th>
-              <th class="sortable" onclick={() => sortByCol('q')}>q{sortArrow('q')}</th>
-              <th></th>
-            </tr>
-            {#if showColFilters}
-              <tr class="filter-row">
-                <th class="left"><input class="col-filter" type="text" placeholder="contains…"
-                  value={colFilters.rank ?? ''} oninput={(e) => (colFilters = { ...colFilters, rank: (e.target as HTMLInputElement).value })} /></th>
-                <th class="left"><input class="col-filter" type="text" placeholder="contains…"
-                  value={colFilters.taxon ?? ''} oninput={(e) => (colFilters = { ...colFilters, taxon: (e.target as HTMLInputElement).value })} /></th>
-                <th><input class="col-filter" type="text" placeholder=">50" title={NUMERIC_FILTER_HINT + ' (percent)'}
-                  value={colFilters.prevalence ?? ''} oninput={(e) => (colFilters = { ...colFilters, prevalence: (e.target as HTMLInputElement).value })} /></th>
-                <th class="left"><input class="col-filter" type="text" placeholder="contains…"
-                  value={colFilters.direction ?? ''} oninput={(e) => (colFilters = { ...colFilters, direction: (e.target as HTMLInputElement).value })} /></th>
-                <th><input class="col-filter" type="text" placeholder=">0" title={NUMERIC_FILTER_HINT}
-                  value={colFilters.effect ?? ''} oninput={(e) => (colFilters = { ...colFilters, effect: (e.target as HTMLInputElement).value })} /></th>
-                <th><input class="col-filter" type="text" placeholder="<0.05" title={NUMERIC_FILTER_HINT}
-                  value={colFilters.p ?? ''} oninput={(e) => (colFilters = { ...colFilters, p: (e.target as HTMLInputElement).value })} /></th>
-                <th><input class="col-filter" type="text" placeholder="<0.05" title={NUMERIC_FILTER_HINT}
-                  value={colFilters.q ?? ''} oninput={(e) => (colFilters = { ...colFilters, q: (e.target as HTMLInputElement).value })} /></th>
-                <th>
-                  <select class="col-filter" value={colFilters.sig ?? ''}
-                    onchange={(e) => (colFilters = { ...colFilters, sig: (e.target as HTMLSelectElement).value })}>
-                    <option value="">All</option>
-                    <option value="sig">q&lt;0.05</option>
-                    <option value="ns">n.s.</option>
-                  </select>
-                </th>
-              </tr>
-            {/if}
-          </thead>
-          <tbody>
-            {#each visibleRows as row}
-              <tr class={row.sig ? 'sig' : ''}>
-                <td class="left rank-cell">{row.rank}</td>
-                <td class="left taxon-cell" title={row.taxon}>{row.taxon}</td>
-                <td>{(row.prevalence * 100).toFixed(0)}%</td>
-                <td class="left">
-                  {row.direction}
-                  {#if multiGroup && activeContrast === 'omnibus'}<span class="contrast">· {row.contrast}</span>{/if}
-                </td>
-                <td>{fmtEff(row.effectSize)}</td>
-                <td>{fmtP(row.pValue)}</td>
-                <td>{fmtP(row.qValue)}</td>
-                <td><span class="badge {row.sig ? 'on' : 'off'}">{row.sig ? 'q<0.05' : 'n.s.'}</span></td>
-              </tr>
-            {/each}
-            {#if visibleRows.length === 0}
-              <tr><td class="left empty-row" colspan="8">{search ? `No taxa match “${search}”.` : 'No taxa match the current filters.'}</td></tr>
-            {/if}
-          </tbody>
-        </table>
-      </div>
+      <TableView {columns} rows={tableRows} rowKey={(r) => `${r.rank}\u0000${r.taxon}`}
+        sort={{ key: 'q', dir: 1 }} pageSize={topN} searchable searchPlaceholder="Search taxa…"
+        noun="taxa" csvName={`differential-abundance_${run.groupBy}_shown`} maxHeight="36rem"
+        emphasize={(r) => r.sig} emptyText="No taxa match the current filters." />
 
       {#if multiGroup && activeContrast === 'omnibus'}
         <p class="foot-note">Omnibus view: p/q are the Kruskal–Wallis test across all groups; Δ CLR is each taxon's strongest pairwise contrast (shown beside “higher in”). Pick a specific comparison above to rank by that pair's own Δ CLR and BH-FDR. The CSV holds every pairwise contrast.</p>
@@ -437,61 +329,6 @@
     border: 1px solid var(--md-sys-color-outline-variant);
     color: var(--md-sys-color-on-surface);
   }
-  .search-box {
-    display: inline-flex; align-items: center; gap: 0.3rem;
-    padding: 0.2rem 0.5rem; border-radius: 0.4rem;
-    background: var(--md-sys-color-surface-container);
-    border: 1px solid var(--md-sys-color-outline-variant);
-    color: var(--md-sys-color-on-surface-variant);
-  }
-  .search-box input {
-    font-size: 0.6875rem; background: transparent; border: none; outline: none;
-    color: var(--md-sys-color-on-surface); width: 12rem;
-  }
-  .clear-search { display: inline-flex; color: var(--md-sys-color-on-surface-variant); }
-  .colfilter-toggle {
-    display: inline-flex; align-items: center; gap: 0.25rem;
-    padding: 0.25rem 0.55rem; border-radius: 0.4rem;
-    font-size: 0.625rem; text-transform: uppercase; letter-spacing: 0.05em; font-weight: 600;
-    color: var(--md-sys-color-on-surface-variant);
-    border: 1px solid var(--md-sys-color-outline-variant);
-    transition: all 0.12s;
-  }
-  .colfilter-toggle:hover, .colfilter-toggle.on {
-    color: var(--md-sys-color-primary);
-    border-color: color-mix(in srgb, var(--md-sys-color-primary) 45%, transparent);
-    background: color-mix(in srgb, var(--md-sys-color-primary) 10%, transparent);
-  }
-  .clear-colfilters { font-size: 0.625rem; color: var(--md-sys-color-primary); text-decoration: underline; }
-  .da-table tr.filter-row th { padding: 0.2rem 0.4rem; border-bottom: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 22%, transparent); }
-  .col-filter {
-    width: 100%; min-width: 3.5rem; font-size: 0.625rem;
-    padding: 0.12rem 0.3rem; border-radius: 0.3rem;
-    background: var(--md-sys-color-surface-container-low);
-    border: 1px solid var(--md-sys-color-outline-variant);
-    color: var(--md-sys-color-on-surface); outline: none;
-  }
-  .col-filter:focus { border-color: color-mix(in srgb, var(--md-sys-color-primary) 55%, transparent); }
-  .da-table th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
-  .da-table th.sortable:hover { color: var(--md-sys-color-primary); }
-  .empty-row { padding: 0.75rem 0.6rem; font-style: italic; color: var(--md-sys-color-on-surface-variant); }
   .foot-note strong { color: var(--md-sys-color-on-surface); font-style: normal; }
-  .table-wrap { overflow-x: auto; }
-  .da-table { width: 100%; border-collapse: collapse; font-size: 0.6875rem; font-variant-numeric: tabular-nums; }
-  .da-table th, .da-table td { padding: 0.3rem 0.6rem; text-align: right; color: var(--md-sys-color-on-surface-variant); white-space: nowrap; }
-  .da-table th.left, .da-table td.left { text-align: left; }
-  .da-table thead th {
-    font-weight: 600; font-size: 0.625rem; text-transform: uppercase; letter-spacing: 0.04em;
-    color: color-mix(in srgb, var(--md-sys-color-on-surface-variant) 75%, transparent);
-    border-bottom: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 30%, transparent);
-  }
-  .da-table tbody tr:not(:last-child) td { border-bottom: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 18%, transparent); }
-  .da-table tbody tr.sig td { color: var(--md-sys-color-on-surface); font-weight: 600; }
-  .taxon-cell { max-width: 18rem; overflow: hidden; text-overflow: ellipsis; }
-  .rank-cell { color: var(--md-sys-color-tertiary); }
-  .contrast { color: color-mix(in srgb, var(--md-sys-color-on-surface-variant) 70%, transparent); }
-  .badge { padding: 0.05rem 0.4rem; border-radius: 999px; font-weight: 600; font-size: 0.6rem; }
-  .badge.on { color: var(--md-sys-color-primary); background: color-mix(in srgb, var(--md-sys-color-primary) 16%, transparent); }
-  .badge.off { color: var(--md-sys-color-on-surface-variant); background: color-mix(in srgb, var(--md-sys-color-on-surface-variant) 12%, transparent); }
   .foot-note { font-size: 0.625rem; font-style: italic; color: var(--md-sys-color-on-surface-variant); line-height: 1.4; }
 </style>
