@@ -1,5 +1,6 @@
 <script lang="ts">
-  import type { PlotBlock, NormalizationMethod, RankLevel, Geom, PlotAes, AxisTransform, LegendPos, BetaView } from '$lib/types.js';
+  import type { PlotBlock, NormalizationMethod, RankLevel, Geom, PlotAes, AxisTransform, LegendPos, ModebarPos, BetaView, PlotStyle } from '$lib/types.js';
+  import { PALETTES } from '$lib/plotTheme.js';
   import type { AppStore } from '$lib/store.svelte.js';
   import { PLOT_META, NORMALIZATION_LABELS, DISTANCE_LABELS, ALPHA_METRIC_LABELS, ALPHA_NORMALIZATION_EFFECTS, BETA_VIEW_LABELS } from './blockMeta.js';
   import { featureFields, GEOM_AES, GEOM_LABELS, type FieldType } from './customPlot.js';
@@ -86,6 +87,35 @@
     const allow = allowedTypes(a);
     return allow ? customFields.filter(f => allow.includes(f.type)) : customFields;
   }
+  // ─── Tabs ───────────────────────────────────────────────────────────────────
+  type Tab = 'data' | 'text' | 'legend' | 'filters';
+  let tab = $state<Tab>('data');
+  /** Appearance tabs only make sense for blocks that draw charts. */
+  const hasLookTabs = $derived(!meta.da && !meta.dataTable);
+  const tabs = $derived<{ key: Tab; label: string; icon: string; count?: number }[]>([
+    { key: 'data', label: 'Data', icon: 'database' },
+    ...(hasLookTabs
+      ? [
+          { key: 'text' as Tab, label: 'Axes & text', icon: 'format_size', count: Object.keys(p.style ?? {}).filter(k => k !== 'palette').length },
+          { key: 'legend' as Tab, label: 'Legend & colours', icon: 'palette', count: (p.style?.palette ? 1 : 0) + (p.modebarPos ? 1 : 0) + (!meta.custom && p.legendPos ? 1 : 0) }
+        ]
+      : []),
+    { key: 'filters', label: 'Filters', icon: 'filter_alt', count: (p.sampleFilter ? 1 : 0) + (p.taxonFilter ? 1 : 0) }
+  ]);
+
+  // ─── Appearance ─────────────────────────────────────────────────────────────
+  const st = $derived<PlotStyle>(p.style ?? {});
+  /** Merge style changes; keys set to undefined are dropped so an untouched block stays clean. */
+  function setStyle(changes: Partial<PlotStyle>) {
+    const next = { ...st, ...changes } as Record<string, unknown>;
+    for (const k of Object.keys(next)) if (next[k] === undefined) delete next[k];
+    set({ style: Object.keys(next).length ? (next as PlotStyle) : undefined });
+  }
+  const hasLook = $derived(!!p.style || !!p.modebarPos || (!meta.custom && !!p.legendPos));
+  function resetLook() {
+    set({ style: undefined, modebarPos: undefined, ...(meta.custom ? {} : { legendPos: undefined }) });
+  }
+
   function setAes(a: AesKey, value: string | null) {
     set({ aes: { ...aes, [a]: value } });
   }
@@ -128,6 +158,17 @@
   </div>
   {/if}
 
+  <div class="tabs sm:col-span-2" role="tablist">
+    {#each tabs as t}
+      <button type="button" role="tab" aria-selected={tab === t.key} class="tab" class:on={tab === t.key}
+        onclick={() => (tab = t.key)}>
+        <span class="material-symbols-outlined" style="font-size:15px">{t.icon}</span>{t.label}
+        {#if t.count}<span class="tab-count">{t.count}</span>{/if}
+      </button>
+    {/each}
+  </div>
+
+  {#if tab === 'data'}
   {#if meta.da}
     <div class="field sm:col-span-2">
       <span class="label">Ranks to test</span>
@@ -198,7 +239,7 @@
           <option value="bottom">Bottom</option>
           <option value="right">Right</option>
           <option value="top">Top</option>
-          <option value="hidden">Hidden</option>
+          <option value="hidden">Hidden (no legend)</option>
         </select>
       </div>
 
@@ -287,6 +328,16 @@
         onchange={(e) => set({ betaView: (e.target as HTMLSelectElement).value as BetaView })}>
         {#each Object.entries(BETA_VIEW_LABELS) as [key, label]}<option value={key}>{label}</option>{/each}
       </select>
+    </div>
+
+    <div class="checkbox-row sm:col-span-2 flex items-center">
+      <label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant" for="ellipse-{block.id}">
+        <input id="ellipse-{block.id}" type="checkbox"
+          checked={p.ellipses ?? false}
+          disabled={!p.groupBy}
+          onchange={(e) => set({ ellipses: (e.target as HTMLInputElement).checked })} />
+        Draw 95% ellipses around groups{p.groupBy ? '' : ' (pick a “Group / color by” first)'}
+      </label>
     </div>
 
     {#if (p.betaView ?? 'all') === 'all'}
@@ -415,7 +466,145 @@
       </label>
     </div>
   {/if}
+  {/if}
 
+  <!-- Axes & text tab: tick labels, text size, axis titles, gridlines -->
+  {#if tab === 'text' && hasLookTabs}
+    <div class="field">
+      <label for="xangle-{block.id}">X-label angle</label>
+      <select id="xangle-{block.id}" class="select-field"
+        value={st.xTickAngle === undefined ? '' : String(st.xTickAngle)}
+        onchange={(e) => { const v = (e.target as HTMLSelectElement).value; setStyle({ xTickAngle: v === '' ? undefined : Number(v) }); }}>
+        <option value="">Default</option>
+        <option value="0">Horizontal (0°)</option>
+        <option value="-30">Slanted (30°)</option>
+        <option value="-45">Slanted (45°)</option>
+        <option value="-60">Steep (60°)</option>
+        <option value="-90">Vertical (90°)</option>
+      </select>
+    </div>
+
+    <div class="field">
+      <label for="labelmax-{block.id}">Shorten labels to</label>
+      <select id="labelmax-{block.id}" class="select-field"
+        value={st.labelMax ? String(st.labelMax) : ''}
+        onchange={(e) => { const v = (e.target as HTMLSelectElement).value; setStyle({ labelMax: v === '' ? undefined : Number(v) }); }}>
+        <option value="">Full length</option>
+        <option value="10">10 characters</option>
+        <option value="15">15 characters</option>
+        <option value="20">20 characters</option>
+        <option value="30">30 characters</option>
+        <option value="40">40 characters</option>
+      </select>
+    </div>
+
+    <div class="field">
+      <label for="fontsize-{block.id}">Text size</label>
+      <select id="fontsize-{block.id}" class="select-field"
+        value={st.fontSize ? String(st.fontSize) : ''}
+        onchange={(e) => { const v = (e.target as HTMLSelectElement).value; setStyle({ fontSize: v === '' ? undefined : Number(v) }); }}>
+        <option value="">Default</option>
+        <option value="9">Small (9 px)</option>
+        <option value="11">Normal (11 px)</option>
+        <option value="13">Large (13 px)</option>
+        <option value="15">Larger (15 px)</option>
+        <option value="18">Huge (18 px)</option>
+      </select>
+    </div>
+
+    <div class="checkbox-row flex items-center">
+      <label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant" for="hidex-{block.id}">
+        <input id="hidex-{block.id}" type="checkbox"
+          checked={st.hideXLabels ?? false}
+          onchange={(e) => setStyle({ hideXLabels: (e.target as HTMLInputElement).checked || undefined })} />
+        Hide x-axis labels
+      </label>
+    </div>
+
+    <div class="field">
+      <label for="xtitle-{block.id}">X-axis title</label>
+      <input id="xtitle-{block.id}" type="text" class="select-field" placeholder="Default"
+        value={st.xTitle ?? ''}
+        onchange={(e) => setStyle({ xTitle: (e.target as HTMLInputElement).value.trim() || undefined })} />
+    </div>
+
+    <div class="field">
+      <label for="ytitle-{block.id}">Y-axis title</label>
+      <input id="ytitle-{block.id}" type="text" class="select-field" placeholder="Default"
+        value={st.yTitle ?? ''}
+        onchange={(e) => setStyle({ yTitle: (e.target as HTMLInputElement).value.trim() || undefined })} />
+    </div>
+
+    <div class="checkbox-row flex items-center">
+      <label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant" for="grid-{block.id}">
+        <input id="grid-{block.id}" type="checkbox"
+          checked={st.showGrid ?? true}
+          onchange={(e) => setStyle({ showGrid: (e.target as HTMLInputElement).checked ? undefined : false })} />
+        Show gridlines
+      </label>
+    </div>
+
+    <div class="look-actions sm:col-span-2">
+      {#if hasLook}
+        <button type="button" class="col-link" onclick={resetLook}
+          title="Clear every appearance setting of this plot">Reset appearance</button>
+      {/if}
+      <button type="button" class="col-link" onclick={() => store.applyStyleToAll(block.id)}
+        title="Copy this plot's appearance settings to every plot in the report">Apply to all plots</button>
+    </div>
+  {/if}
+
+  <!-- Legend & colours tab: legend, Plotly toolbar, palette -->
+  {#if tab === 'legend' && hasLookTabs}
+    {#if !meta.custom}
+      <div class="field">
+        <label for="legendpos-{block.id}">Legend</label>
+        <select id="legendpos-{block.id}" class="select-field"
+          value={p.legendPos ?? ''}
+          onchange={(e) => set({ legendPos: ((e.target as HTMLSelectElement).value || undefined) as LegendPos | undefined })}>
+          <option value="">Default</option>
+          <option value="right">Right</option>
+          <option value="bottom">Bottom</option>
+          <option value="top">Top</option>
+          <option value="hidden">Hidden (no legend)</option>
+        </select>
+      </div>
+    {/if}
+
+    <div class="field">
+      <label for="modebar-{block.id}">Plot toolbar</label>
+      <select id="modebar-{block.id}" class="select-field"
+        value={p.modebarPos ?? ''}
+        onchange={(e) => set({ modebarPos: ((e.target as HTMLSelectElement).value || undefined) as ModebarPos | undefined })}>
+        <option value="">Top right (default)</option>
+        <option value="top-left">Top left</option>
+        <option value="bottom-right">Bottom right</option>
+        <option value="bottom-left">Bottom left</option>
+        <option value="above">Above the plot</option>
+        <option value="hidden">Hidden</option>
+      </select>
+    </div>
+
+    <div class="field">
+      <label for="palette-{block.id}">Colours</label>
+      <select id="palette-{block.id}" class="select-field"
+        value={st.palette ?? 'default'}
+        onchange={(e) => { const v = (e.target as HTMLSelectElement).value; setStyle({ palette: v === 'default' ? undefined : v }); }}>
+        {#each Object.entries(PALETTES) as [key, pal]}<option value={key}>{pal.label}</option>{/each}
+      </select>
+    </div>
+
+    <div class="look-actions sm:col-span-2">
+      {#if hasLook}
+        <button type="button" class="col-link" onclick={resetLook}
+          title="Clear every appearance setting of this plot">Reset appearance</button>
+      {/if}
+      <button type="button" class="col-link" onclick={() => store.applyStyleToAll(block.id)}
+        title="Copy this plot's appearance settings to every plot in the report">Apply to all plots</button>
+    </div>
+  {/if}
+
+  {#if tab === 'filters'}
   <!-- Filters: available on every plot type -->
   <div class="field">
     <label for="sf-{block.id}">Sample filter</label>
@@ -436,6 +625,7 @@
       {#each store.taxonFilters as f}<option value={f.id}>{f.name}</option>{/each}
     </select>
   </div>
+  {/if}
 </div>
 
 <style>
@@ -457,6 +647,24 @@
     border-left: 2px solid color-mix(in srgb, var(--md-sys-color-tertiary) 60%, transparent);
     padding-left: 0.6rem;
   }
+  .tabs {
+    display: flex; flex-wrap: wrap; gap: 0.25rem;
+    border-bottom: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 30%, transparent);
+  }
+  .tab {
+    display: inline-flex; align-items: center; gap: 0.35rem;
+    padding: 0.45rem 0.75rem; margin-bottom: -1px;
+    font-size: 0.6875rem; font-weight: 600; letter-spacing: 0.02em;
+    color: var(--md-sys-color-on-surface-variant);
+    border-bottom: 2px solid transparent; transition: color 0.12s, border-color 0.12s;
+  }
+  .tab:hover { color: var(--md-sys-color-on-surface); }
+  .tab.on { color: var(--md-sys-color-primary); border-bottom-color: var(--md-sys-color-primary); }
+  .tab-count {
+    font-family: ui-monospace, monospace; font-size: 0.5625rem; line-height: 1; padding: 0.15rem 0.3rem; border-radius: 999px;
+    background: color-mix(in srgb, var(--md-sys-color-primary) 18%, transparent); color: var(--md-sys-color-primary);
+  }
+  .look-actions { display: flex; justify-content: flex-end; gap: 1rem; }
   .col-link { font-size: 0.625rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--md-sys-color-primary); }
   .col-link:hover { text-decoration: underline; }
   .rank-grid { display: flex; flex-wrap: wrap; gap: 0.4rem; }

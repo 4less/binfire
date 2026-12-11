@@ -18,8 +18,10 @@ import type {
   RankLevel,
   RunningTask,
   RankDAResult,
-  DifferentialAbundanceRun
+  DifferentialAbundanceRun,
+  ValueRecode
 } from './types.js';
+import { applyRecodes, recodeSourceValues } from './recode.js';
 
 import { collapseToLeafTaxa } from './computations.js';
 import { compute } from './compute.js';
@@ -72,13 +74,18 @@ export class AppStore {
   webrReady = $state(false);
 
   // ─── Data ─────────────────────────────────────────────────────────────────
+  /** The dataset every plot reads: the loaded data with value recodes applied. */
   phyloseqData = $state<PhyloseqData | null>(null);
+  /** The dataset as loaded, before recodes (what a saved .binfire stores). */
+  private rawData: PhyloseqData | null = null;
   fileName = $state<string | null>(null);
 
   // ─── Report model ───────────────────────────────────────────────────────────
   blocks = $state<ReportBlock[]>([]);
   sampleFilters = $state<SampleFilter[]>([]);
   taxonFilters = $state<TaxonFilter[]>([]);
+  /** Metadata value remappings, applied to the dataset in order. */
+  recodes = $state<ValueRecode[]>([]);
 
   // ─── Apply mode (per block) ──────────────────────────────────────────────────
   /** Committed input snapshot per plot block (JSON), used when its autoApply is off. */
@@ -125,7 +132,8 @@ export class AppStore {
   setData(data: PhyloseqData, fileName: string) {
     // Collapse multi-rank (redundant per-rank) tables to leaf taxa so abundances
     // aren't multiply-counted across ranks. No-op for already leaf-only data.
-    this.phyloseqData = collapseToLeafTaxa(data);
+    this.rawData = collapseToLeafTaxa(data);
+    this.phyloseqData = applyRecodes(this.rawData, $state.snapshot(this.recodes) as ValueRecode[]);
     this.fileName = fileName;
     // Cache the dataset in the compute worker for off-main-thread beta diversity.
     // Snapshot to a plain object so it survives structured-clone postMessage.
@@ -418,6 +426,76 @@ export class AppStore {
     }
   }
 
+  /** Copy one block's appearance (style, legend, toolbar placement) to every plot block. */
+  applyStyleToAll(id: string) {
+    const src = this.blocks.find(b => b.id === id);
+    if (!src || src.kind !== 'plot') return;
+    const look = $state.snapshot({ style: src.params.style, legendPos: src.params.legendPos, modebarPos: src.params.modebarPos });
+    for (const b of this.blocks) {
+      if (b.kind !== 'plot' || b.id === id) continue;
+      // A custom plot keeps its own legend default (bottom) when the source has none.
+      const legendPos = look.legendPos ?? (b.plotType === 'custom' ? b.params.legendPos : undefined);
+      b.params = { ...b.params, style: look.style ? { ...look.style } : undefined, legendPos, modebarPos: look.modebarPos };
+    }
+  }
+
+  // ─── Value recodes (metadata remapping) ───────────────────────────────────
+
+  /** Re-derive the working dataset after recodes changed and sync the worker's metadata. */
+  private refreshRecodes() {
+    if (!this.rawData) return;
+    const next = applyRecodes(this.rawData, $state.snapshot(this.recodes) as ValueRecode[]);
+    this.phyloseqData = next;
+    compute.setSampleData(next.sampleData);
+  }
+
+  addRecode(column = '') {
+    this.recodes = [...this.recodes, { id: uid('r'), column, map: {} }];
+    this.refreshRecodes();
+  }
+
+  updateRecode(id: string, changes: Partial<Omit<ValueRecode, 'id'>>) {
+    this.recodes = this.recodes.map(r => {
+      if (r.id !== id) return r;
+      // A different source column has different values: start its mapping afresh.
+      const columnChanged = changes.column !== undefined && changes.column !== r.column;
+      return { ...r, ...changes, map: changes.map ?? (columnChanged ? {} : r.map) };
+    });
+    this.refreshRecodes();
+  }
+
+  /** Map one original value to a new label (empty = keep the original). */
+  setRecodeValue(id: string, from: string, to: string) {
+    const r = this.recodes.find(x => x.id === id);
+    if (!r) return;
+    const map = { ...r.map };
+    if (to.trim() === '') delete map[from];
+    else map[from] = to.trim();
+    this.updateRecode(id, { map });
+  }
+
+  removeRecode(id: string) {
+    this.recodes = this.recodes.filter(r => r.id !== id);
+    this.refreshRecodes();
+  }
+
+  /** Distinct values of a recode's source column (after earlier recodes), with sample counts. */
+  recodeValues(id: string): { value: string; count: number }[] {
+    if (!this.rawData) return [];
+    return recodeSourceValues(this.rawData.sampleData, $state.snapshot(this.recodes) as ValueRecode[], id);
+  }
+
+  /** Columns a recode can read from: the loaded columns plus targets of other recodes. */
+  recodeColumns(id: string): string[] {
+    const cols = new Set<string>();
+    for (const k of Object.keys(this.rawData?.sampleData[0] ?? {})) if (k !== 'sample_id') cols.add(k);
+    for (const r of this.recodes) {
+      if (r.id === id) break;
+      if (r.target?.trim()) cols.add(r.target.trim());
+    }
+    return [...cols];
+  }
+
   // ─── Filter CRUD ──────────────────────────────────────────────────────────
 
   private newFilter(name: string): SavedFilter {
@@ -478,8 +556,10 @@ export class AppStore {
 
   reset() {
     this.phyloseqData = null;
+    this.rawData = null;
     this.fileName = null;
     this.blocks = [];
+    this.recodes = [];
     this.sampleFilters = [];
     this.taxonFilters = [];
     this.appliedInputs = {};
@@ -492,12 +572,7 @@ export class AppStore {
 
   /** Serialize config to URL-safe base64 */
   serializeConfig(): string {
-    const config: ReportConfig = {
-      blocks: this.blocks,
-      sampleFilters: this.sampleFilters,
-      taxonFilters: this.taxonFilters,
-      version: 2
-    };
+    const config = this.currentConfig();
     return btoa(encodeURIComponent(JSON.stringify(config)));
   }
 
@@ -508,6 +583,10 @@ export class AppStore {
       if (config.blocks) this.blocks = config.blocks;
       if (config.sampleFilters) this.sampleFilters = config.sampleFilters;
       if (config.taxonFilters) this.taxonFilters = config.taxonFilters;
+      if (config.recodes) {
+        this.recodes = config.recodes;
+        this.refreshRecodes();
+      }
     } catch {
       // Ignore malformed config
     }
@@ -521,6 +600,7 @@ export class AppStore {
       blocks: this.blocks,
       sampleFilters: this.sampleFilters,
       taxonFilters: this.taxonFilters,
+      recodes: this.recodes,
       version: 2
     };
   }
@@ -528,7 +608,8 @@ export class AppStore {
   /** Pack the loaded dataset + current report into a downloadable .binfire blob. */
   exportBundle(): Blob | null {
     if (!this.phyloseqData) return null;
-    const bytes = packBundle(this.phyloseqData, this.currentConfig(), this.fileName);
+    // Store the data as loaded; the recodes travel in the config and stay editable.
+    const bytes = packBundle(this.rawData ?? this.phyloseqData, this.currentConfig(), this.fileName);
     return new Blob([bytes as unknown as BlobPart], { type: 'application/zip' });
   }
 
@@ -539,6 +620,7 @@ export class AppStore {
     this.blocks = config.blocks ?? [];
     this.sampleFilters = config.sampleFilters ?? [];
     this.taxonFilters = config.taxonFilters ?? [];
+    this.recodes = config.recodes ?? [];
     this.appliedInputs = {};
     this.daResults = {};
     this.setData(data, fileName ?? 'shared-bundle');

@@ -3,6 +3,7 @@
   import type { Data, Layout, Config } from 'plotly.js';
   import { BASE_CONFIG } from '../plotTheme.js';
   import { getPlotScaleCtx } from './ResizablePlot.svelte';
+  import { getPlotDisplayCtx, applyLegendPos, modebarConfig, applyStyleToLayout, applyStyleToData } from './plotDisplay.js';
 
   interface Props {
     data: Data[];
@@ -19,6 +20,15 @@
   // chart in a block uniformly, including multi-chart plots.
   const scaleCtx = getPlotScaleCtx();
   const effHeight = $derived(Math.round(height * (scaleCtx?.get() ?? 1)));
+
+  // Block-level display options (legend / toolbar placement), applied on top of
+  // the layout the plot component built.
+  const displayCtx = getPlotDisplayCtx();
+  const legendPos = $derived(displayCtx?.get().legendPos);
+  const modebarPos = $derived(displayCtx?.get().modebarPos);
+  const style = $derived(displayCtx?.get().style);
+  const effData = $derived(applyStyleToData(data, style));
+  const effLayout = $derived(applyStyleToLayout(applyLegendPos(layout, legendPos), data, style));
 
   let container: HTMLDivElement;
   let Plotly: typeof import('plotly.js') | null = null;
@@ -37,12 +47,12 @@
     if (!container || !data?.length) return;
     const P = await loadPlotly();
 
-    const mergedConfig: Partial<Config> = { ...BASE_CONFIG, ...config };
+    const mergedConfig: Partial<Config> = { ...BASE_CONFIG, ...config, ...modebarConfig(modebarPos) };
 
     if (plotInitialized) {
-      await P.react(container, data, layout, mergedConfig);
+      await P.react(container, effData, effLayout, mergedConfig);
     } else {
-      await P.newPlot(container, data, layout, mergedConfig);
+      await P.newPlot(container, effData, effLayout, mergedConfig);
       plotInitialized = true;
     }
   }
@@ -76,8 +86,9 @@
   // Re-render when data/layout change
   $effect(() => {
     // Access reactive inputs so this effect reruns when they change
-    const _data = data;
-    const _layout = layout;
+    const _data = effData;
+    const _layout = effLayout;
+    const _modebar = modebarPos;
     if (_data && plotInitialized !== undefined) {
       renderPlot();
     }
@@ -93,4 +104,4 @@
   });
 </script>
 
-<div bind:this={container} class={className} style:height="{effHeight}px"></div>
+<div bind:this={container} class="{className} {modebarPos ? `modebar-${modebarPos}` : ''}" style:height="{effHeight}px"></div>

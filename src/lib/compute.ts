@@ -4,7 +4,7 @@
  * The dataset is sent to the worker once per upload and cached there, so each
  * beta request only ships the (small) spec and gets typed-array results back.
  */
-import type { PhyloseqData, BetaParams, SavedFilter, RankLevel, DistanceMatrix, PCoAResult, DifferentialAbundance, PermanovaResult } from './types.js';
+import type { SampleMetadata, PhyloseqData, BetaParams, SavedFilter, RankLevel, DistanceMatrix, PCoAResult, DifferentialAbundance, PermanovaResult } from './types.js';
 import type { BarplotResult, BarplotOptions } from './computations.js';
 
 interface ViewSpec {
@@ -65,6 +65,14 @@ class ComputeService {
   /** Send the dataset to the worker (copied via structured clone). Call once per upload. */
   setData(data: PhyloseqData): void {
     this.dataReady = this.call<{ ok: boolean }>({ type: 'setData', data }).then(() => undefined);
+  }
+
+  /** Replace only the sample metadata (after a value recode) — avoids re-sending the matrix. */
+  setSampleData(sampleData: SampleMetadata[]): void {
+    const ready = this.dataReady ?? Promise.resolve();
+    this.dataReady = ready
+      .then(() => this.call<{ ok: boolean }>({ type: 'setSampleData', sampleData }))
+      .then(() => undefined);
   }
 
   /** Run the count-free differential-abundance test off the main thread. */

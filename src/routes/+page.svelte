@@ -1,9 +1,11 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { store } from '$lib/store.svelte.js';
   import { initWebR, parsePhyloseq, parseCSV } from '$lib/webrParser.js';
   import ReportCanvas from '$lib/report/ReportCanvas.svelte';
   import FilterDrawer from '$lib/report/FilterDrawer.svelte';
+  import DataDrawer from '$lib/report/DataDrawer.svelte';
+  import { exportReportPdf } from '$lib/report/exportPdf.js';
   import { PLOT_META, BETA_VIEW_LABELS } from '$lib/report/blockMeta.js';
   import type { WebR } from 'webr';
 
@@ -37,6 +39,8 @@
 
   // Right drawer
   let drawerOpen = $state(false);
+  /** Right drawer for dataset edits (value remapping). Mutually exclusive with the filter drawer. */
+  let dataDrawerOpen = $state(false);
   // Left sidebar retract state
   let sidebarOpen = $state(true);
 
@@ -141,6 +145,23 @@
     URL.revokeObjectURL(url);
   }
 
+  // ─── Export PDF ───────────────────────────────────────────────────────────────
+  const reportBaseName = $derived((store.fileName ?? 'report').replace(/\.[^.]+$/, ''));
+  let exportingPdf = $state(false);
+  /** Stamped into the PDF header; refreshed on each export. */
+  let exportDate = $state('');
+  async function exportPdf() {
+    if (exportingPdf) return;
+    exportingPdf = true;
+    exportDate = new Date().toISOString().slice(0, 10);
+    try {
+      await tick();
+      await exportReportPdf(`${reportBaseName}-report`);
+    } finally {
+      exportingPdf = false;
+    }
+  }
+
   // ─── Share ──────────────────────────────────────────────────────────────────
   function shareReport() {
     const config = store.serializeConfig();
@@ -195,10 +216,10 @@
 </script>
 
 <!-- ─── Layout Shell ──────────────────────────────────────────────────────── -->
-<div class="min-h-screen bg-surface flex flex-col">
+<div class="app-shell min-h-screen bg-surface flex flex-col">
 
 <!-- TOP NAVIGATION BAR -->
-<header class="fixed top-0 w-full z-50 h-16 bg-surface flex justify-between items-center px-8 border-b border-cyan-900/20 shadow-[0_24px_40px_-4px_rgba(226,226,229,0.04)]">
+<header class="no-print fixed top-0 w-full z-50 h-16 bg-surface flex justify-between items-center px-8 border-b border-cyan-900/20 shadow-[0_24px_40px_-4px_rgba(226,226,229,0.04)]">
   <div class="flex items-center gap-8">
     <span class="text-xl font-bold tracking-tighter text-primary font-headline">
       bin<span class="text-tertiary">fire</span>
@@ -233,7 +254,15 @@
       </div>
     {/if}
     {#if store.hasData}
-      <button onclick={() => (drawerOpen = !drawerOpen)}
+      <button onclick={() => { dataDrawerOpen = !dataDrawerOpen; if (dataDrawerOpen) drawerOpen = false; }}
+        class="btn-secondary flex items-center gap-2 text-xs py-1.5 {dataDrawerOpen ? '!text-primary' : ''}"
+        title="Edit the dataset — rename metadata values (e.g. long answers → short labels) for all plots">
+        <span class="material-symbols-outlined text-sm">edit_note</span>Edit Data
+        {#if store.recodes.length > 0}
+          <span class="text-[9px] font-mono">{store.recodes.length}</span>
+        {/if}
+      </button>
+      <button onclick={() => { drawerOpen = !drawerOpen; if (drawerOpen) dataDrawerOpen = false; }}
         class="btn-secondary flex items-center gap-2 text-xs py-1.5 {drawerOpen ? '!text-primary' : ''}">
         <span class="material-symbols-outlined text-sm">filter_alt</span>Filters
         {#if store.sampleFilters.length + store.taxonFilters.length > 0}
@@ -248,6 +277,10 @@
       <button onclick={downloadBundle} class="btn-secondary flex items-center gap-2 text-xs py-1.5"
         title="Save a .binfire file (dataset + report) to share with collaborators — they open it directly, no re-upload or WebR needed">
         <span class="material-symbols-outlined text-sm">download</span>Save
+      </button>
+      <button onclick={exportPdf} disabled={exportingPdf} class="btn-secondary flex items-center gap-2 text-xs py-1.5"
+        title="Export the report as a PDF — opens the print dialog; choose “Save as PDF” as the destination">
+        <span class="material-symbols-outlined text-sm">picture_as_pdf</span>Export PDF
       </button>
       <button onclick={() => store.reset()} class="btn-ghost text-xs">
         <span class="material-symbols-outlined text-sm align-middle mr-1">close</span>Reset
@@ -272,14 +305,14 @@
 <!-- Floating reopen button (shown when the sidebar is retracted) -->
 {#if !sidebarOpen}
   <button onclick={() => (sidebarOpen = true)}
-    class="fixed left-3 top-20 z-40 w-9 h-9 rounded-full bg-surface-container-high border border-outline-variant text-on-surface-variant hover:text-primary hover:border-primary/40 shadow-md flex items-center justify-center transition-all"
+    class="no-print fixed left-3 top-20 z-40 w-9 h-9 rounded-full bg-surface-container-high border border-outline-variant text-on-surface-variant hover:text-primary hover:border-primary/40 shadow-md flex items-center justify-center transition-all"
     title="Show sidebar" aria-label="Show sidebar">
     <span class="material-symbols-outlined text-lg">menu</span>
   </button>
 {/if}
 
 <!-- LEFT SIDEBAR -->
-<aside class="fixed left-0 top-16 h-[calc(100vh-4rem-2rem)] w-60 z-40 bg-surface-container-low flex flex-col py-6 overflow-y-auto custom-scrollbar transition-transform duration-300 {sidebarOpen ? 'translate-x-0' : '-translate-x-full'}">
+<aside class="no-print fixed left-0 top-16 h-[calc(100vh-4rem-2rem)] w-60 z-40 bg-surface-container-low flex flex-col py-6 overflow-y-auto custom-scrollbar transition-transform duration-300 {sidebarOpen ? 'translate-x-0' : '-translate-x-full'}">
   <div class="px-5 mb-6">
     <div class="flex items-center gap-2.5">
       <div class="w-7 h-7 bg-primary/10 rounded flex items-center justify-center flex-shrink-0">
@@ -329,7 +362,7 @@
     </nav>
 
     <div class="px-5 mt-4">
-      <button onclick={() => (drawerOpen = true)}
+      <button onclick={() => { drawerOpen = true; dataDrawerOpen = false; }}
         class="w-full bg-surface-container border border-outline-variant/30 text-on-surface-variant py-2 px-3 rounded text-[11px] hover:text-primary hover:border-primary/40 transition-all flex items-center justify-center gap-2">
         <span class="material-symbols-outlined text-sm">filter_alt</span>
         Manage Filters
@@ -350,9 +383,12 @@
 {#if drawerOpen && store.hasData}
   <FilterDrawer {store} onClose={() => (drawerOpen = false)} />
 {/if}
+{#if dataDrawerOpen && store.hasData}
+  <DataDrawer {store} onClose={() => (dataDrawerOpen = false)} />
+{/if}
 
 <!-- MAIN CONTENT AREA -->
-<main class="{sidebarOpen ? 'ml-60' : 'ml-0'} {drawerOpen && store.hasData ? 'mr-80' : 'mr-0'} pt-20 px-8 pb-14 min-h-screen bg-surface-dim transition-all duration-300">
+<main class="report-main {sidebarOpen ? 'ml-60' : 'ml-0'} {dataDrawerOpen && store.hasData ? 'mr-96' : drawerOpen && store.hasData ? 'mr-80' : 'mr-0'} pt-20 px-8 pb-14 min-h-screen bg-surface-dim transition-all duration-300">
   <div class="max-w-5xl mx-auto">
 
     <header class="flex justify-between items-end mb-8">
@@ -366,6 +402,7 @@
             {store.phyloseqData.nSamples} samples · {store.phyloseqData.nTaxa} taxa ·
             {store.phyloseqData.isRawCounts ? 'raw counts' : 'normalized values'}
           </p>
+          <p class="print-only text-on-surface-variant text-[11px] font-mono mt-1">{store.fileName} · exported {exportDate}</p>
         {/if}
       </div>
     </header>
@@ -470,7 +507,7 @@
 </main>
 
 <!-- BOTTOM STATUS BAR -->
-<footer class="fixed bottom-0 w-full h-8 z-50 bg-surface border-t border-cyan-900/10 flex items-center justify-between px-6 font-mono text-[10px]">
+<footer class="no-print fixed bottom-0 w-full h-8 z-50 bg-surface border-t border-cyan-900/10 flex items-center justify-between px-6 font-mono text-[10px]">
   <div class="flex items-center gap-6">
     <div class="flex items-center gap-2">
       <span class="text-on-surface-variant/50">STATUS:</span>

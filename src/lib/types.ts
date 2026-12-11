@@ -238,6 +238,47 @@ export type AxisTransform = 'linear' | 'log' | 'reverse';
 /** Where the legend sits (bottom by default so it clears the plot toolbar). */
 export type LegendPos = 'bottom' | 'right' | 'top' | 'hidden';
 
+/** Where Plotly's own toolbar (zoom / pan / download…) sits relative to the chart. */
+export type ModebarPos = 'top-right' | 'top-left' | 'bottom-right' | 'bottom-left' | 'above' | 'hidden';
+
+/**
+ * Per-block appearance settings (the ggplot `theme()` of a block). Every key is
+ * optional; unset = the plot's own default. Applied on top of the finished
+ * Plotly figure, so they work for every plot type.
+ */
+export interface PlotStyle {
+  /** X tick label angle in degrees (0 = horizontal, -45 = slanted, -90 = vertical). */
+  xTickAngle?: number;
+  /** Hide x tick labels entirely (e.g. hundreds of sample names). */
+  hideXLabels?: boolean;
+  /** Truncate x tick labels and legend entries to this many characters. */
+  labelMax?: number;
+  /** Base font size in px for tick labels and legend (axis titles are +1). */
+  fontSize?: number;
+  /** Show gridlines. */
+  showGrid?: boolean;
+  /** Categorical colour palette key (see PALETTES in plotTheme). */
+  palette?: string;
+  /** Axis title overrides. */
+  xTitle?: string;
+  yTitle?: string;
+}
+
+/**
+ * Rename the values of a metadata column (e.g. long questionnaire answers →
+ * short labels). Applied to the dataset itself, so every plot, filter and test
+ * sees the new values. With `target` set the result goes into a new column and
+ * the source column is left untouched.
+ */
+export interface ValueRecode {
+  id: string;
+  column: string;
+  /** New column name; empty/undefined = replace values in `column`. */
+  target?: string;
+  /** Original value (as text) → new value. Unlisted / empty entries keep the original. */
+  map: Record<string, string>;
+}
+
 /**
  * Which sub-plot a beta-diversity block shows. `all` renders every view stacked
  * (default); the others isolate one view so a composite block can be "pulled
@@ -302,8 +343,14 @@ export interface PlotParams {
   aes?: PlotAes;
   /** Custom plot: Y-axis scale transform. */
   yTrans?: AxisTransform;
-  /** Custom plot: legend placement. */
+  /** Legend placement. Unset = the plot's own default (custom plot: bottom). */
   legendPos?: LegendPos;
+  /** Placement of the Plotly toolbar. Unset = top right, shown on hover. */
+  modebarPos?: ModebarPos;
+  /** Beta diversity: draw a 95% ellipse around each colour group in the 2D ordination. */
+  ellipses?: boolean;
+  /** Appearance overrides (label angle, font size, palette…). */
+  style?: PlotStyle;
   /**
    * Data Table: dataset feature columns (field keys) to display, in order.
    * Undefined or empty = every available column. The Sample column is always shown.
@@ -374,6 +421,8 @@ export interface ReportConfig {
   blocks: ReportBlock[];
   sampleFilters: SampleFilter[];
   taxonFilters: TaxonFilter[];
+  /** Metadata value remappings, applied to the dataset in order. */
+  recodes?: ValueRecode[];
   version: number;
 }
 

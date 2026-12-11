@@ -112,3 +112,113 @@
 .wasm-processing {
   animation: wasm-pulse 1.8s ease-in-out infinite;
 }
+
+/* ─── PDF export / print layout ────────────────────────────────────────────────
+   `html.printing` is set by exportReportPdf() just before window.print(), so the
+   charts can be re-measured at the page width first. The same rules are what
+   makes the PDF: app chrome and editing controls go, the report stays. */
+.print-only { display: none; }
+
+@page {
+  size: A4;
+  margin: 12mm;
+  /* Paint the page margins too, so the dark report has no white frame. */
+  background: #121416;
+}
+
+html.printing,
+html.printing body {
+  background: var(--md-sys-color-surface) !important;
+}
+html.printing * {
+  -webkit-print-color-adjust: exact !important;
+  print-color-adjust: exact !important;
+  transition: none !important;
+}
+
+/* App chrome and editing controls */
+html.printing .no-print,
+html.printing .block-toolbar,
+html.printing .add-zone,
+html.printing .params-panel,
+html.printing .resize-handle,
+html.printing .style-toggle,
+html.printing .compute-overlay,
+html.printing .modebar-container,
+html.printing .report-canvas button:not(.var-btn),
+html.printing .report-canvas input,
+html.printing .report-canvas tr.filter-row {
+  display: none !important;
+}
+html.printing .print-only { display: block; }
+
+/* Report column = printable width of an A4 page (210mm − 2 × 12mm) */
+html.printing .report-main {
+  margin: 0 !important;
+  padding: 0 !important;
+  min-height: 0 !important;
+  background: transparent !important;
+}
+html.printing .report-main > div {
+  width: 186mm;
+  max-width: none;
+  margin: 0;
+}
+html.printing .app-shell { min-height: 0 !important; }
+
+/* Flatten cards and un-clip scrolling tables so nothing is cut off */
+html.printing .module-card {
+  box-shadow: none !important;
+  background: var(--md-sys-color-surface-container) !important;
+  padding: 5mm;
+}
+html.printing .dt-wrap,
+html.printing .table-wrap,
+html.printing .overflow-x-auto {
+  overflow: visible !important;
+  max-height: none !important;
+}
+html.printing .dt-table thead th { position: static !important; }
+html.printing .var-btn { text-decoration: none; cursor: default; }
+
+/* Page breaks: keep charts, table rows and headings whole */
+html.printing .block-row { margin-bottom: 5mm; }
+html.printing .module-card,
+html.printing .js-plotly-plot,
+html.printing tr {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+html.printing h1, html.printing h2, html.printing h3, html.printing h4 {
+  break-after: avoid;
+  page-break-after: avoid;
+}
+html.printing thead { display: table-header-group; }
+/* A chart stays with its own heading + caption (multi-chart blocks stack these). */
+html.printing .module-card .space-y-8 > div,
+html.printing .module-card .space-y-6 > div {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+@media screen {
+  /* While the dialog is opening the page is briefly in print layout on screen. */
+  html.printing { overflow: hidden; }
+}
+
+/* ─── Plotly toolbar (modebar) placement ───────────────────────────────────────
+   Plotly pins it to the top-right corner; these classes (set by PlotlyChart from
+   the block's "Plot toolbar" option) move it to another corner or above the plot. */
+/* Tailwind's reset makes every <svg> a block, which stacked the toolbar icons
+   into a tall column covering the plot. Restore Plotly's single slim row. */
+.js-plotly-plot .modebar-btn svg { display: inline-block; }
+
+.modebar-top-left .modebar { left: 2px !important; right: auto !important; }
+.modebar-bottom-right .modebar-container,
+.modebar-bottom-left .modebar-container { top: auto !important; bottom: 0 !important; }
+.modebar-bottom-right .modebar,
+.modebar-bottom-left .modebar { top: auto !important; bottom: 2px !important; }
+.modebar-bottom-left .modebar { left: 2px !important; right: auto !important; }
+.modebar-above { margin-top: 28px; }
+.modebar-above .modebar { top: -26px !important; }
+html.printing .modebar-above { margin-top: 0; }

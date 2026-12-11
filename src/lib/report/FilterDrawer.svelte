@@ -10,7 +10,7 @@
   let { store, onClose }: Props = $props();
 </script>
 
-<aside class="fixed right-0 top-16 h-[calc(100vh-4rem-2rem)] w-80 z-40 bg-surface-container-low
+<aside class="no-print fixed right-0 top-16 h-[calc(100vh-4rem-2rem)] w-80 z-40 bg-surface-container-low
               border-l border-cyan-900/10 shadow-[-10px_0_30px_rgba(0,0,0,0.3)] flex flex-col
               overflow-y-auto custom-scrollbar">
   <div class="p-5 border-b border-white/5 flex items-center justify-between">

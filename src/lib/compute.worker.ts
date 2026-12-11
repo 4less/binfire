@@ -10,7 +10,7 @@
  * requests sharing the same view (e.g. a barplot and its taxon picker) only
  * pay the matrix copy once.
  */
-import type { PhyloseqData, BetaParams, SavedFilter, RankLevel, PermanovaResult } from './types.js';
+import type { PhyloseqData, BetaParams, SavedFilter, RankLevel, PermanovaResult, SampleMetadata } from './types.js';
 import { computeMetadataPermanova } from './permanova.js';
 import {
   deriveView,
@@ -30,6 +30,7 @@ interface ViewSpec {
 
 type InMsg =
   | { type: 'setData'; id: number; data: PhyloseqData }
+  | { type: 'setSampleData'; id: number; sampleData: SampleMetadata[] }
   | { type: 'beta'; id: number; viewSpec: ViewSpec; betaParams: BetaParams }
   | { type: 'diff'; id: number; viewSpec: ViewSpec; groupBy: string }
   | { type: 'barplot'; id: number; viewSpec: ViewSpec; options: BarplotOptions }
@@ -75,6 +76,15 @@ self.onmessage = (e: MessageEvent<InMsg>) => {
 
   if (msg.type === 'setData') {
     dataset = msg.data;
+    viewCache.clear();
+    permanovaCache.clear();
+    post({ id: msg.id, ok: true });
+    return;
+  }
+
+  // Metadata-only update (value recodes): keep the abundance matrix, drop caches.
+  if (msg.type === 'setSampleData') {
+    if (dataset) dataset = { ...dataset, sampleData: msg.sampleData };
     viewCache.clear();
     permanovaCache.clear();
     post({ id: msg.id, ok: true });

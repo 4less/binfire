@@ -18,6 +18,7 @@
   import type { CustomPlotSpec } from './customPlot.js';
   import ResizablePlot from '$lib/plots/ResizablePlot.svelte';
   import PlotParamsPanel from './PlotParamsPanel.svelte';
+  import { setPlotDisplayCtx } from '$lib/plots/plotDisplay.js';
 
   interface Props {
     block: PlotBlock;
@@ -45,6 +46,9 @@
           : store.blockInput(block))
   );
   const params = $derived(input.params);
+
+  // Legend / toolbar placement for every chart in this block.
+  setPlotDisplayCtx(() => ({ legendPos: params.legendPos, modebarPos: params.modebarPos, style: params.style }));
 
   /**
    * Whether this block should compute/render now. Manual blocks on a large
@@ -361,7 +365,7 @@
         {/if}
         <ResizablePlot scale={params.plotScale ?? 1} targetScale={block.params.plotScale ?? 1} onScaleChange={onScale}>
           <BetaDiversity pcoaResult={betaResult.pcoaResult} distanceMatrix={betaResult.distanceMatrix} params={betaParams} phyloseqData={view} betaView={params.betaView ?? 'all'}
-            permanova={betaResult.permanova} onColorBy={(v) => store.updatePlotParams(block.id, { groupBy: v })} />
+            permanova={betaResult.permanova} ellipses={params.ellipses ?? false} onColorBy={(v) => store.updatePlotParams(block.id, { groupBy: v })} />
         </ResizablePlot>
       </div>
     {:else if betaComputing}

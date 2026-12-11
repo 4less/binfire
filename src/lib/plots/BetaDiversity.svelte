@@ -15,9 +15,11 @@
     permanova?: PermanovaResult | null;
     /** Colour the ordination by a metadata variable (clicking a driver row). */
     onColorBy?: (variable: string) => void;
+    /** Draw a 95% ellipse around each colour group in the 2D ordination. */
+    ellipses?: boolean;
   }
 
-  let { pcoaResult, distanceMatrix, params, phyloseqData, betaView = 'all', permanova = null, onColorBy }: Props = $props();
+  let { pcoaResult, distanceMatrix, params, phyloseqData, betaView = 'all', permanova = null, onColorBy, ellipses = false }: Props = $props();
 
   // ─── Metadata drivers (PERMANOVA) ─────────────────────────────────────────
   const driverRows = $derived(permanova?.rows ?? []);
@@ -25,6 +27,67 @@
   const fmtP = (p: number) => (p < 0.001 ? p.toExponential(1) : p.toFixed(3));
 
   const show = (v: BetaView) => betaView === 'all' || betaView === v;
+
+  // ─── Group ellipses ───────────────────────────────────────────────────────
+  /** χ² quantile (2 df, 95%): scales a covariance ellipse to cover 95% of a bivariate normal. */
+  const CHI2_95_2DF = 5.991464547;
+
+  /**
+   * Outline of the 95% covariance ellipse of a point cloud (ggplot's
+   * `stat_ellipse(type = "norm")`). Null for fewer than 3 points or a
+   * degenerate (collinear) group.
+   */
+  function ellipseOutline(xs: number[], ys: number[], steps = 72): { x: number[]; y: number[] } | null {
+    const m = xs.length;
+    if (m < 3) return null;
+    let mx = 0, my = 0;
+    for (let i = 0; i < m; i++) { mx += xs[i]; my += ys[i]; }
+    mx /= m; my /= m;
+    let sxx = 0, syy = 0, sxy = 0;
+    for (let i = 0; i < m; i++) {
+      const dx = xs[i] - mx, dy = ys[i] - my;
+      sxx += dx * dx; syy += dy * dy; sxy += dx * dy;
+    }
+    sxx /= m - 1; syy /= m - 1; sxy /= m - 1;
+    // Eigen-decomposition of the 2×2 covariance matrix.
+    const tr = sxx + syy;
+    const disc = Math.sqrt(Math.max(0, ((sxx - syy) / 2) ** 2 + sxy * sxy));
+    const l1 = tr / 2 + disc, l2 = tr / 2 - disc;
+    if (!(l1 > 0) || !(l2 > 1e-14 * l1)) return null;
+    // Direction of the major axis.
+    const angle = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+    const a = Math.sqrt(CHI2_95_2DF * l1), b = Math.sqrt(CHI2_95_2DF * l2);
+    const cos = Math.cos(angle), sin = Math.sin(angle);
+    const x: number[] = [], y: number[] = [];
+    for (let k = 0; k <= steps; k++) {
+      const t = (2 * Math.PI * k) / steps;
+      const ex = a * Math.cos(t), ey = b * Math.sin(t);
+      x.push(mx + ex * cos - ey * sin);
+      y.push(my + ex * sin + ey * cos);
+    }
+    return { x, y };
+  }
+
+  /**
+   * Axis ranges framing the *points* only. Used while ellipses are shown so the
+   * (often much larger) ellipses are clipped by the frame instead of zooming it out.
+   */
+  const pointFrame = $derived((() => {
+    if (!ellipses || !params.colorBy || !pcoaResult || pcoaResult.nSamples === 0) return null;
+    const n = pcoaResult.nSamples, k = pcoaResult.nAxes;
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (let i = 0; i < n; i++) {
+      const x = pcoaResult.coordinates[i * k];
+      const y = k > 1 ? pcoaResult.coordinates[i * k + 1] : 0;
+      if (x < x0) x0 = x; if (x > x1) x1 = x;
+      if (y < y0) y0 = y; if (y > y1) y1 = y;
+    }
+    const pad = (lo: number, hi: number): [number, number] => {
+      const span = hi - lo || Math.abs(hi) || 1;
+      return [lo - span * 0.08, hi + span * 0.08];
+    };
+    return { x: pad(x0, x1), y: pad(y0, y1) };
+  })());
 
   // ─── PCoA scatter (Axis 1 vs 2) ──────────────────────────────────────────
   const pcoaTraces: Data[] = $derived((() => {
@@ -52,10 +115,12 @@
         g.y.push(y[i]);
         g.names.push(names[i]);
       }
-      return Array.from(groups.entries()).map(([group, d], i) => ({
+      const entries = Array.from(groups.entries());
+      const points: Data[] = entries.map(([group, d], i) => ({
         type: 'scatter' as const,
         mode: 'markers' as const,
         name: group,
+        legendgroup: group,
         x: d.x,
         y: d.y,
         text: d.names,
@@ -67,6 +132,29 @@
         },
         hovertemplate: `<b>%{text}</b><br>PCo1: %{x:.4f}<br>PCo2: %{y:.4f}<extra></extra>`
       }));
+      if (!ellipses) return points;
+      // Ellipses go underneath the points and share the group's legend entry, so
+      // hiding a group in the legend hides its ellipse too.
+      const outlines: Data[] = [];
+      entries.forEach(([group, d], i) => {
+        const e = ellipseOutline(d.x, d.y);
+        if (!e) return;
+        const color = CATEGORICAL_PALETTE[i % CATEGORICAL_PALETTE.length];
+        outlines.push({
+          type: 'scatter' as const,
+          mode: 'lines' as const,
+          name: group,
+          legendgroup: group,
+          showlegend: false,
+          x: e.x,
+          y: e.y,
+          line: { color, width: 1.5 },
+          fill: 'toself' as const,
+          fillcolor: color + '14',
+          hoverinfo: 'skip' as const
+        });
+      });
+      return [...outlines, ...points];
     }
 
     return [{
@@ -91,6 +179,7 @@
   const pcoaLayout = $derived(themedLayout({
     xaxis: {
       title: { text: `PCo1 (${ve[0] !== undefined ? (ve[0] * 100).toFixed(1) : '?'}% var. explained)` },
+      ...(pointFrame ? { range: pointFrame.x, autorange: false } : {}),
       zeroline: true,
       zerolinecolor: COLORS.outlineVariant,
       zerolinewidth: 1,
@@ -101,6 +190,7 @@
     },
     yaxis: {
       title: { text: `PCo2 (${ve[1] !== undefined ? (ve[1] * 100).toFixed(1) : '?'}% var. explained)` },
+      ...(pointFrame ? { range: pointFrame.y, autorange: false } : {}),
       zeroline: true,
       zerolinecolor: COLORS.outlineVariant,
       zerolinewidth: 1,
@@ -333,6 +423,7 @@
         Principal Coordinates Analysis using {params.distanceMetric === 'braycurtis' ? 'Bray-Curtis' : params.distanceMetric === 'jaccard' ? 'Jaccard' : 'Aitchison (CLR-Euclidean)'} distance.
         Samples clustering together are more similar in community composition.
         {params.colorBy ? `Points colored by ${params.colorBy}.` : 'Upload sample metadata to color by groups.'}
+        {#if ellipses && params.colorBy}Ellipses mark the 95% region of each group (groups of fewer than 3 samples get none); the frame stays fitted to the points.{/if}
       </p>
       <PlotlyChart data={pcoaTraces} layout={pcoaLayout} height={340} class="w-full" />
     </div>

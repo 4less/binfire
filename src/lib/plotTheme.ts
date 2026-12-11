@@ -137,3 +137,32 @@ export function themedLayout(overrides: Partial<Layout> = {}): Partial<Layout> {
     margin: { ...BASE_LAYOUT.margin, ...overrides.margin }
   };
 }
+
+/**
+ * Alternative categorical palettes selectable per plot (Appearance → Colours).
+ * `default` is the app palette the plot components draw with; the others are
+ * swapped in afterwards by position, so group N keeps "the Nth colour".
+ */
+export const PALETTES: Record<string, { label: string; colors: string[] }> = {
+  default: { label: 'binfire (teal / purple)', colors: CATEGORICAL_PALETTE },
+  okabe: {
+    label: 'Okabe–Ito (colour-blind safe)',
+    colors: ['#56b4e9', '#e69f00', '#009e73', '#f0e442', '#cc79a7', '#d55e00', '#0072b2', '#bbbbbb']
+  },
+  tableau: {
+    label: 'Tableau 10',
+    colors: ['#4e79a7', '#f28e2b', '#e15759', '#76b7b2', '#59a14f', '#edc948', '#b07aa1', '#ff9da7', '#9c755f', '#bab0ac']
+  },
+  set2: {
+    label: 'Set 2 (soft)',
+    colors: ['#66c2a5', '#fc8d62', '#8da0cb', '#e78ac3', '#a6d854', '#ffd92f', '#e5c494', '#b3b3b3']
+  },
+  bright: {
+    label: 'Bright',
+    colors: ['#4477aa', '#ee6677', '#228833', '#ccbb44', '#66ccee', '#aa3377', '#bbbbbb']
+  },
+  grey: {
+    label: 'Greyscale',
+    colors: ['#f0f0f0', '#bdbdbd', '#969696', '#737373', '#d9d9d9', '#525252']
+  }
+};
