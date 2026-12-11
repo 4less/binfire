@@ -178,6 +178,9 @@
     URL.revokeObjectURL(url);
   }
 
+  /** Groups dropped from the comparison (same for every rank of a run). */
+  const excludedGroups = $derived(run?.ranks[0]?.result.excluded ?? []);
+
   /** Per-rank notes for ranks that couldn't be tested. */
   const rankNotes = $derived<RankDAResult[]>(run ? run.ranks.filter(r => r.result.note) : []);
 </script>
@@ -237,6 +240,14 @@
       <span class="sum-meta">{run.ranks.filter(r => r.result.test).length} rank{run.ranks.filter(r => r.result.test).length > 1 ? 's' : ''} · {allRows.length} taxa tested</span>
       <span class="sum-sig">{nSignificant} significant (q &lt; 0.05)</span>
     </div>
+
+    {#if excludedGroups.length > 0}
+      <p class="da-hint">
+        Left out of the test:
+        {#each excludedGroups as e, i}{i > 0 ? '; ' : ''}{#if e.reason === 'missing'}<strong>{e.n}</strong> sample{e.n === 1 ? '' : 's'} with no value{:else}<strong>{e.group}</strong> (only {e.n} sample){/if}{/each}.
+        Groups need at least two samples.
+      </p>
+    {/if}
 
     {#each rankNotes as rn}
       <p class="da-hint">{rn.rankLabel}: {rn.result.note}</p>

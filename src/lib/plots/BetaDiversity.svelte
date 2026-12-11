@@ -1,9 +1,11 @@
 <script lang="ts">
+  import { groupLabel } from '../metadata.js';
   import type { Data } from 'plotly.js';
   import PlotlyChart from './PlotlyChart.svelte';
   import TableView, { type TableColumn } from '../report/TableView.svelte';
+  import { MISSING_LABEL } from '../metadata.js';
   import { themedLayout, COLORS, CATEGORICAL_PALETTE } from '../plotTheme.js';
-  import type { PCoAResult, DistanceMatrix, BetaParams, PhyloseqData, BetaView, PermanovaResult, MetadataAssociation } from '../types.js';
+  import type { PCoAResult, DistanceMatrix, BetaParams, PhyloseqData, BetaView, PermanovaResult, MetadataAssociation, SimperResult, SimperRow } from '../types.js';
 
   interface Props {
     pcoaResult: PCoAResult;
@@ -18,9 +20,11 @@
     onColorBy?: (variable: string) => void;
     /** Draw a 95% ellipse around each colour group in the 2D ordination. */
     ellipses?: boolean;
+    /** Run SIMPER for two groups of the colour-by variable (computed off the main thread). */
+    simper?: (groupA: string, groupB: string) => Promise<SimperResult | null>;
   }
 
-  let { pcoaResult, distanceMatrix, params, phyloseqData, betaView = 'all', permanova = null, onColorBy, ellipses = false }: Props = $props();
+  let { pcoaResult, distanceMatrix, params, phyloseqData, betaView = 'all', permanova = null, onColorBy, ellipses = false, simper }: Props = $props();
 
   // ─── Metadata drivers (PERMANOVA) ─────────────────────────────────────────
   const driverRows = $derived(permanova?.rows ?? []);
@@ -37,7 +41,13 @@
     { key: 'levels', label: 'Groups', type: 'number', value: r => r.levels, title: 'Number of groups (categorical variables)', defaultDir: 1 },
     { key: 'n', label: 'Samples', type: 'number', value: r => r.n, title: 'Samples with a value for this variable' },
     {
-      key: 'r2', label: 'R² (% variance explained)', type: 'number', bar: true, filterHint: '>5',
+      key: 'adjR2', label: 'Adjusted R²', type: 'number', bar: true, filterHint: '>1',
+      title: 'Variance explained, corrected for the number of groups and samples. Use this to compare variables; around 0% means nothing beyond chance.',
+      value: r => (Number.isFinite(r.adjR2) ? r.adjR2 * 100 : null), format: v => (v == null ? '–' : `${(v as number).toFixed(1)}%`)
+    },
+    {
+      key: 'r2', label: 'R²', type: 'number', filterHint: '>5',
+      title: 'Raw share of variance explained. Grows by chance with more groups and fewer samples, so it is not comparable across variables.',
       value: r => r.r2 * 100, format: v => `${(v as number).toFixed(1)}%`
     },
     { key: 'f', label: 'F', type: 'number', value: r => (Number.isFinite(r.fStat) ? r.fStat : null), format: v => (v == null ? '∞' : (v as number).toFixed(2)) },
@@ -46,6 +56,81 @@
   ]);
 
   const show = (v: BetaView) => betaView === 'all' || betaView === v;
+
+  // ─── SIMPER: taxa contributions between two groups ────────────────────────
+  /** Groups of the colour-by variable with their sample counts, largest first. */
+  const simperGroups = $derived((() => {
+    const colorBy = params.colorBy;
+    if (!colorBy || !phyloseqData) return [];
+    const counts = new Map<string, number>();
+    for (const rec of phyloseqData.sampleData) {
+      const g = groupLabel(rec?.[colorBy]);
+      counts.set(g, (counts.get(g) ?? 0) + 1);
+    }
+    return [...counts.entries()].map(([name, n]) => ({ name, n })).sort((a, b) => b.n - a.n);
+  })());
+
+  let simperA = $state<string | null>(null);
+  let simperB = $state<string | null>(null);
+  // Default to the two largest real groups; keep the user's choice while it stays valid.
+  const pairA = $derived((() => {
+    if (simperA && simperGroups.some(g => g.name === simperA)) return simperA;
+    const real = simperGroups.filter(g => g.name !== MISSING_LABEL);
+    return (real[0] ?? simperGroups[0])?.name ?? null;
+  })());
+  const pairB = $derived((() => {
+    if (simperB && simperB !== pairA && simperGroups.some(g => g.name === simperB)) return simperB;
+    const rest = simperGroups.filter(g => g.name !== pairA);
+    return (rest.find(g => g.name !== MISSING_LABEL) ?? rest[0])?.name ?? null;
+  })());
+
+  let simperResult = $state<SimperResult | null>(null);
+  let simperBusy = $state(false);
+  let simperError = $state<string | null>(null);
+  const simperWanted = $derived(betaView === 'all' || betaView === 'simper');
+
+  $effect(() => {
+    const a = pairA, b = pairB, run = simper;
+    // Re-run whenever the block recomputes (rank, filters, normalization…): the
+    // distance matrix is replaced on every such change.
+    void distanceMatrix;
+    if (!simperWanted || !run || !a || !b) { simperResult = null; return; }
+    let cancelled = false;
+    simperBusy = true;
+    simperError = null;
+    run(a, b)
+      .then(r => { if (!cancelled) { simperResult = r; simperBusy = false; } })
+      .catch(e => { if (!cancelled) { simperResult = null; simperError = String(e); simperBusy = false; } });
+    return () => { cancelled = true; };
+  });
+
+  const fmtAbund = (v: string | number | null | undefined) => {
+    const x = v as number;
+    if (x === 0) return '0';
+    return Math.abs(x) >= 100 ? x.toFixed(0) : Math.abs(x) >= 1 ? x.toFixed(2) : x.toPrecision(2);
+  };
+  const simperColumns = $derived<TableColumn<SimperRow>[]>(simperResult ? [
+    { key: 'taxon', label: 'Taxon', type: 'text', value: r => r.taxon, truncate: true },
+    {
+      key: 'percent', label: 'Contribution', type: 'number', bar: true, filterHint: '>1',
+      title: 'Share of the average Bray-Curtis dissimilarity between the two groups',
+      value: r => r.percent, format: v => `${(v as number).toFixed(1)}%`
+    },
+    {
+      key: 'cumulative', label: 'Cumulative', type: 'number', defaultDir: 1, filterHint: '<70',
+      title: 'Running total in order of contribution',
+      value: r => r.cumulative, format: v => `${(v as number).toFixed(1)}%`
+    },
+    {
+      key: 'ratio', label: 'Consistency', type: 'number', filterHint: '>1',
+      title: 'Contribution ÷ its standard deviation across sample pairs. Above ~1: the taxon separates the groups consistently, not just in a few samples.',
+      value: r => r.ratio, format: v => (v == null ? '–' : (v as number).toFixed(2))
+    },
+    { key: 'higherIn', label: 'Higher in', type: 'text', value: r => r.higherIn,
+      options: [simperResult.groupA, simperResult.groupB].map(g => ({ value: g, label: g })) },
+    { key: 'meanA', label: `Mean · ${simperResult.groupA}`, type: 'number', value: r => r.meanA, format: fmtAbund },
+    { key: 'meanB', label: `Mean · ${simperResult.groupB}`, type: 'number', value: r => r.meanB, format: fmtAbund }
+  ] : []);
 
   // ─── Group ellipses ───────────────────────────────────────────────────────
   /** χ² quantile (2 df, 95%): scales a covariance ellipse to cover 95% of a bivariate normal. */
@@ -127,7 +212,7 @@
     if (colorBy && phyloseqData) {
       const groups = new Map<string, { x: number[]; y: number[]; names: string[] }>();
       for (let i = 0; i < n; i++) {
-        const group = phyloseqData.sampleData[i]?.[colorBy]?.toString() ?? 'Unknown';
+        const group = groupLabel(phyloseqData.sampleData[i]?.[colorBy]);
         if (!groups.has(group)) groups.set(group, { x: [], y: [], names: [] });
         const g = groups.get(group)!;
         g.x.push(x[i]);
@@ -233,7 +318,7 @@
     if (colorBy && phyloseqData) {
       const groups = new Map<string, { x: number[]; y: number[]; z: number[]; names: string[] }>();
       for (let i = 0; i < n; i++) {
-        const group = phyloseqData.sampleData[i]?.[colorBy]?.toString() ?? 'Unknown';
+        const group = groupLabel(phyloseqData.sampleData[i]?.[colorBy]);
         if (!groups.has(group)) groups.set(group, { x: [], y: [], z: [], names: [] });
         const g = groups.get(group)!;
         g.x.push(pcoaResult.coordinates[i * k + 0]);
@@ -457,18 +542,73 @@
         with {permanova.permutations} permutations. Click a column to sort{onColorBy ? ', or a variable to colour the ordination by it' : ''}.
       </p>
       <TableView columns={driverColumns} rows={driverRows} rowKey={(r) => r.variable}
-        sort={{ key: 'r2', dir: -1 }} pageSize={15} searchable searchPlaceholder="Search variables…"
+        sort={{ key: 'adjR2', dir: -1 }} pageSize={15} searchable searchPlaceholder="Search variables…"
         noun="variables" csvName="permanova_metadata_drivers" maxHeight="28rem"
         emphasize={(r) => r.qValue < 0.05} highlight={(r) => params.colorBy === r.variable}
         emptyText="No variable matches the current filters." />
       <p class="text-[10px] text-on-surface-variant mt-2 italic leading-snug">
         Each variable is fitted alone (equivalent to <code>adonis2(dist ~ variable)</code>) on the samples that have a value for it,
-        so R² values of correlated variables overlap and do not add up. Bold rows have q &lt; 0.05.
+        so R² values of correlated variables overlap and do not add up. The table is ranked by adjusted R², which corrects raw R² for the number of groups and samples and is the fair way to compare variables. Bold rows have q &lt; 0.05.
         A significant result can also reflect groups differing in spread rather than position.
         {#if permanova.skipped.length > 0}
           Not tested: {permanova.skipped.map(s => `${s.variable} (${s.reason})`).join('; ')}.
         {/if}
       </p>
+    </div>
+  {/if}
+
+  <!-- SIMPER: which taxa make two groups different -->
+  {#if show('simper') && simper && (betaView === 'simper' || simperGroups.length >= 2)}
+    <div>
+      <h4 class="text-xs font-bold uppercase tracking-widest text-on-surface-variant mb-1">Taxa Contributions (SIMPER)</h4>
+      {#if !params.colorBy}
+        <p class="text-[11px] text-on-surface-variant italic">Pick a <strong class="not-italic">Group / color by</strong> variable in the parameters to compare two of its groups.</p>
+      {:else if simperGroups.length < 2}
+        <p class="text-[11px] text-on-surface-variant italic">{params.colorBy} has only one group in these samples — nothing to compare.</p>
+      {:else}
+        <p class="text-[11px] text-on-surface-variant mb-3 italic">
+          Which taxa account for the Bray-Curtis dissimilarity between two groups of <strong class="not-italic">{params.colorBy}</strong>.
+          {#if params.distanceMetric !== 'braycurtis'}SIMPER is defined for Bray-Curtis only, so it uses Bray-Curtis here regardless of the block's distance metric.{/if}
+        </p>
+        <div class="flex flex-wrap items-center gap-2 mb-3 text-[11px] text-on-surface-variant">
+          <span class="font-bold uppercase tracking-widest text-[10px]">Compare</span>
+          <select class="select-field !w-auto max-w-[18rem]" aria-label="First group" value={pairA}
+            onchange={(e) => (simperA = (e.target as HTMLSelectElement).value)}>
+            {#each simperGroups as g}<option value={g.name} disabled={g.name === pairB}>{g.name} ({g.n})</option>{/each}
+          </select>
+          <span>vs</span>
+          <select class="select-field !w-auto max-w-[18rem]" aria-label="Second group" value={pairB}
+            onchange={(e) => (simperB = (e.target as HTMLSelectElement).value)}>
+            {#each simperGroups as g}<option value={g.name} disabled={g.name === pairA}>{g.name} ({g.n})</option>{/each}
+          </select>
+          {#if simperBusy}
+            <span class="flex items-center gap-1 text-tertiary"><span class="material-symbols-outlined animate-spin" style="font-size:14px">progress_activity</span>Computing…</span>
+          {/if}
+        </div>
+        {#if simperError}
+          <p class="text-[11px] text-error">SIMPER failed: {simperError}</p>
+        {:else if simperResult}
+          <p class="text-[11px] text-on-surface mb-2">
+            Average dissimilarity between <strong>{simperResult.groupA}</strong> ({simperResult.nA} samples) and
+            <strong>{simperResult.groupB}</strong> ({simperResult.nB} samples): <strong>{(simperResult.overall * 100).toFixed(1)}%</strong>,
+            spread over {simperResult.nTaxaContributing} taxa.
+          </p>
+          <TableView columns={simperColumns} rows={simperResult.rows} rowKey={(r) => r.taxon}
+            sort={{ key: 'percent', dir: -1 }} pageSize={15} searchable searchPlaceholder="Search taxa…"
+            noun="taxa" csvName={`simper_${params.colorBy}_${simperResult.groupA}_vs_${simperResult.groupB}`} maxHeight="28rem" />
+          <p class="text-[10px] text-on-surface-variant mt-2 italic leading-snug">
+            Contribution is each taxon's share of that dissimilarity; the shares add up to 100%. This is a breakdown, not a
+            statistical test: abundant and highly variable taxa rank high by construction, so check “Consistency” and confirm
+            candidates in a Differential Abundance block.
+            {#if simperResult.pairsUsed < simperResult.pairsTotal}
+              Based on a random {simperResult.pairsUsed.toLocaleString()} of {simperResult.pairsTotal.toLocaleString()} sample pairs.
+            {/if}
+            {#if simperResult.rows.length < simperResult.nTaxaContributing}
+              Showing the top {simperResult.rows.length} taxa.
+            {/if}
+          </p>
+        {/if}
+      {/if}
     </div>
   {/if}
 

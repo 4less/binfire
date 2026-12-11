@@ -80,6 +80,8 @@ export interface DifferentialAbundance {
   byTaxon: Map<string, TaxonDA>;
   /** Set when the test could not run (too few groups/samples). */
   note: string | null;
+  /** Groups left out of the test: samples with no value, and groups with fewer than two samples. */
+  excluded?: { group: string; n: number; reason: 'missing' | 'too-small' }[];
 }
 
 /** Differential abundance computed at one taxonomic rank. */
@@ -154,6 +156,13 @@ export interface MetadataAssociation {
   df: number;
   /** Share of total distance variation explained (SS_model / SS_total). */
   r2: number;
+  /**
+   * R² corrected for the number of groups and samples (Ezekiel):
+   * 1 − (1 − R²)(n − 1)/(n − 1 − df). Comparable across variables; raw R² is
+   * not, because it grows by chance with more groups and fewer samples.
+   * Around zero (or negative) = nothing beyond chance.
+   */
+  adjR2: number;
   fStat: number;
   /** Permutation p-value. */
   pValue: number;
@@ -164,10 +173,45 @@ export interface MetadataAssociation {
 export interface PermanovaResult {
   /** Permutations used per variable. */
   permutations: number;
-  /** Tested variables, sorted by R² (highest first). */
+  /** Tested variables, sorted by adjusted R² (highest first). */
   rows: MetadataAssociation[];
   /** Variables that could not be tested, with the reason. */
   skipped: { variable: string; reason: string }[];
+}
+
+/** One taxon's share of the Bray-Curtis dissimilarity between two groups (SIMPER). */
+export interface SimperRow {
+  taxon: string;
+  /** Average contribution to the between-group dissimilarity (0–1 scale). */
+  average: number;
+  /** Contribution as a percentage of the overall dissimilarity. */
+  percent: number;
+  /** Running total of `percent` in order of contribution. */
+  cumulative: number;
+  /** Standard deviation of the contribution across sample pairs. */
+  sd: number;
+  /** average / sd — high = contributes consistently across pairs. */
+  ratio: number | null;
+  /** Mean abundance in each group (on the scale the distances were computed on). */
+  meanA: number;
+  meanB: number;
+  /** Group with the higher mean abundance. */
+  higherIn: string;
+}
+
+export interface SimperResult {
+  groupA: string;
+  groupB: string;
+  nA: number;
+  nB: number;
+  /** Between-group sample pairs averaged over (a random subset when there are very many). */
+  pairsUsed: number;
+  pairsTotal: number;
+  /** Average Bray-Curtis dissimilarity between the two groups (0–1). */
+  overall: number;
+  /** Taxa with a non-zero contribution (rows may be capped to the top ones). */
+  nTaxaContributing: number;
+  rows: SimperRow[];
 }
 
 /** Module types shown in the main analysis page sidebar */
@@ -284,7 +328,7 @@ export interface ValueRecode {
  * (default); the others isolate one view so a composite block can be "pulled
  * apart" into separate, independently-placeable blocks.
  */
-export type BetaView = 'all' | 'ordination' | 'drivers' | 'ordination3d' | 'scree' | 'heatmap';
+export type BetaView = 'all' | 'ordination' | 'drivers' | 'simper' | 'ordination3d' | 'scree' | 'heatmap';
 
 /** Custom-plot aesthetic mapping: each aesthetic → a dataset field key (or null). */
 export interface PlotAes {

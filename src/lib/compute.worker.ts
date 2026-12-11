@@ -12,6 +12,8 @@
  */
 import type { PhyloseqData, BetaParams, SavedFilter, RankLevel, PermanovaResult, SampleMetadata } from './types.js';
 import { computeMetadataPermanova } from './permanova.js';
+import { computeSimper } from './simper.js';
+import { groupLabel } from './metadata.js';
 import {
   deriveView,
   computeDistanceMatrix,
@@ -19,6 +21,8 @@ import {
   computeDifferentialAbundance,
   computeBarplotSeries,
   computeTaxaByAbundance,
+  rarefy,
+  normalizeRelative,
   type BarplotOptions
 } from './computations.js';
 
@@ -32,6 +36,7 @@ type InMsg =
   | { type: 'setData'; id: number; data: PhyloseqData }
   | { type: 'setSampleData'; id: number; sampleData: SampleMetadata[] }
   | { type: 'beta'; id: number; viewSpec: ViewSpec; betaParams: BetaParams }
+  | { type: 'simper'; id: number; viewSpec: ViewSpec; betaParams: BetaParams; groupBy: string; groupA: string; groupB: string }
   | { type: 'diff'; id: number; viewSpec: ViewSpec; groupBy: string }
   | { type: 'barplot'; id: number; viewSpec: ViewSpec; options: BarplotOptions }
   | { type: 'taxaList'; id: number; viewSpec: ViewSpec };
@@ -123,6 +128,16 @@ self.onmessage = (e: MessageEvent<InMsg>) => {
           permanova
         };
         post({ id: msg.id, result }, [dist.values.buffer, pcoa.coordinates.buffer]);
+        return;
+      }
+      case 'simper': {
+        const view = getView(msg.viewSpec);
+        // SIMPER decomposes Bray-Curtis, so use the abundances Bray-Curtis is
+        // computed on for this block (same normalization choice as the distances).
+        const norm = msg.betaParams.normalization;
+        const matrix = norm === 'rarefaction' ? rarefy(view) : norm === 'relative' ? normalizeRelative(view) : view.otuMatrix;
+        const groups = view.sampleData.map(rec => groupLabel(rec?.[msg.groupBy]));
+        post({ id: msg.id, result: computeSimper(matrix, view.nTaxa, view.nSamples, view.taxaNames, groups, msg.groupA, msg.groupB) });
         return;
       }
       case 'diff': {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { groupLabel } from '../metadata.js';
   import PlotlyChart from './PlotlyChart.svelte';
   import type { PhyloseqData, DifferentialAbundance } from '../types.js';
   import { buildCustomTraces, type FeatureTable, type FeatureField, type FeatureRow, type CustomPlotSpec } from '$lib/report/customPlot.js';
@@ -69,7 +70,7 @@
     // Per-group raw stats for the selected taxon (all samples, incl. absent).
     const buckets = new Map<string, number[]>(da.groups.map(g => [g, []]));
     for (let j = 0; j < rawValues.length; j++) {
-      const g = data.sampleData[j]?.[groupBy]?.toString() ?? 'Unknown';
+      const g = groupLabel(data.sampleData[j]?.[groupBy]);
       buckets.get(g)?.push(rawValues[j]);
     }
     const rows = da.groups.map(g => {
@@ -136,7 +137,7 @@
         const y = plotted(rawValues[j]);
         if (y === null) continue;
         const row: FeatureRow = { __sample: data.sampleNames[j], abundance: y };
-        if (groupBy) row[groupBy] = data.sampleData[j]?.[groupBy]?.toString() ?? 'Unknown';
+        if (groupBy) row[groupBy] = groupLabel(data.sampleData[j]?.[groupBy]);
         rows.push(row);
       }
     }

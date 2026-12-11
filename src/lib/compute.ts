@@ -4,7 +4,7 @@
  * The dataset is sent to the worker once per upload and cached there, so each
  * beta request only ships the (small) spec and gets typed-array results back.
  */
-import type { SampleMetadata, PhyloseqData, BetaParams, SavedFilter, RankLevel, DistanceMatrix, PCoAResult, DifferentialAbundance, PermanovaResult } from './types.js';
+import type { SampleMetadata, PhyloseqData, BetaParams, SavedFilter, RankLevel, DistanceMatrix, PCoAResult, DifferentialAbundance, PermanovaResult, SimperResult } from './types.js';
 import type { BarplotResult, BarplotOptions } from './computations.js';
 
 interface ViewSpec {
@@ -85,6 +85,16 @@ class ComputeService {
     });
     if (res.error) throw new Error(res.error);
     return res.result;
+  }
+
+  /** SIMPER: taxa contributions to the Bray-Curtis dissimilarity between two groups. */
+  async simper(viewSpec: ViewSpec, betaParams: BetaParams, groupBy: string, groupA: string, groupB: string): Promise<SimperResult | null> {
+    if (this.dataReady) await this.dataReady;
+    const res = await this.call<{ result: SimperResult | null; error?: string }>({
+      type: 'simper', viewSpec, betaParams, groupBy, groupA, groupB
+    });
+    if (res.error) throw new Error(res.error);
+    return res.result ?? null;
   }
 
   /** Build the taxonomic-barplot series off the main thread. */

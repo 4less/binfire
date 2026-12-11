@@ -170,6 +170,18 @@
     return () => { cancelled = true; };
   });
 
+  /** SIMPER for two groups of this block's colour-by variable, on the block's view + settings. */
+  function runSimper(groupA: string, groupB: string) {
+    const groupBy = betaParams.colorBy;
+    if (!groupBy) return Promise.resolve(null);
+    const spec = $state.snapshot({
+      sampleFilter: input.sampleFilter,
+      taxonFilter: input.taxonFilter,
+      rankLevel: meta.rank ? params.rankLevel ?? null : null
+    });
+    return compute.simper(spec, $state.snapshot(betaParams) as BetaParams, groupBy, groupA, groupB);
+  }
+
   // ─── Abundance plot: differential-abundance test via the compute worker ──────
   let daResult = $state<DifferentialAbundance | null>(null);
   let daComputing = $state(false);
@@ -296,7 +308,7 @@
     <div class="flex flex-col items-center justify-center gap-3 p-10 text-center">
       <span class="material-symbols-outlined text-tertiary/70" style="font-size:34px">bolt</span>
       <p class="text-sm text-on-surface-variant max-w-xs">
-        Auto-render is off{#if store.isLargeDataset} for this large dataset ({store.phyloseqData?.nSamples} samples × {store.phyloseqData?.nTaxa} taxa){:else} for this plot type{/if}.
+        Auto-render is off{' '}{#if store.isLargeDataset}for this large dataset ({store.phyloseqData?.nSamples} samples × {store.phyloseqData?.nTaxa} taxa){:else}for this plot type{/if}.
       </p>
       <button onclick={() => store.applyBlock(block.id)}
         class="btn-primary text-xs py-1.5 px-4 flex items-center gap-1.5">
@@ -365,7 +377,7 @@
         {/if}
         <ResizablePlot scale={params.plotScale ?? 1} targetScale={block.params.plotScale ?? 1} onScaleChange={onScale}>
           <BetaDiversity pcoaResult={betaResult.pcoaResult} distanceMatrix={betaResult.distanceMatrix} params={betaParams} phyloseqData={view} betaView={params.betaView ?? 'all'}
-            permanova={betaResult.permanova} ellipses={params.ellipses ?? false} onColorBy={(v) => store.updatePlotParams(block.id, { groupBy: v })} />
+            permanova={betaResult.permanova} ellipses={params.ellipses ?? false} simper={runSimper} onColorBy={(v) => store.updatePlotParams(block.id, { groupBy: v })} />
         </ResizablePlot>
       </div>
     {:else if betaComputing}

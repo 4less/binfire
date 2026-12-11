@@ -16,7 +16,9 @@
 import type { DistanceMatrix, SampleMetadata, MetadataAssociation, PermanovaResult } from './types.js';
 import { benjaminiHochberg } from './stats.js';
 
-const MISSING = new Set(['', 'na', 'nan', 'n/a', 'null', 'none', 'unknown', 'not applicable', 'missing']);
+// Only unambiguous "no value" markers. Words like "None" or "Unknown" are real
+// answers in clinical metadata (e.g. dysplasia: None) and must stay as groups.
+const MISSING = new Set(['', 'na', 'nan', 'n/a']);
 
 function isMissing(v: string | number | undefined | null): boolean {
   if (v === undefined || v === null) return true;
@@ -25,7 +27,7 @@ function isMissing(v: string | number | undefined | null): boolean {
 }
 
 /** Deterministic PRNG (mulberry32) so p-values are stable across re-renders. */
-function mulberry32(seed: number): () => number {
+export function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
     a = (a + 0x6d2b79f5) >>> 0;
@@ -220,6 +222,7 @@ export function computeMetadataPermanova(
       levels: p.levels,
       df: p.df,
       r2: ssModel / ssTotal,
+      adjR2: dfRes > 0 ? 1 - (ssRes / ssTotal) * ((m - 1) / dfRes) : NaN,
       fStat,
       pValue: (exceed + 1) / (permutations + 1),
       qValue: 1
@@ -228,7 +231,8 @@ export function computeMetadataPermanova(
 
   const q = benjaminiHochberg(rows.map(r => r.pValue));
   rows.forEach((r, i) => { r.qValue = q[i]; });
-  rows.sort((a, b) => b.r2 - a.r2);
+  // Strongest first by adjusted R², the measure that is comparable across variables.
+  rows.sort((a, b) => (Number.isFinite(b.adjR2) ? b.adjR2 : -Infinity) - (Number.isFinite(a.adjR2) ? a.adjR2 : -Infinity));
 
   return { permutations, rows, skipped };
 }

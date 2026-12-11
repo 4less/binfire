@@ -115,6 +115,7 @@ export const BETA_VIEW_LABELS: Record<string, string> = {
   all: 'All views',
   ordination: 'Ordination (2D)',
   drivers: 'Metadata drivers (PERMANOVA)',
+  simper: 'Taxa contributions (SIMPER)',
   ordination3d: 'Ordination (3D)',
   scree: 'Scree plot',
   heatmap: 'Distance heatmap'

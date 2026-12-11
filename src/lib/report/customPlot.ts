@@ -10,6 +10,7 @@
  */
 import type { Data, Layout } from 'plotly.js';
 import type { PhyloseqData, Geom, AxisTransform, LegendPos } from '$lib/types.js';
+import { groupLabel } from '$lib/metadata.js';
 import { themedLayout, COLORS, CATEGORICAL_PALETTE } from '$lib/plotTheme.js';
 import { computeSampleQC, computeAlphaDiversity } from '$lib/computations.js';
 
@@ -160,7 +161,7 @@ const axisVal = (fields: FeatureField[], key: string, r: FeatureRow): number | s
 const asNum = (v: string | number | null): number | null =>
   typeof v === 'number' ? v : (v != null && v !== '' && !isNaN(Number(v)) ? Number(v) : null);
 
-const asCat = (v: string | number | null): string => (v == null || v === '' ? 'Unknown' : String(v));
+const asCat = (v: string | number | null): string => groupLabel(v);
 
 const color = (i: number) => CATEGORICAL_PALETTE[i % CATEGORICAL_PALETTE.length];
 
@@ -482,7 +483,9 @@ function buildBoxViolin(rows: FeatureRow[], spec: CustomPlotSpec, xLabel: string
     data,
     layout: themedLayout({
       ...(isViolin ? { violinmode: dodge ? 'group' : 'overlay' } : { boxmode: dodge ? 'group' : 'overlay' }),
-      xaxis: { title: { text: xLabel }, automargin: true },
+      // Groups are labels, never numbers: without this Plotly turns the axis numeric
+      // as soon as one group is called "0" and silently drops every other box.
+      xaxis: { title: { text: xLabel }, automargin: true, type: 'category' },
       yaxis,
       showlegend: legendWorthy,
       margin: { l: 70, r: 20, t: 10, b: 60 }

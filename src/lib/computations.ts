@@ -20,6 +20,7 @@ import type {
   PairwiseComparison,
   DifferentialAbundance
 } from './types.js';
+import { groupLabel, MISSING_LABEL } from './metadata.js';
 import { mannWhitneyU, kruskalWallis, benjaminiHochberg } from './stats.js';
 
 // ─── Normalization ────────────────────────────────────────────────────────────
@@ -304,17 +305,26 @@ export function computeDifferentialAbundance(
   // Bucket sample indices by group.
   const groupMap = new Map<string, number[]>();
   for (let j = 0; j < data.nSamples; j++) {
-    const g = data.sampleData[j]?.[groupBy]?.toString() ?? 'Unknown';
+    const g = groupLabel(data.sampleData[j]?.[groupBy]);
     if (!groupMap.has(g)) groupMap.set(g, []);
     groupMap.get(g)!.push(j);
+  }
+  // Leave out what cannot be tested instead of refusing the whole comparison:
+  // samples without a value, and groups too small for a rank test.
+  const excluded: { group: string; n: number; reason: 'missing' | 'too-small' }[] = [];
+  for (const [g, idx] of [...groupMap.entries()]) {
+    if (g === MISSING_LABEL) excluded.push({ group: g, n: idx.length, reason: 'missing' });
+    else if (idx.length < 2) excluded.push({ group: g, n: idx.length, reason: 'too-small' });
+    else continue;
+    groupMap.delete(g);
   }
   const groups = [...groupMap.keys()];
 
   if (groups.length < 2) {
-    return { test: null, groups, byTaxon: new Map(), note: 'Differential abundance needs at least two groups.' };
-  }
-  if ([...groupMap.values()].some(idx => idx.length < 2)) {
-    return { test: null, groups, byTaxon: new Map(), note: 'Each group needs at least two samples.' };
+    const note = excluded.some(e => e.reason === 'too-small')
+      ? 'Fewer than two groups have at least two samples, so there is nothing to compare.'
+      : 'Differential abundance needs at least two groups.';
+    return { test: null, groups, byTaxon: new Map(), note, excluded };
   }
 
   const test = groups.length === 2 ? 'wilcoxon' : 'kruskal-wallis';
@@ -398,7 +408,7 @@ export function computeDifferentialAbundance(
     });
   }
 
-  return { test, groups, byTaxon, note: null };
+  return { test, groups, byTaxon, note: null, excluded };
 }
 
 // ─── Beta Diversity ───────────────────────────────────────────────────────────
@@ -677,7 +687,7 @@ export function computeBarplotSeries(data: PhyloseqData, opts: BarplotOptions): 
   const groupBlocks: { name: string; start: number; end: number }[] = [];
   if (groupBy) {
     order.forEach((s, i) => {
-      const g = sampleData[s]?.[groupBy]?.toString() ?? 'Unknown';
+      const g = groupLabel(sampleData[s]?.[groupBy]);
       const last = groupBlocks[groupBlocks.length - 1];
       if (last && last.name === g) last.end = i;
       else groupBlocks.push({ name: g, start: i, end: i });

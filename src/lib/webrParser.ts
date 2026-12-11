@@ -234,8 +234,11 @@ export async function parsePhyloseq(
     const row: SampleMetadata = {};
     for (let c = 0; c < sampCols.length; c++) {
       const val = sampValues[c * nSamples + s];
+      // R's NA arrives as null. Keep it as an empty string (= missing) — never
+      // let Number(null) turn it into a real 0.
+      if (val == null || val === 'NA') { row[sampCols[c]] = ''; continue; }
       const num = Number(val);
-      row[sampCols[c]] = isNaN(num) || val === '' || val === 'NA' ? val : num;
+      row[sampCols[c]] = isNaN(num) || val === '' ? val : num;
     }
     sampleData.push(row);
   }

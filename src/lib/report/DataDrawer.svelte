@@ -79,7 +79,7 @@
             {#each shown as v (v.value)}
               <div class="value-row">
                 <div class="orig" title={v.value}>
-                  <span class="orig-text">{v.value}</span>
+                  <span class="orig-text" class:missing={v.value === ''}>{v.value === '' ? '(missing)' : v.value}</span>
                   <span class="count">{v.count}</span>
                 </div>
                 <input class="text-field" type="text" placeholder="keep as is" aria-label="New value for {v.value}"
@@ -128,6 +128,7 @@
   .value-row { display: flex; flex-direction: column; gap: 0.2rem; }
   .orig { display: flex; align-items: baseline; gap: 0.4rem; font-size: 0.6875rem; color: var(--md-sys-color-on-surface); }
   .orig-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .orig-text.missing { font-style: italic; color: var(--md-sys-color-on-surface-variant); }
   .count { flex-shrink: 0; font-family: ui-monospace, monospace; font-size: 0.625rem; color: var(--md-sys-color-on-surface-variant); }
   .link { align-self: flex-start; font-size: 0.6875rem; color: var(--md-sys-color-primary); text-transform: none; letter-spacing: 0; font-weight: 400; }
   .link:hover { text-decoration: underline; }

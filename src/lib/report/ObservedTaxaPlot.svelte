@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { groupLabel } from '$lib/metadata.js';
   import type { Data } from 'plotly.js';
   import PlotlyChart from '$lib/plots/PlotlyChart.svelte';
   import { themedLayout, COLORS, CATEGORICAL_PALETTE } from '$lib/plotTheme.js';
@@ -32,7 +33,7 @@
     const map = new Map<string, string>();
     if (grouped) {
       for (let i = 0; i < phyloseqData!.sampleNames.length; i++) {
-        map.set(phyloseqData!.sampleNames[i], phyloseqData!.sampleData[i]?.[groupBy!]?.toString() ?? 'Unknown');
+        map.set(phyloseqData!.sampleNames[i], groupLabel(phyloseqData!.sampleData[i]?.[groupBy!]));
       }
     }
     return map;

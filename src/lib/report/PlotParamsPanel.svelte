@@ -87,11 +87,18 @@
     const allow = allowedTypes(a);
     return allow ? customFields.filter(f => allow.includes(f.type)) : customFields;
   }
+  /** Beta-diversity sub-view of this block (irrelevant for other plot types). */
+  const betaView = $derived(p.betaView ?? 'all');
+  /** Colour-by only matters where points are drawn: not for the scree plot, heatmap or PERMANOVA table. */
+  const usesGroup = $derived(!meta.distance || betaView === 'all' || betaView === 'ordination' || betaView === 'ordination3d' || betaView === 'simper');
+
   // ─── Tabs ───────────────────────────────────────────────────────────────────
   type Tab = 'data' | 'text' | 'legend' | 'filters';
   let tab = $state<Tab>('data');
   /** Appearance tabs only make sense for blocks that draw charts. */
-  const hasLookTabs = $derived(!meta.da && !meta.dataTable);
+  const hasLookTabs = $derived(!meta.da && !meta.dataTable && !(meta.distance && (betaView === 'drivers' || betaView === 'simper')));
+  // A tab can disappear (e.g. switching a beta block to the table view): fall back to Data.
+  $effect(() => { if (!hasLookTabs && (tab === 'text' || tab === 'legend')) tab = 'data'; });
   const tabs = $derived<{ key: Tab; label: string; icon: string; count?: number }[]>([
     { key: 'data', label: 'Data', icon: 'database' },
     ...(hasLookTabs
@@ -273,7 +280,7 @@
     </div>
   {/if}
 
-  {#if meta.groupBy}
+  {#if meta.groupBy && usesGroup}
     <div class="field">
       <label for="grp-{block.id}">Group / color by</label>
       <select id="grp-{block.id}" class="select-field"
@@ -330,6 +337,7 @@
       </select>
     </div>
 
+    {#if betaView === 'all' || betaView === 'ordination'}
     <div class="checkbox-row sm:col-span-2 flex items-center">
       <label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant" for="ellipse-{block.id}">
         <input id="ellipse-{block.id}" type="checkbox"
@@ -339,6 +347,10 @@
         Draw 95% ellipses around groups{p.groupBy ? '' : ' (pick a “Group / color by” first)'}
       </label>
     </div>
+    {/if}
+    {#if betaView === 'drivers'}
+      <p class="hint sm:col-span-2">The PERMANOVA table tests every metadata variable, so there is no grouping variable to pick here.</p>
+    {/if}
 
     {#if (p.betaView ?? 'all') === 'all'}
       <div class="field sm:col-span-2 flex items-end">
