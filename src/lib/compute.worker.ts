@@ -10,15 +10,15 @@
  * requests sharing the same view (e.g. a barplot and its taxon picker) only
  * pay the matrix copy once.
  */
-import type { PhyloseqData, BetaParams, SavedFilter, RankLevel, PermanovaResult, SampleMetadata } from './types.js';
+import type { DAOptions, PhyloseqData, BetaParams, SavedFilter, RankLevel, PermanovaResult, SampleMetadata } from './types.js';
 import { computeMetadataPermanova } from './permanova.js';
 import { computeSimper } from './simper.js';
+import { computeDifferentialAbundance } from './diffAbundance.js';
 import { groupLabel } from './metadata.js';
 import {
   deriveView,
   computeDistanceMatrix,
   computePCoA,
-  computeDifferentialAbundance,
   computeBarplotSeries,
   computeTaxaByAbundance,
   rarefy,
@@ -37,7 +37,7 @@ type InMsg =
   | { type: 'setSampleData'; id: number; sampleData: SampleMetadata[] }
   | { type: 'beta'; id: number; viewSpec: ViewSpec; betaParams: BetaParams }
   | { type: 'simper'; id: number; viewSpec: ViewSpec; betaParams: BetaParams; groupBy: string; groupA: string; groupB: string }
-  | { type: 'diff'; id: number; viewSpec: ViewSpec; groupBy: string }
+  | { type: 'diff'; id: number; viewSpec: ViewSpec; options: DAOptions }
   | { type: 'barplot'; id: number; viewSpec: ViewSpec; options: BarplotOptions }
   | { type: 'taxaList'; id: number; viewSpec: ViewSpec };
 
@@ -108,10 +108,10 @@ self.onmessage = (e: MessageEvent<InMsg>) => {
         if (view.nSamples < 3) { post({ id: msg.id, result: null }); return; }
         const dist = computeDistanceMatrix(view, msg.betaParams);
         const pcoa = computePCoA(dist, msg.betaParams.nAxes);
-        const permKey = JSON.stringify([msg.viewSpec, msg.betaParams.distanceMetric, msg.betaParams.normalization]);
+        const permKey = JSON.stringify([msg.viewSpec, msg.betaParams.distanceMetric, msg.betaParams.normalization, msg.betaParams.covariates]);
         let permanova = permanovaCache.get(permKey);
         if (!permanova) {
-          permanova = computeMetadataPermanova(dist, view.sampleData);
+          permanova = computeMetadataPermanova(dist, view.sampleData, { covariates: msg.betaParams.covariates });
           permanovaCache.set(permKey, permanova);
           if (permanovaCache.size > PERMANOVA_CACHE_MAX) {
             const oldest = permanovaCache.keys().next().value;
@@ -142,7 +142,7 @@ self.onmessage = (e: MessageEvent<InMsg>) => {
       }
       case 'diff': {
         const view = getView(msg.viewSpec);
-        post({ id: msg.id, result: computeDifferentialAbundance(view, msg.groupBy) });
+        post({ id: msg.id, result: computeDifferentialAbundance(view, msg.options) });
         return;
       }
       case 'barplot': {

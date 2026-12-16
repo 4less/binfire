@@ -74,7 +74,7 @@ export const PLOT_TYPES: PlotTypeMeta[] = [
     type: 'differential-abundance',
     label: 'Differential Abundance',
     icon: 'science',
-    desc: 'Test every taxon across groups at one or more ranks (CLR · Wilcoxon / Kruskal–Wallis, BH-FDR).',
+    desc: 'Test every taxon against a variable at one or more ranks with several methods side by side, optionally adjusted for other variables.',
     rank: false, groupBy: true, normalization: false, metrics: false, distance: false, topN: false, focus: false, da: true
   },
   {

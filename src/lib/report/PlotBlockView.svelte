@@ -128,7 +128,8 @@
     normalization: (!isRawCounts && (params.normalization ?? 'none') === 'rarefaction')
       ? 'none'
       : (params.normalization ?? 'none'),
-    nAxes: params.nAxes ?? 3
+    nAxes: params.nAxes ?? 3,
+    covariates: params.covariates ?? []
   });
 
   const customSpec = $derived<CustomPlotSpec>({
@@ -144,8 +145,17 @@
     legendPos: params.legendPos ?? 'bottom'
   });
 
-  const qcMetrics = $derived(view && (block.plotType === 'sequencing-depth' || block.plotType === 'observed-taxa') ? computeSampleQC(view) : []);
-  const alphaResults = $derived(view && block.plotType === 'alpha-diversity' ? computeAlphaDiversity(view, alphaParams) : []);
+  /** The block's filters + rank: identifies its data in result-cache keys. */
+  const viewSpec = $derived({
+    sampleFilter: input.sampleFilter,
+    taxonFilter: input.taxonFilter,
+    rankLevel: meta.rank ? (params.rankLevel ?? null) : null
+  });
+
+  const qcMetrics = $derived(view && (block.plotType === 'sequencing-depth' || block.plotType === 'observed-taxa') ? compute.cachedSync(block.id, 'qc', [viewSpec], () => computeSampleQC(view)) : []);
+  const alphaResults = $derived(view && block.plotType === 'alpha-diversity' 
+    ? compute.cachedSync(block.id, 'alpha', [viewSpec, alphaParams.metrics, alphaParams.normalization], () => computeAlphaDiversity(view, alphaParams))
+    : []);
 
   // ─── Beta diversity: off-main-thread via the compute worker ─────────────────
   let betaResult = $state<BetaResult | null>(null);
@@ -164,7 +174,7 @@
     const bp = $state.snapshot(betaParams) as BetaParams;
     let cancelled = false;
     betaComputing = true;
-    compute.beta(spec, bp)
+    compute.beta(spec, bp, block.id)
       .then(r => { if (!cancelled) { betaResult = r; betaComputing = false; } })
       .catch(() => { if (!cancelled) { betaResult = null; betaComputing = false; } });
     return () => { cancelled = true; };
@@ -179,7 +189,7 @@
       taxonFilter: input.taxonFilter,
       rankLevel: meta.rank ? params.rankLevel ?? null : null
     });
-    return compute.simper(spec, $state.snapshot(betaParams) as BetaParams, groupBy, groupA, groupB);
+    return compute.simper(spec, $state.snapshot(betaParams) as BetaParams, groupBy, groupA, groupB, block.id);
   }
 
   // ─── Abundance plot: differential-abundance test via the compute worker ──────
@@ -200,8 +210,8 @@
     const groupBy = params.groupBy;
     let cancelled = false;
     daComputing = true;
-    compute.diff(spec, groupBy)
-      .then(r => { if (!cancelled) { daResult = r; daComputing = false; } })
+    compute.diff(spec, { groupBy, methods: ['clr-rank'], covariates: [], minPrevalence: 0 }, block.id)
+      .then(r => { if (!cancelled) { daResult = r?.[0] ?? null; daComputing = false; } })
       .catch(() => { if (!cancelled) { daResult = null; daComputing = false; } });
     return () => { cancelled = true; };
   });
@@ -226,7 +236,7 @@
     });
     let cancelled = false;
     barplotComputing = true;
-    compute.barplot(spec, options)
+    compute.barplot(spec, options, block.id)
       .then(r => { if (!cancelled) { barplotResult = r; barplotComputing = false; } })
       .catch(() => { if (!cancelled) { barplotResult = null; barplotComputing = false; } });
     return () => { cancelled = true; };
@@ -264,7 +274,9 @@
     if (meta.abundance && params.taxon) parts.push(params.taxon);
     if (meta.abundance && params.logScale) parts.push('log10');
     if (meta.groupBy && params.groupBy) parts.push(`grouped by ${params.groupBy}`);
-    if (meta.normalization && params.normalization && params.normalization !== 'none') parts.push(params.normalization);
+    // Name what is really applied: rarefaction is skipped for data without counts.
+    const normalization = meta.distance ? betaParams.normalization : alphaParams.normalization;
+    if (meta.normalization && normalization !== 'none') parts.push(normalization);
     if (meta.distance && params.distanceMetric) parts.push(params.distanceMetric);
     if (block.plotType === 'beta-diversity' && params.betaView && params.betaView !== 'all') parts.push(BETA_VIEW_LABELS[params.betaView]);
     if (input.sampleFilter) parts.push(`samples: ${input.sampleFilter.name}`);

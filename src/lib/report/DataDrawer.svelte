@@ -1,6 +1,8 @@
 <script lang="ts">
   import type { AppStore } from '$lib/store.svelte.js';
+  import type { ColumnType } from '$lib/types.js';
   import { recodeTarget } from '$lib/recode.js';
+  import { COLUMN_TYPE_LABELS } from '$lib/columnTypes.js';
 
   interface Props {
     store: AppStore;
@@ -12,6 +14,12 @@
   /** Values listed per recode before "show all" (columns can have hundreds). */
   const VALUE_LIMIT = 40;
   let showAll = $state<Record<string, boolean>>({});
+
+  const TYPES = Object.entries(COLUMN_TYPE_LABELS) as [ColumnType, string][];
+  let columnSearch = $state('');
+  const shownColumns = $derived(
+    store.columnInfo.filter(c => c.name.toLowerCase().includes(columnSearch.trim().toLowerCase()))
+  );
 </script>
 
 <aside class="no-print fixed right-0 top-16 h-[calc(100vh-4rem-2rem)] w-96 z-40 bg-surface-container-low
@@ -28,6 +36,36 @@
   </div>
 
   <div class="p-5 space-y-4 flex-1">
+    <section class="space-y-2">
+      <span class="text-[10px] uppercase font-bold tracking-widest text-on-surface-variant">Column types</span>
+      {#if store.columnInfo.length === 0}
+        <p class="text-[11px] text-on-surface-variant/70 italic">This dataset has no metadata columns.</p>
+      {:else}
+        <p class="note">Detected from the values. Numeric columns are tested as a trend, the others as groups.</p>
+        {#if store.columnInfo.length > 8}
+          <input class="text-field" type="search" placeholder="Search columns…" aria-label="Search columns" bind:value={columnSearch} />
+        {/if}
+        <div class="types custom-scrollbar">
+          {#each shownColumns as c (c.name)}
+            <div class="type-row">
+              <span class="orig-text" title={c.name}>{c.name}</span>
+              <select class="select-field !w-36 !py-1 text-xs flex-shrink-0" aria-label="Type of {c.name}"
+                value={store.columnTypes[c.name] ?? ''}
+                onchange={(e) => store.setColumnType(c.name, (e.currentTarget.value || null) as ColumnType | null)}>
+                <option value="">Auto: {COLUMN_TYPE_LABELS[c.inferred].toLowerCase()}</option>
+                {#each TYPES as [type, label]}<option value={type}>{label}</option>{/each}
+              </select>
+            </div>
+            {#if c.unreadable > 0}
+              <p class="warn">{c.unreadable} value{c.unreadable === 1 ? ' is' : 's are'} not {c.type} and now count{c.unreadable === 1 ? 's' : ''} as missing.</p>
+            {/if}
+          {:else}
+            <p class="note">No column matches.</p>
+          {/each}
+        </div>
+      {/if}
+    </section>
+
     <div class="flex items-center justify-between">
       <span class="text-[10px] uppercase font-bold tracking-widest text-on-surface-variant">Rename values</span>
       <button onclick={() => store.addRecode()}
@@ -124,6 +162,9 @@
   }
   .text-field:focus { border-color: var(--md-sys-color-primary); }
   .text-field::placeholder { color: color-mix(in srgb, var(--md-sys-color-on-surface-variant) 55%, transparent); font-style: italic; }
+  .types { display: flex; flex-direction: column; gap: 0.35rem; max-height: 18rem; overflow-y: auto; }
+  .type-row { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; font-size: 0.75rem; color: var(--md-sys-color-on-surface); }
+  .warn { font-size: 0.625rem; line-height: 1.4; color: var(--md-sys-color-error); }
   .values { display: flex; flex-direction: column; gap: 0.5rem; }
   .value-row { display: flex; flex-direction: column; gap: 0.2rem; }
   .orig { display: flex; align-items: baseline; gap: 0.4rem; font-size: 0.6875rem; color: var(--md-sys-color-on-surface); }

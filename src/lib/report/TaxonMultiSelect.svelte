@@ -6,22 +6,27 @@
     selected: string[];
     onChange: (next: string[]) => void;
     placeholder?: string;
+    /** What is being picked, e.g. "taxa" or "variables". */
+    noun?: string;
+    /** Display names for options whose value is not meant to be read. */
+    labels?: Record<string, string>;
     /** Max matches rendered at once (keeps large taxa lists responsive). */
     limit?: number;
   }
 
-  let { options, selected, onChange, placeholder = 'Select…', limit = 200 }: Props = $props();
+  let { options, selected, onChange, placeholder = 'Select…', noun = 'taxa', labels = {}, limit = 200 }: Props = $props();
 
   let open = $state(false);
   let query = $state('');
   let rootEl = $state<HTMLDivElement>();
   let searchEl = $state<HTMLInputElement>();
 
+  const labelOf = (o: string) => labels[o] ?? o;
   const selectedSet = $derived(new Set(selected));
 
   const filtered = $derived((() => {
     const q = query.trim().toLowerCase();
-    const matches = q ? options.filter(o => o.toLowerCase().includes(q)) : options;
+    const matches = q ? options.filter(o => labelOf(o).toLowerCase().includes(q)) : options;
     return { shown: matches.slice(0, limit), total: matches.length };
   })());
 
@@ -58,8 +63,8 @@
       {selected.length === 0
         ? placeholder
         : selected.length === 1
-          ? selected[0]
-          : `${selected.length} taxa selected`}
+          ? labelOf(selected[0])
+          : `${selected.length} ${noun} selected`}
     </span>
     <span class="material-symbols-outlined flex-shrink-0 text-on-surface-variant" style="font-size:18px">
       {open ? 'expand_less' : 'expand_more'}
@@ -72,7 +77,7 @@
       <div class="p-2 border-b border-outline-variant/30 flex items-center gap-2">
         <span class="material-symbols-outlined text-on-surface-variant" style="font-size:16px">search</span>
         <input bind:this={searchEl} bind:value={query}
-          placeholder="Search taxa…"
+          placeholder="Search {noun}…"
           class="flex-1 bg-transparent text-xs text-on-surface outline-none" />
         {#if selected.length}
           <button type="button" onclick={clearAll}
@@ -87,7 +92,7 @@
           {#each filtered.shown as name (name)}
             <label class="option flex items-center gap-2 px-3 py-1.5 cursor-pointer text-xs text-on-surface">
               <input type="checkbox" checked={selectedSet.has(name)} onchange={() => toggle(name)} />
-              <span class="truncate">{name}</span>
+              <span class="truncate">{labelOf(name)}</span>
             </label>
           {/each}
           {#if filtered.total > filtered.shown.length}

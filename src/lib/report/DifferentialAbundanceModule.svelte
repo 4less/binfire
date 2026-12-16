@@ -1,6 +1,9 @@
 <script lang="ts">
-  import type { PlotBlock, RankDAResult, TaxonDA } from '$lib/types.js';
+  import type { PairwiseComparison, PlotBlock, TaxonDA } from '$lib/types.js';
   import type { AppStore } from '$lib/store.svelte.js';
+  import { DA_METHODS, blockMethods, describeRun } from './daMethods.js';
+  import GroupDifferences from './GroupDifferences.svelte';
+  import { applySampleFilter } from '$lib/computations.js';
   import TableView, { type TableColumn } from './TableView.svelte';
 
   interface Props {
@@ -19,119 +22,184 @@
   const stale = $derived(store.daIsStale(block));
   const task = $derived(store.tasks.find(t => t.blockId === block.id) ?? null);
 
-  const canRun = $derived(!!p.groupBy && (p.ranks?.length ?? 0) > 0 && !running);
+  /** Metadata of the samples this block uses. */
+  const blockSamples = $derived.by(() => {
+    const data = store.phyloseqData;
+    if (!data) return [];
+    const filter = store.getSampleFilter(p.sampleFilter);
+    return filter ? applySampleFilter(data, filter).map(i => data.sampleData[i]) : data.sampleData;
+  });
+
+  const methods = $derived(blockMethods(p.daMethods));
+  const canRun = $derived(!!p.groupBy && (p.ranks?.length ?? 0) > 0 && methods.length > 0 && !running);
   const topN = $derived(p.topN ?? 20);
 
   const fmtP = (v: number) => (v < 0.001 ? v.toExponential(1) : v.toFixed(3));
-  const fmtEff = (v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(2)}`;
+  const fmtEff = (v: number) => {
+    // A taxon found in only one of the groups has no finite odds ratio.
+    if (effectLabel === 'log odds ratio' && Math.abs(v) >= 10) return v > 0 ? '>10' : '<−10';
+    return `${v >= 0 ? '+' : ''}${v.toFixed(Math.abs(v) >= 100 ? 0 : 2)}`;
+  };
 
   const PAIR_SEP = '|||';
   const pairKey = (a: string, b: string) => `${a}${PAIR_SEP}${b}`;
 
-  /** The strongest pairwise contrast for a taxon (largest |ΔCLR|). */
-  function topPair(t: TaxonDA) {
-    return t.pairwise.reduce((best, c) =>
-      Math.abs(c.effectSize) > Math.abs(best.effectSize) ? c : best, t.pairwise[0]);
+  /** The strongest pairwise contrast for a taxon (largest effect). */
+  function topPair(t: TaxonDA): PairwiseComparison | undefined {
+    return [...t.pairwise].sort((a, b) => Math.abs(b.effectSize) - Math.abs(a.effectSize))[0];
   }
 
-  /** Every pairwise contrast available (same set for all taxa/ranks). */
-  const contrasts = $derived((() => {
-    const rd = run?.ranks.find(r => r.result.test);
-    const first = rd ? (rd.result.byTaxon.values().next().value as TaxonDA | undefined) : undefined;
-    return first ? first.pairwise.map(c => ({ key: pairKey(c.groupA, c.groupB), label: `${c.groupA} vs ${c.groupB}` })) : [];
-  })());
+  /** Any completed result; variable, groups and samples are the same for every rank and method. */
+  const sample = $derived(run?.ranks.flatMap(r => r.results).find(r => r.test) ?? run?.ranks[0]?.results[0]);
+  const groups = $derived(sample?.groups ?? []);
+  /** Numeric variable: taxa were tested for a trend instead of compared between groups. */
+  const trend = $derived(sample?.numeric ?? false);
+  /** Several methods side by side: the table counts how many agree. */
+  const compare = $derived((run?.methods.length ?? 0) > 1);
+  /** Type of the selected variable, which decides the test the next run uses. */
+  const variableType = $derived(store.columnInfo.find(c => c.name === p.groupBy)?.type);
 
+  const contrasts = $derived(
+    groups.flatMap((a, i) => groups.slice(i + 1).map(b => ({ key: pairKey(a, b), label: `${a} vs ${b}` })))
+  );
   const multiGroup = $derived(contrasts.length > 1);
 
   /** Resolve the selection — fall back to 'omnibus' if the chosen pair isn't in this run. */
   const activeContrast = $derived(
     contrastChoice !== 'omnibus' && contrasts.some(c => c.key === contrastChoice) ? contrastChoice : 'omnibus'
   );
+  /** All groups at once: "higher in" is then each taxon's strongest pair and may differ between methods. */
+  const omnibus = $derived(multiGroup && activeContrast === 'omnibus');
 
+  interface Cell {
+    pValue: number;
+    qValue: number;
+    effect: number;
+    direction: string;
+    contrast: string;
+    sig: boolean;
+  }
   interface DARow {
     rank: string;
     taxon: string;
     prevalence: number;
-    pValue: number;
-    qValue: number;
-    effectSize: number;
-    contrast: string;
+    /** One per method; null where the method could not test the taxon. */
+    cells: (Cell | null)[];
+    nTested: number;
+    /** Methods with q < 0.05 that agree on the direction. */
+    nSig: number;
     direction: string;
-    sig: boolean;
+    contrast: string;
   }
 
-  /**
-   * Flatten every taxon across every tested rank. In 'omnibus' mode each row uses
-   * the Kruskal–Wallis p/q and the taxon's strongest pairwise ΔCLR; when a specific
-   * contrast is picked, the row uses that pair's own ΔCLR and BH-FDR p/q.
-   */
+  function cellOf(t: TaxonDA | undefined): Cell | null {
+    if (!t) return null;
+    if (trend) {
+      return {
+        pValue: t.omnibusP, qValue: t.omnibusQ, effect: t.omnibusStatistic, contrast: '',
+        direction: t.omnibusStatistic >= 0 ? 'increases' : 'decreases', sig: t.omnibusQ < 0.05
+      };
+    }
+    const pair = activeContrast === 'omnibus' ? topPair(t) : t.pairwise.find(c => pairKey(c.groupA, c.groupB) === activeContrast);
+    if (!pair) return null;
+    const { pValue, qValue } = omnibus ? { pValue: t.omnibusP, qValue: t.omnibusQ } : pair;
+    return {
+      pValue, qValue, effect: pair.effectSize, contrast: `${pair.groupA} vs ${pair.groupB}`,
+      direction: pair.direction, sig: qValue < 0.05
+    };
+  }
+
+  function rowOf(rank: string, taxon: string, cells: (Cell | null)[], prevalence: number): DARow {
+    const done = cells.filter(c => c !== null);
+    const sig = done.filter(c => c.sig);
+    const counts = new Map<string, number>();
+    for (const c of sig) counts.set(c.direction, (counts.get(c.direction) ?? 0) + 1);
+    const agreeing = Math.max(0, ...counts.values());
+    const lead = (sig[0] ?? done[0]);
+    return {
+      rank, taxon, prevalence, cells, nTested: done.length,
+      nSig: omnibus ? sig.length : agreeing,
+      direction: !omnibus && counts.size > 1 ? 'methods disagree' : lead.direction,
+      contrast: lead.contrast
+    };
+  }
+
+  /** Every tested taxon at every rank, most convincing first (breaks ties of the table's sort). */
   const allRows = $derived<DARow[]>((() => {
     if (!run) return [];
     const rows: DARow[] = [];
     for (const rd of run.ranks) {
-      if (!rd.result.test) continue;
-      for (const t of rd.result.byTaxon.values()) {
-        if (activeContrast === 'omnibus') {
-          const tp = topPair(t);
-          rows.push({
-            rank: rd.rankLabel, taxon: t.taxon, prevalence: t.prevalence,
-            pValue: t.omnibusP, qValue: t.omnibusQ,
-            effectSize: tp.effectSize, contrast: `${tp.groupA} vs ${tp.groupB}`,
-            direction: tp.direction, sig: t.omnibusQ < 0.05
-          });
-        } else {
-          const c = t.pairwise.find(pw => pairKey(pw.groupA, pw.groupB) === activeContrast);
-          if (!c) continue;
-          rows.push({
-            rank: rd.rankLabel, taxon: t.taxon, prevalence: t.prevalence,
-            pValue: c.pValue, qValue: c.qValue,
-            effectSize: c.effectSize, contrast: `${c.groupA} vs ${c.groupB}`,
-            direction: c.direction, sig: c.qValue < 0.05
-          });
-        }
+      const taxa = new Set(rd.results.flatMap(r => [...r.byTaxon.keys()]));
+      for (const taxon of taxa) {
+        const entries = rd.results.map(r => r.byTaxon.get(taxon));
+        const cells = entries.map(cellOf);
+        if (cells.some(c => c)) rows.push(rowOf(rd.rankLabel, taxon, cells, entries.find(e => e)!.prevalence));
       }
     }
-    return rows;
+    const typicalP = (r: DARow) => {
+      const ps = r.cells.flatMap(c => (c ? [c.pValue] : [])).sort((a, b) => a - b);
+      return ps[ps.length >> 1];
+    };
+    return rows.sort((a, b) => typicalP(a) - typicalP(b));
   })());
 
-  /**
-   * Table input, pre-ordered by p so that the default sort (q ascending, stable)
-   * breaks q ties by p.
-   */
-  const tableRows = $derived([...allRows].sort((a, b) => a.pValue - b.pValue));
+  /** The effect column shows one method: the fold change when available, else the first method's effect. */
+  const effectIndex = $derived(Math.max(0, run?.methods.indexOf('rel-lm') ?? 0));
+  const effectLabel = $derived(run?.ranks[0]?.results[effectIndex]?.effectLabel ?? 'Effect');
+  const EFFECT_NAMES: Record<string, string> = { 'Spearman ρ': 'Correlation', 'partial correlation': 'Correlation' };
 
   const columns = $derived<TableColumn<DARow>[]>([
     { key: 'rank', label: 'Rank', type: 'text', value: r => r.rank },
     { key: 'taxon', label: 'Taxon', type: 'text', value: r => r.taxon, truncate: true },
     {
       key: 'prevalence', label: 'Prevalence', type: 'number', filterHint: '>50',
-      title: 'Share of samples in which the taxon is present (filter in percent)',
+      title: 'Share of tested samples in which the taxon is present (filter in percent)',
       value: r => r.prevalence * 100, format: v => `${(v as number).toFixed(0)}%`
     },
-    {
-      key: 'direction', label: multiGroup && activeContrast === 'omnibus' ? 'Higher in (contrast)' : 'Higher in', type: 'text',
-      value: r => r.direction,
-      ...(multiGroup && activeContrast === 'omnibus' ? { note: (r: DARow) => r.contrast } : {})
+    trend ? {
+      key: 'direction', label: `As ${run?.groupBy} rises`, type: 'text', value: r => r.direction
+    } : {
+      key: 'direction', label: omnibus ? 'Higher in (contrast)' : 'Higher in', type: 'text', value: r => r.direction,
+      ...(omnibus ? { note: (r: DARow) => r.contrast } : {})
     },
-    { key: 'effect', label: 'Δ CLR', type: 'number', value: r => r.effectSize, format: v => fmtEff(v as number), filterHint: '>0' },
-    { key: 'p', label: 'p', type: 'number', value: r => r.pValue, format: v => fmtP(v as number), defaultDir: 1, filterHint: '<0.05' },
-    { key: 'q', label: 'q', type: 'number', value: r => r.qValue, format: v => fmtP(v as number), defaultDir: 1, filterHint: '<0.05' },
+    ...(compare ? [{
+      key: 'agree', label: 'Significant in', type: 'number', value: r => r.nSig, format: (_, r) => `${r.nSig} of ${r.nTested}`,
+      filterHint: '>=3', title: 'Methods with q < 0.05 that agree on the direction, out of those that could test the taxon'
+    } satisfies TableColumn<DARow>] : []),
     {
-      key: 'sig', label: 'Significant', type: 'text', value: r => (r.sig ? 'q<0.05' : 'n.s.'),
-      badge: r => ({ on: r.sig }), sortable: false, noExport: true,
+      key: 'effect', label: EFFECT_NAMES[effectLabel] ?? effectLabel, type: 'number', filterHint: '>0',
+      title: `${effectLabel}${compare && run ? ` (${DA_METHODS[run.methods[effectIndex]].label})` : ''}`,
+      value: r => r.cells[effectIndex]?.effect ?? null, format: v => (v == null ? '–' : fmtEff(v as number))
+    },
+    ...(compare ? [] : [{
+      key: 'p', label: 'p', type: 'number', value: r => r.cells[0]?.pValue, format: v => fmtP(v as number), defaultDir: 1, filterHint: '<0.05'
+    } satisfies TableColumn<DARow>]),
+    ...(run?.methods ?? []).map((m, i): TableColumn<DARow> => ({
+      key: `q-${m}`, label: compare ? `q ${DA_METHODS[m].short}` : 'q', type: 'number', defaultDir: 1, filterHint: '<0.05',
+      title: `${DA_METHODS[m].label}: q-value (Benjamini–Hochberg)`,
+      value: r => r.cells[i]?.qValue ?? null, format: v => (v == null ? '–' : fmtP(v as number)),
+      ...(compare ? { badge: (r: DARow) => ({ on: r.cells[i]?.sig ?? false }) } : {})
+    })),
+    ...(compare ? [] : [{
+      key: 'sig', label: 'Significant', type: 'text', value: r => (r.nSig ? 'q<0.05' : 'n.s.'),
+      badge: r => ({ on: r.nSig > 0 }), sortable: false, noExport: true,
       options: [{ value: 'q<0.05', label: 'q<0.05' }, { value: 'n.s.', label: 'n.s.' }]
-    }
+    } satisfies TableColumn<DARow>])
   ]);
 
-  const nSignificant = $derived(allRows.filter(r => r.sig).length);
-  const testLabel = $derived(
-    run?.ranks.find(r => r.result.test)?.result.test === 'kruskal-wallis'
-      ? 'CLR · Kruskal–Wallis (BH-FDR)'
-      : 'CLR · Wilcoxon rank-sum (BH-FDR)'
-  );
-  const groups = $derived(run?.ranks[0]?.result.groups ?? []);
+  const inAll = (r: DARow) => r.nTested > 0 && r.nSig === r.nTested;
+  const nAll = $derived(allRows.filter(inAll).length);
+  const nAny = $derived(allRows.filter(r => r.nSig > 0).length);
 
-  // ─── CSV export (full long-format table) ──────────────────────────────────────
+  const methodsText = $derived(run ? describeRun(run) : '');
+  let copied = $state(false);
+  async function copyMethods() {
+    await navigator.clipboard.writeText(methodsText);
+    copied = true;
+    setTimeout(() => (copied = false), 2000);
+  }
+
+  // ─── CSV export: every method, taxon and pair of groups in long format ─────────
   function csvField(v: string | number): string {
     const s = String(v);
     return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -139,29 +207,31 @@
 
   function buildCsv(): string {
     if (!run) return '';
-    const gCols = groups.map(g => `median_clr_${g}`);
-    const header = [
-      'rank', 'taxon', 'prevalence', 'test', ...gCols,
-      'omnibus_statistic', 'omnibus_p', 'omnibus_q',
-      'contrast', 'higher_in', 'delta_clr', 'pair_p', 'pair_q'
-    ];
-    const lines = [header.map(csvField).join(',')];
+    const lines: (string | number)[][] = [[
+      'rank', 'taxon', 'prevalence', 'variable', 'adjusted_for', 'method', 'test', 'n_samples',
+      'contrast', 'direction', 'effect_type', 'effect', 'p', 'q', 'overall_p', 'overall_q'
+    ]];
     for (const rd of run.ranks) {
-      const test = rd.result.test ?? 'n/a';
-      for (const t of rd.result.byTaxon.values()) {
-        const medians = groups.map(g => (Number.isFinite(t.groupMedians[g]) ? t.groupMedians[g].toFixed(6) : ''));
-        // One row per pairwise contrast (long format) keeps it tidy for 3+ groups.
-        for (const c of t.pairwise) {
-          lines.push([
-            rd.rankLabel, t.taxon, t.prevalence.toFixed(4), test, ...medians,
-            t.omnibusStatistic.toFixed(6), t.omnibusP.toExponential(6), t.omnibusQ.toExponential(6),
-            `${c.groupA} vs ${c.groupB}`, c.direction, c.effectSize.toFixed(6),
-            c.pValue.toExponential(6), c.qValue.toExponential(6)
-          ].map(csvField).join(','));
+      for (const res of rd.results) {
+        for (const t of res.byTaxon.values()) {
+          const head = [
+            rd.rankLabel, t.taxon, t.prevalence.toFixed(4), run.groupBy, run.covariates.join('; '),
+            DA_METHODS[res.method].label, res.test ?? '', res.nTested ?? ''
+          ];
+          const overall = [t.omnibusP.toExponential(6), t.omnibusQ.toExponential(6)];
+          if (res.numeric) {
+            lines.push([...head, '', t.omnibusStatistic >= 0 ? 'increases' : 'decreases', res.effectLabel, t.omnibusStatistic.toFixed(6), ...overall, ...overall]);
+          }
+          for (const c of t.pairwise) {
+            lines.push([
+              ...head, `${c.groupA} vs ${c.groupB}`, `higher in ${c.direction}`, res.effectLabel, c.effectSize.toFixed(6),
+              c.pValue.toExponential(6), c.qValue.toExponential(6), ...overall
+            ]);
+          }
         }
       }
     }
-    return lines.join('\n');
+    return lines.map(l => l.map(csvField).join(',')).join('\n');
   }
 
   function downloadCsv() {
@@ -178,11 +248,9 @@
     URL.revokeObjectURL(url);
   }
 
-  /** Groups dropped from the comparison (same for every rank of a run). */
-  const excludedGroups = $derived(run?.ranks[0]?.result.excluded ?? []);
-
-  /** Per-rank notes for ranks that couldn't be tested. */
-  const rankNotes = $derived<RankDAResult[]>(run ? run.ranks.filter(r => r.result.note) : []);
+  const excludedGroups = $derived(sample?.excluded ?? []);
+  /** Why a rank or method could not be tested. */
+  const notes = $derived(run ? [...new Set(run.ranks.flatMap(rd => rd.results.filter(r => r.note).map(r => r.note!)))] : []);
 </script>
 
 <div class="da-module">
@@ -211,11 +279,26 @@
   </div>
 
   {#if !p.groupBy}
-    <p class="da-hint">Pick a <strong>Group / color by</strong> variable in the parameters (tune icon) — taxa are tested pairwise across its groups.</p>
+    <p class="da-hint">Pick a <strong>Group / color by</strong> variable in the parameters (tune icon) — numeric variables are tested by correlation, all others by comparing groups.</p>
   {:else if (p.ranks?.length ?? 0) === 0}
     <p class="da-hint">Select one or more <strong>ranks to test</strong> in the parameters, then run.</p>
+  {:else if methods.length === 0}
+    <p class="da-hint">Pick at least one <strong>method</strong> in the parameters, then run.</p>
   {:else if !run && !running}
-    <p class="da-hint">Submit the run to compute differential abundance across {p.ranks?.length} rank{(p.ranks?.length ?? 0) > 1 ? 's' : ''} for <strong>{p.groupBy}</strong>. Computation runs in the background — the table appears here when it returns.</p>
+    <p class="da-hint">
+      Tests each taxon at {p.ranks?.length} rank{(p.ranks?.length ?? 0) > 1 ? 's' : ''} for <strong>{p.groupBy}</strong>
+      with {methods.length === 1 ? DA_METHODS[methods[0]].label.toLowerCase() : `${methods.length} methods`}{#if p.covariates?.length}, adjusted for <strong>{p.covariates.filter(c => c !== p.groupBy).join(', ')}</strong>{/if}.
+      {#if variableType === 'numeric'}
+        <strong>{p.groupBy}</strong> is numeric, so taxa are tested for a trend. If its numbers are codes for groups, set it to Categorical in Edit Data.
+      {:else}
+        <strong>{p.groupBy}</strong> is {variableType === 'logical' ? 'logical' : 'categorical'}, so its groups are compared.
+      {/if}
+    </p>
+  {/if}
+
+  {#if p.groupBy && blockSamples.length > 0}
+    <GroupDifferences sampleData={blockSamples} groupBy={p.groupBy} numeric={variableType === 'numeric'}
+      covariates={(p.covariates ?? []).filter(c => c !== p.groupBy)} />
   {/if}
 
   {#if running && !run}
@@ -229,59 +312,81 @@
     {#if stale}
       <div class="stale-banner">
         <span class="material-symbols-outlined" style="font-size:15px">update</span>
-        Parameters changed since this run — re-run to refresh the table.
+        Data or parameters changed since this run — re-run to refresh the table.
       </div>
     {/if}
 
     <!-- Summary -->
     <div class="summary">
-      <span class="sum-label">{testLabel}</span>
-      <span class="sum-meta">{run.groupBy}: {groups.join(', ')}</span>
-      <span class="sum-meta">{run.ranks.filter(r => r.result.test).length} rank{run.ranks.filter(r => r.result.test).length > 1 ? 's' : ''} · {allRows.length} taxa tested</span>
-      <span class="sum-sig">{nSignificant} significant (q &lt; 0.05)</span>
+      <span class="sum-label">{compare ? `${run.methods.length} methods` : DA_METHODS[run.methods[0]].label}{run.covariates.length ? ` · adjusted for ${run.covariates.join(', ')}` : ' · unadjusted'}</span>
+      <span class="sum-meta">{run.groupBy}{trend ? '' : `: ${groups.join(', ')}`} · {sample?.nTested ?? 0} samples</span>
+      <span class="sum-meta">{run.ranks.length} rank{run.ranks.length > 1 ? 's' : ''} · {allRows.length} taxa tested</span>
+      <span class="sum-sig">{compare ? `${nAll} significant in all methods · ${nAny} in at least one` : `${nAny} significant (q < 0.05)`}</span>
     </div>
 
     {#if excludedGroups.length > 0}
       <p class="da-hint">
         Left out of the test:
-        {#each excludedGroups as e, i}{i > 0 ? '; ' : ''}{#if e.reason === 'missing'}<strong>{e.n}</strong> sample{e.n === 1 ? '' : 's'} with no value{:else}<strong>{e.group}</strong> (only {e.n} sample){/if}{/each}.
-        Groups need at least two samples.
+        {#each excludedGroups as e, i}{i > 0 ? '; ' : ''}{#if e.reason === 'missing'}<strong>{e.n}</strong> sample{e.n === 1 ? '' : 's'} with no value{:else if e.reason === 'no-covariate'}<strong>{e.n}</strong> sample{e.n === 1 ? '' : 's'} without a value for {e.group}{:else}<strong>{e.group}</strong> (only {e.n} sample){/if}{/each}.
+        {#if excludedGroups.some(e => e.reason === 'too-small')}Groups need at least two samples.{/if}
       </p>
     {/if}
 
-    {#each rankNotes as rn}
-      <p class="da-hint">{rn.rankLabel}: {rn.result.note}</p>
+    {#each notes as note}
+      <p class="da-hint">{note}</p>
     {/each}
 
     {#if multiGroup}
-      <!-- Comparison picker: omnibus (all groups) or a specific pairwise contrast -->
+      <!-- Comparison picker: all groups at once or a specific pair -->
       <div class="sort-row">
         <span class="sort-caption">Comparison</span>
         <select class="contrast-select" value={activeContrast} onchange={(e) => (contrastChoice = (e.target as HTMLSelectElement).value)}>
-          <option value="omnibus">Omnibus · all groups (Kruskal–Wallis)</option>
+          <option value="omnibus">All groups at once</option>
           {#each contrasts as c}<option value={c.key}>{c.label}</option>{/each}
         </select>
       </div>
     {/if}
 
     {#if allRows.length > 0}
-      <TableView {columns} rows={tableRows} rowKey={(r) => `${r.rank}\u0000${r.taxon}`}
-        sort={{ key: 'q', dir: 1 }} pageSize={topN} searchable searchPlaceholder="Search taxa…"
-        noun="taxa" csvName={`differential-abundance_${run.groupBy}_shown`} maxHeight="36rem"
-        emphasize={(r) => r.sig} emptyText="No taxa match the current filters." />
+      {#key compare}
+        <TableView {columns} rows={allRows} rowKey={(r) => `${r.rank}\u0000${r.taxon}`}
+          sort={compare ? { key: 'agree', dir: -1 } : { key: `q-${run.methods[0]}`, dir: 1 }} pageSize={topN} searchable searchPlaceholder="Search taxa…"
+          noun="taxa" csvName={`differential-abundance_${run.groupBy}_shown`} maxHeight="36rem"
+          emphasize={inAll} emptyText="No taxa match the current filters." />
+      {/key}
 
-      {#if multiGroup && activeContrast === 'omnibus'}
-        <p class="foot-note">Omnibus view: p/q are the Kruskal–Wallis test across all groups; Δ CLR is each taxon's strongest pairwise contrast (shown beside “higher in”). Pick a specific comparison above to rank by that pair's own Δ CLR and BH-FDR. The CSV holds every pairwise contrast.</p>
-      {:else if multiGroup}
-        <p class="foot-note">Showing the <strong>{contrasts.find(c => c.key === activeContrast)?.label}</strong> contrast. Δ CLR is the difference in median CLR (positive = higher in the “higher in” group); q is the Benjamini–Hochberg FDR across taxa for this contrast.</p>
-      {:else}
-        <p class="foot-note">Δ CLR is the difference in median CLR between groups (positive = higher in the “higher in” group). q is the Benjamini–Hochberg FDR across taxa within each rank.</p>
-      {/if}
+      <p class="foot-note">
+        {#if compare}
+          Bold taxa are significant in every method that could test them. The methods share the same data, so agreement shows
+          that a result does not depend on the analysis choice; it is not independent confirmation.
+        {/if}
+        {#if trend}
+          Positive effects mean the taxon rises with {run.groupBy}. Effects that go up and then down are missed.
+        {:else if omnibus}
+          q tests all groups at once; “higher in” is the taxon’s strongest pair. Pick a comparison above for one pair.
+        {:else}
+          The effect compares the second group with the first in “{activeContrast === 'omnibus' ? contrasts[0]?.label : contrasts.find(c => c.key === activeContrast)?.label}”.
+        {/if}
+      </p>
+    {/if}
+
+    {#if methodsText}
+      <details class="methods">
+        <summary>How this was computed</summary>
+        <p>{methodsText}</p>
+        <button class="dl-btn" onclick={copyMethods}>
+          <span class="material-symbols-outlined" style="font-size:15px">content_copy</span>{copied ? 'Copied' : 'Copy for a methods section'}
+        </button>
+      </details>
     {/if}
   {/if}
 </div>
 
 <style>
+  .methods { font-size: 0.6875rem; line-height: 1.5; color: var(--md-sys-color-on-surface-variant); }
+  .methods summary { cursor: pointer; font-weight: 600; color: var(--md-sys-color-on-surface); }
+  .methods p { margin: 0.5rem 0; }
+  .methods .dl-btn { margin-left: 0; }
   .da-module { display: flex; flex-direction: column; gap: 0.75rem; }
   .run-row { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
   .run-btn {
@@ -340,6 +445,5 @@
     border: 1px solid var(--md-sys-color-outline-variant);
     color: var(--md-sys-color-on-surface);
   }
-  .foot-note strong { color: var(--md-sys-color-on-surface); font-style: normal; }
   .foot-note { font-size: 0.625rem; font-style: italic; color: var(--md-sys-color-on-surface-variant); line-height: 1.4; }
 </style>

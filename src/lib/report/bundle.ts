@@ -11,9 +11,13 @@
  *   data.json     — PhyloseqData minus the OTU matrix (names, taxonomy, metadata, …)
  *   otu.bin       — the Float64Array matrix as raw little-endian bytes; the zip
  *                   deflates it (float count data compresses well).
+ * and, when saved with statistics, two more:
+ *   stats.json    — the computed results and which plots were rendered
+ *   stats.bin     — the results' numeric arrays, back to back
  */
 import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate';
-import type { PhyloseqData, ReportConfig } from '$lib/types.js';
+import type { PhyloseqData, ReportConfig, DifferentialAbundanceRun } from '$lib/types.js';
+import { STATS_VERSION, encodeValue, decodeValue, type CacheEntry } from '$lib/resultCache.js';
 
 /** File extension / suffix for a shared bundle. */
 export const BUNDLE_EXT = 'binfire';
@@ -21,6 +25,8 @@ const MANIFEST = 'manifest.json';
 const REPORT = 'report.json';
 const DATA = 'data.json';
 const OTU = 'otu.bin';
+const STATS = 'stats.json';
+const STATS_BIN = 'stats.bin';
 
 export interface BundleManifest {
   format: 'binfire-bundle';
@@ -30,14 +36,73 @@ export interface BundleManifest {
   fileName: string | null;
 }
 
+/** Computed results saved alongside the report, so opening it recomputes nothing. */
+export interface BundleStats {
+  /** Committed inputs of manually rendered blocks; these reopen as rendered. */
+  appliedInputs: Record<string, string>;
+  daResults: Record<string, DifferentialAbundanceRun>;
+  results: CacheEntry[];
+}
+
 export interface BinfireBundle {
   data: PhyloseqData;
   config: ReportConfig;
   fileName: string | null;
+  /** Null when saved without statistics, or with ones this version cannot use. */
+  stats: BundleStats | null;
+}
+
+function packStats(stats: BundleStats): Record<string, Uint8Array> {
+  const arrays: Float64Array[] = [];
+  // Blocks showing the same result share one copy.
+  const values = new Map<string, unknown>();
+  for (const r of stats.results) if (!values.has(r.key)) values.set(r.key, r.value);
+  const keys = [...values.keys()];
+  const body = encodeValue({
+    appliedInputs: stats.appliedInputs,
+    daResults: stats.daResults,
+    values: keys.map(key => ({ key, value: values.get(key) })),
+    slots: stats.results.map(r => ({ owner: r.owner, slot: r.slot, value: keys.indexOf(r.key) }))
+  }, arrays) as object;
+
+  const all = new Float64Array(arrays.reduce((n, a) => n + a.length, 0));
+  let at = 0;
+  for (const a of arrays) { all.set(a, at); at += a.length; }
+  const json = { version: STATS_VERSION, arrayLengths: arrays.map(a => a.length), body };
+  return { [STATS]: strToU8(JSON.stringify(json)), [STATS_BIN]: new Uint8Array(all.buffer) };
+}
+
+/** Saved statistics are optional: anything unreadable or outdated is ignored and recomputed. */
+function unpackStats(files: Record<string, Uint8Array>): BundleStats | null {
+  if (!files[STATS] || !files[STATS_BIN]) return null;
+  try {
+    const json = JSON.parse(strFromU8(files[STATS])) as { version: number; arrayLengths: number[]; body: unknown };
+    if (json.version !== STATS_VERSION) return null;
+    const all = new Float64Array(files[STATS_BIN].slice().buffer);
+    if (all.length !== json.arrayLengths.reduce((n, x) => n + x, 0)) return null;
+    let at = 0;
+    const arrays = json.arrayLengths.map(n => all.slice(at, (at += n)));
+    const body = decodeValue(json.body, arrays) as Omit<BundleStats, 'results'> & {
+      values: { key: string; value: unknown }[];
+      slots: { owner: string; slot: string; value: number }[];
+    };
+    return {
+      appliedInputs: body.appliedInputs,
+      daResults: body.daResults,
+      results: body.slots.map(s => ({ owner: s.owner, slot: s.slot, ...body.values[s.value] }))
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** Pack a dataset + report config into a single compressed .binfire (zip) blob. */
-export function packBundle(data: PhyloseqData, config: ReportConfig, fileName: string | null): Uint8Array {
+export function packBundle(
+  data: PhyloseqData,
+  config: ReportConfig,
+  fileName: string | null,
+  stats: BundleStats | null = null
+): Uint8Array {
   const { otuMatrix, ...meta } = data;
   const otuBytes = new Uint8Array(otuMatrix.buffer, otuMatrix.byteOffset, otuMatrix.byteLength);
   const manifest: BundleManifest = {
@@ -52,7 +117,8 @@ export function packBundle(data: PhyloseqData, config: ReportConfig, fileName: s
       [REPORT]: strToU8(JSON.stringify(config)),
       [DATA]: strToU8(JSON.stringify(meta)),
       // Copy the matrix bytes so the zip owns a standalone buffer.
-      [OTU]: otuBytes.slice()
+      [OTU]: otuBytes.slice(),
+      ...(stats ? packStats(stats) : {})
     },
     { level: 6 }
   );
@@ -79,5 +145,5 @@ export function unpackBundle(bytes: Uint8Array): BinfireBundle {
   const copy = otuRaw.slice();
   const otuMatrix = new Float64Array(copy.buffer);
 
-  return { data: { ...meta, otuMatrix }, config, fileName: manifest.fileName };
+  return { data: { ...meta, otuMatrix }, config, fileName: manifest.fileName, stats: unpackStats(files) };
 }

@@ -5,6 +5,7 @@
   import ReportCanvas from '$lib/report/ReportCanvas.svelte';
   import FilterDrawer from '$lib/report/FilterDrawer.svelte';
   import DataDrawer from '$lib/report/DataDrawer.svelte';
+  import SaveDialog from '$lib/report/SaveDialog.svelte';
   import { exportReportPdf } from '$lib/report/exportPdf.js';
   import { PLOT_META, BETA_VIEW_LABELS } from '$lib/report/blockMeta.js';
   import type { WebR } from 'webr';
@@ -133,14 +134,16 @@
   }
 
   // ─── Download shared bundle ───────────────────────────────────────────────────
-  function downloadBundle() {
-    const blob = store.exportBundle();
+  /** Set while the save dialog is open. */
+  let saveStats = $state<{ available: boolean; pending: boolean } | null>(null);
+
+  function downloadBundle(includeStats: boolean) {
+    const blob = store.exportBundle(includeStats);
     if (!blob) return;
-    const base = (store.fileName ?? 'report').replace(/\.[^.]+$/, '');
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${base}.binfire`;
+    a.download = `${reportBaseName}.binfire`;
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -256,7 +259,7 @@
     {#if store.hasData}
       <button onclick={() => { dataDrawerOpen = !dataDrawerOpen; if (dataDrawerOpen) drawerOpen = false; }}
         class="btn-secondary flex items-center gap-2 text-xs py-1.5 {dataDrawerOpen ? '!text-primary' : ''}"
-        title="Edit the dataset — rename metadata values (e.g. long answers → short labels) for all plots">
+        title="Edit the dataset — set column types and rename metadata values for all plots">
         <span class="material-symbols-outlined text-sm">edit_note</span>Edit Data
         {#if store.recodes.length > 0}
           <span class="text-[9px] font-mono">{store.recodes.length}</span>
@@ -274,7 +277,7 @@
         <span class="material-symbols-outlined text-sm">upload_file</span>Load Data
         <input type="file" accept=".rds,.RDS,.csv,.tsv,.binfire,.zip" class="hidden" onchange={onFileInput} />
       </label>
-      <button onclick={downloadBundle} class="btn-secondary flex items-center gap-2 text-xs py-1.5"
+      <button onclick={() => (saveStats = store.statsSummary())} class="btn-secondary flex items-center gap-2 text-xs py-1.5"
         title="Save a .binfire file (dataset + report) to share with collaborators — they open it directly, no re-upload or WebR needed">
         <span class="material-symbols-outlined text-sm">download</span>Save
       </button>
@@ -385,6 +388,10 @@
 {/if}
 {#if dataDrawerOpen && store.hasData}
   <DataDrawer {store} onClose={() => (dataDrawerOpen = false)} />
+{/if}
+
+{#if saveStats}
+  <SaveDialog fileName={`${reportBaseName}.binfire`} stats={saveStats} onSave={downloadBundle} onClose={() => (saveStats = null)} />
 {/if}
 
 <!-- MAIN CONTENT AREA -->

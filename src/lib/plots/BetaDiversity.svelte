@@ -4,6 +4,7 @@
   import PlotlyChart from './PlotlyChart.svelte';
   import TableView, { type TableColumn } from '../report/TableView.svelte';
   import { MISSING_LABEL } from '../metadata.js';
+  import { HEATMAP_MAX_SAMPLES } from '../resultCache.js';
   import { themedLayout, COLORS, CATEGORICAL_PALETTE } from '../plotTheme.js';
   import type { PCoAResult, DistanceMatrix, BetaParams, PhyloseqData, BetaView, PermanovaResult, MetadataAssociation, SimperResult, SimperRow } from '../types.js';
 
@@ -389,7 +390,7 @@
 
   // ─── Distance heatmap ─────────────────────────────────────────────────────
   const heatmapData: Data[] = $derived((() => {
-    if (!distanceMatrix || distanceMatrix.n === 0) return [];
+    if (!distanceMatrix || distanceMatrix.n === 0 || distanceMatrix.n > HEATMAP_MAX_SAMPLES) return [];
     const n = distanceMatrix.n;
     const names = distanceMatrix.sampleNames;
 
@@ -539,7 +540,7 @@
       <h4 class="text-xs font-bold uppercase tracking-widest text-on-surface-variant mb-1">Metadata Drivers (PERMANOVA)</h4>
       <p class="text-[11px] text-on-surface-variant mb-3 italic">
         Share of the between-sample distance variation (R²) explained by each metadata variable, tested one at a time
-        with {permanova.permutations} permutations. Click a column to sort{onColorBy ? ', or a variable to colour the ordination by it' : ''}.
+        with {permanova.permutations} permutations{permanova.covariates?.length ? `, adjusted for ${permanova.covariates.join(', ')}` : ''}. Click a column to sort{onColorBy ? ', or a variable to colour the ordination by it' : ''}.
       </p>
       <TableView columns={driverColumns} rows={driverRows} rowKey={(r) => r.variable}
         sort={{ key: 'adjR2', dir: -1 }} pageSize={15} searchable searchPlaceholder="Search variables…"
@@ -547,8 +548,14 @@
         emphasize={(r) => r.qValue < 0.05} highlight={(r) => params.colorBy === r.variable}
         emptyText="No variable matches the current filters." />
       <p class="text-[10px] text-on-surface-variant mt-2 italic leading-snug">
-        Each variable is fitted alone (equivalent to <code>adonis2(dist ~ variable)</code>) on the samples that have a value for it,
-        so R² values of correlated variables overlap and do not add up. The table is ranked by adjusted R², which corrects raw R² for the number of groups and samples and is the fair way to compare variables. Bold rows have q &lt; 0.05.
+        Distances: {params.distanceMetric === 'aitchison' ? 'Aitchison (Euclidean on CLR values)' : `${params.distanceMetric === 'jaccard' ? 'Jaccard' : 'Bray-Curtis'}, normalization: ${params.normalization}`}.
+        {#if permanova.covariates?.length}
+          Each variable is fitted after {permanova.covariates.join(', ')} (equivalent to <code>adonis2(dist ~ {permanova.covariates.join(' + ')} + variable)</code>),
+          so R² is what it explains on top of them. An adjustment variable is itself tested after the remaining ones. Only samples with all values are used.
+        {:else}
+          Each variable is fitted alone (equivalent to <code>adonis2(dist ~ variable)</code>) on the samples that have a value for it,
+          so R² values of correlated variables overlap and do not add up.
+        {/if} The table is ranked by adjusted R², which corrects raw R² for the number of groups and samples and is the fair way to compare variables. Bold rows have q &lt; 0.05.
         A significant result can also reflect groups differing in spread rather than position.
         {#if permanova.skipped.length > 0}
           Not tested: {permanova.skipped.map(s => `${s.variable} (${s.reason})`).join('; ')}.
@@ -638,7 +645,7 @@
 
   <!-- Distance heatmap (only for small-ish n) -->
   {#if show('heatmap')}
-    {#if distanceMatrix.n <= 80}
+    {#if distanceMatrix.n <= HEATMAP_MAX_SAMPLES}
       <div>
         <h4 class="text-xs font-bold uppercase tracking-widest text-on-surface-variant mb-1">Sample Distance Heatmap</h4>
         <p class="text-[11px] text-on-surface-variant mb-3 italic">

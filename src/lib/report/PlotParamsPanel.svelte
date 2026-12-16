@@ -5,6 +5,8 @@
   import { PLOT_META, NORMALIZATION_LABELS, DISTANCE_LABELS, ALPHA_METRIC_LABELS, ALPHA_NORMALIZATION_EFFECTS, BETA_VIEW_LABELS } from './blockMeta.js';
   import { featureFields, GEOM_AES, GEOM_LABELS, type FieldType } from './customPlot.js';
   import TaxonMultiSelect from './TaxonMultiSelect.svelte';
+  import { DA_METHODS, DA_METHOD_KEYS, blockMethods } from './daMethods.js';
+  import type { DAMethod } from '$lib/types.js';
 
   interface Props {
     block: PlotBlock;
@@ -193,6 +195,23 @@
     </div>
 
     <div class="field">
+      <span class="label">Methods</span>
+      <TaxonMultiSelect noun="methods" options={DA_METHOD_KEYS}
+        labels={Object.fromEntries(DA_METHOD_KEYS.map(m => [m, DA_METHODS[m].label]))}
+        selected={blockMethods(p.daMethods)} onChange={(v) => set({ daMethods: v as DAMethod[] })}
+        placeholder="Pick at least one method" />
+      <p class="hint">With several methods, the table counts how many find each taxon significant.</p>
+    </div>
+
+    <div class="field">
+      <label for="prev-{block.id}">Minimum prevalence (% of samples)</label>
+      <input id="prev-{block.id}" type="number" min="0" max="100" class="select-field"
+        value={p.minPrevalence ?? 0}
+        onchange={(e) => set({ minPrevalence: Math.min(100, Math.max(0, Number(e.currentTarget.value) || 0)) })} />
+      <p class="hint">Skips taxa found in fewer samples. 10% is common; rare taxa add tests but little information.</p>
+    </div>
+
+    <div class="field">
       <label for="rows-{block.id}">Rows in summary table</label>
       <input id="rows-{block.id}" type="number" min="5" max="200" class="select-field"
         value={p.topN ?? 20}
@@ -289,6 +308,19 @@
         <option value="">None (all samples)</option>
         {#each store.metadataColumns as col}<option value={col}>{col}</option>{/each}
       </select>
+    </div>
+  {/if}
+
+  {#if meta.da || (meta.distance && (betaView === 'all' || betaView === 'drivers'))}
+    <div class="field">
+      <span class="label">{meta.da ? 'Adjust for' : 'Adjust PERMANOVA for'}</span>
+      <TaxonMultiSelect noun="variables" options={store.metadataColumns.filter(c => !meta.da || c !== p.groupBy)}
+        selected={(p.covariates ?? []).filter(c => !meta.da || c !== p.groupBy)} onChange={(v) => set({ covariates: v })}
+        placeholder="Nothing (unadjusted)" />
+      <p class="hint">
+        Accounts for other variables, e.g. age, BMI or batch. Numeric ones count as a steady trend. Samples without a value for them are left out.
+        {meta.da ? '' : 'With many samples this takes longer.'}
+      </p>
     </div>
   {/if}
 
@@ -433,7 +465,7 @@
     </div>
     {#if (p.diffAbundance ?? true)}
       <p class="hint sm:col-span-2">
-        {p.groupBy ? '' : 'Pick a “Group / color by” to enable. '}CLR transform, then Wilcoxon rank-sum (2 groups) or Kruskal–Wallis (3+), with Benjamini–Hochberg FDR across taxa — a count-free alternative to ALDEx2 / ANCOM-BC, valid for relative-abundance data.
+        {p.groupBy ? '' : 'Pick a “Group / color by” to enable. '}CLR transform, then Wilcoxon rank-sum (2 groups), Kruskal–Wallis (3+) or Spearman correlation (numeric variable), with Benjamini–Hochberg FDR across taxa. Not adjusted for other variables; use a Differential Abundance block for that.
       </p>
     {/if}
   {/if}

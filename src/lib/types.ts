@@ -29,6 +29,9 @@ export interface TaxonomyRow {
 
 export type SampleMetadata = Record<string, string | number>;
 
+/** How a metadata column is treated; `text` means categorical. */
+export type ColumnType = 'numeric' | 'logical' | 'text';
+
 /** Computed quality metrics per sample */
 export interface SampleQCMetrics {
   sampleName: string;
@@ -39,15 +42,31 @@ export interface SampleQCMetrics {
   dominance: number;
 }
 
-/** One pairwise (group-vs-group) Wilcoxon contrast for a taxon. */
+/**
+ * A way of testing taxa: how abundances are prepared (CLR, relative abundance,
+ * presence/absence) combined with the kind of test.
+ */
+export type DAMethod = 'clr-rank' | 'rel-rank' | 'clr-lm' | 'rel-lm' | 'presence';
+
+/** What a differential-abundance request tests, and how. */
+export interface DAOptions {
+  groupBy: string;
+  methods: DAMethod[];
+  /** Metadata columns to adjust for. */
+  covariates: string[];
+  /** Only test taxa present in at least this fraction (0–1) of the tested samples. */
+  minPrevalence: number;
+}
+
+/** One pairwise (group-vs-group) contrast for a taxon. */
 export interface PairwiseComparison {
   groupA: string;
   groupB: string;
-  /** Mann-Whitney U statistic. */
+  /** Test statistic (U for the Wilcoxon test). */
   statistic: number;
-  /** Difference in median CLR (groupB − groupA). */
+  /** Effect, group B relative to group A; its scale is the result's `effectLabel`. */
   effectSize: number;
-  /** Group with the higher median CLR. */
+  /** Group with the higher abundance. */
   direction: string;
   pValue: number;
   /** Benjamini-Hochberg FDR across taxa, within this contrast. */
@@ -57,31 +76,40 @@ export interface PairwiseComparison {
 /** Differential-abundance test result for a single taxon. */
 export interface TaxonDA {
   taxon: string;
-  /** Median CLR value per group. */
+  /** Median per group on the method's scale (presence/absence: share of samples with the taxon). */
   groupMedians: Record<string, number>;
   /** Fraction of tested samples (0–1) where the taxon is present (abundance > 0). */
   prevalence: number;
-  /** Omnibus statistic — U (2 groups) or H (Kruskal-Wallis, 3+ groups). */
+  /** Overall test statistic; for a numeric variable the effect itself (e.g. Spearman's ρ). */
   omnibusStatistic: number;
   /** Omnibus two-sided p-value. */
   omnibusP: number;
   /** Omnibus Benjamini-Hochberg FDR across taxa. */
   omnibusQ: number;
-  /** All pairwise contrasts (one entry for 2 groups; every pair for 3+). */
+  /** All pairwise contrasts (one entry for 2 groups; every pair for 3+; none for a numeric variable). */
   pairwise: PairwiseComparison[];
 }
 
-/** Differential-abundance result across all taxa for one grouping. */
+/** Differential-abundance result of one method across all taxa, for one variable. */
 export interface DifferentialAbundance {
-  /** Omnibus test type — Wilcoxon (2 groups) or Kruskal-Wallis (3+). */
-  test: 'wilcoxon' | 'kruskal-wallis' | null;
+  method: DAMethod;
+  /** Test used, or null when it could not run (see `note`). */
+  test: 'wilcoxon' | 'kruskal-wallis' | 'spearman' | 'rank-model' | 'linear-model' | 'logistic' | null;
+  /** The variable is numeric: taxa are tested for a trend, without groups. */
+  numeric: boolean;
+  /** What the effect sizes measure. */
+  effectLabel: string;
+  /** Samples in the test. */
+  nTested?: number;
   /** Group labels in the order tested. */
   groups: string[];
   byTaxon: Map<string, TaxonDA>;
   /** Set when the test could not run (too few groups/samples). */
   note: string | null;
-  /** Groups left out of the test: samples with no value, and groups with fewer than two samples. */
-  excluded?: { group: string; n: number; reason: 'missing' | 'too-small' }[];
+  /** Left out of the test: samples without a value or without an adjustment variable, and groups with fewer than two samples. */
+  excluded?: { group: string; n: number; reason: 'missing' | 'too-small' | 'no-covariate' }[];
+  /** Taxa skipped because too few samples contain them. */
+  nRare?: number;
 }
 
 /** Differential abundance computed at one taxonomic rank. */
@@ -90,15 +118,15 @@ export interface RankDAResult {
   rank: RankLevel;
   /** Display label for the rank ("Genus", "OTU / ASV", …). */
   rankLabel: string;
-  result: DifferentialAbundance;
+  /** One result per selected method, in the same order for every rank. */
+  results: DifferentialAbundance[];
 }
 
 /**
  * A completed differential-abundance run for one block: the test across every
  * selected rank, plus the input snapshot it was computed from (to flag staleness).
  */
-export interface DifferentialAbundanceRun {
-  groupBy: string;
+export interface DifferentialAbundanceRun extends DAOptions {
   ranks: RankDAResult[];
   computedAt: number;
   /** `blockInputKey` at compute time — when the live params drift from this, the run is stale. */
@@ -173,6 +201,8 @@ export interface MetadataAssociation {
 export interface PermanovaResult {
   /** Permutations used per variable. */
   permutations: number;
+  /** Variables every test was adjusted for (a covariate's own test uses only the others). */
+  covariates?: string[];
   /** Tested variables, sorted by adjusted R² (highest first). */
   rows: MetadataAssociation[];
   /** Variables that could not be tested, with the reason. */
@@ -352,6 +382,12 @@ export interface PlotParams {
    * tested independently. An empty string denotes the leaf/OTU level.
    */
   ranks?: string[];
+  /** Differential abundance: methods to run and compare (default: CLR + rank test only). */
+  daMethods?: DAMethod[];
+  /** Differential abundance: skip taxa present in less than this percentage of samples. */
+  minPrevalence?: number;
+  /** Differential abundance and PERMANOVA: metadata columns to adjust for. */
+  covariates?: string[];
   normalization?: NormalizationMethod;
   /** Alpha only. */
   metrics?: ('shannon' | 'simpson' | 'observed' | 'chao1')[];
@@ -458,6 +494,8 @@ export interface BetaParams {
   colorBy: string | null;
   normalization: NormalizationMethod;
   nAxes: number;
+  /** Metadata columns the PERMANOVA adjusts for. */
+  covariates?: string[];
 }
 
 /** Full persisted report configuration (URL-serializable) */
@@ -467,6 +505,8 @@ export interface ReportConfig {
   taxonFilters: TaxonFilter[];
   /** Metadata value remappings, applied to the dataset in order. */
   recodes?: ValueRecode[];
+  /** Column types set by the user, by column name; all other columns are inferred. */
+  columnTypes?: Record<string, ColumnType>;
   version: number;
 }
 

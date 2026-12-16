@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { groupLabel } from '../metadata.js';
+  import { groupLabel, isMissing } from '../metadata.js';
+  import { isNumericColumn } from '../columnTypes.js';
   import PlotlyChart from './PlotlyChart.svelte';
   import type { PhyloseqData, DifferentialAbundance } from '../types.js';
   import { buildCustomTraces, type FeatureTable, type FeatureField, type FeatureRow, type CustomPlotSpec } from '$lib/report/customPlot.js';
@@ -16,7 +17,7 @@
     logScale?: boolean;
     /** Drop absent (zero) samples instead of using a pseudocount. */
     excludeAbsent?: boolean;
-    /** Differential-abundance result (CLR + Wilcoxon/Kruskal-Wallis, BH-FDR). */
+    /** Differential-abundance result (CLR + Wilcoxon / Kruskal-Wallis / Spearman, BH-FDR). */
     da?: DifferentialAbundance | null;
     daComputing?: boolean;
   }
@@ -42,6 +43,9 @@
     return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
   }
 
+  /** Numeric variable: plotted on the x axis and tested by correlation, not split into groups. */
+  const numericGroup = $derived(!!groupBy && isNumericColumn(data.sampleData, groupBy));
+
   const taxonIdx = $derived(taxon ? data.taxaNames.indexOf(taxon) : -1);
 
   /** Raw per-sample abundance for the selected taxon (parallel to sampleNames). */
@@ -63,6 +67,21 @@
     if (da.note) return { state: 'note' as const, note: da.note };
     const r = taxon ? da.byTaxon.get(taxon) : null;
     if (!r) return null;
+
+    if (da.test === 'spearman') {
+      const rho = r.omnibusStatistic;
+      return {
+        state: 'ok' as const,
+        multiGroup: false,
+        label: `CLR · Spearman correlation with ${groupBy} (${da.nTested} samples)`,
+        statText: `ρ = ${rho >= 0 ? '+' : ''}${rho.toFixed(2)}`,
+        pValue: r.omnibusP,
+        qValue: r.omnibusQ,
+        sig: r.omnibusQ < 0.05,
+        rows: [],
+        pairs: []
+      };
+    }
 
     // Group with the highest median CLR — flagged in the per-group table.
     const topGroup = da.groups.reduce((a, b) => (r.groupMedians[b] > r.groupMedians[a] ? b : a), da.groups[0]);
@@ -129,7 +148,7 @@
   // exclude-absent already applied) + the group column, fed to the shared engine.
   const table = $derived.by<FeatureTable>(() => {
     const fields: FeatureField[] = [];
-    if (groupBy) fields.push({ key: groupBy, label: groupBy, type: 'categorical' });
+    if (groupBy) fields.push({ key: groupBy, label: groupBy, type: numericGroup ? 'numeric' : 'categorical' });
     fields.push({ key: 'abundance', label: 'Abundance', type: 'numeric' });
     const rows: FeatureRow[] = [];
     if (taxonIdx >= 0) {
@@ -137,7 +156,11 @@
         const y = plotted(rawValues[j]);
         if (y === null) continue;
         const row: FeatureRow = { __sample: data.sampleNames[j], abundance: y };
-        if (groupBy) row[groupBy] = groupLabel(data.sampleData[j]?.[groupBy]);
+        if (groupBy) {
+          const value = data.sampleData[j]?.[groupBy];
+          if (numericGroup && isMissing(value)) continue;
+          row[groupBy] = numericGroup ? value : groupLabel(value);
+        }
         rows.push(row);
       }
     }
@@ -148,7 +171,10 @@
   // a native axis over the (pseudocount-substituted) values, not the engine's
   // data-space log transform — so we set it on the returned layout ourselves.
   const plotResult = $derived.by(() => {
-    const spec: CustomPlotSpec = {
+    const spec: CustomPlotSpec = numericGroup ? {
+      geom: 'point', x: groupBy, y: 'abundance',
+      color: null, fill: null, shape: null, size: null, group: null
+    } : {
       geom: showViolin ? 'violin' : 'boxplot', x: null, y: 'abundance',
       color: groupBy ?? null, fill: null, shape: null, size: null, group: null,
       legendPos: 'right'
@@ -192,6 +218,7 @@
             <span class="da-p">p = {fmtP(daStats.pValue)} · q = {fmtP(daStats.qValue)}</span>
             <span class="da-badge {daStats.sig ? 'sig' : 'ns'}">{daStats.sig ? 'q < 0.05' : 'n.s.'}</span>
           </div>
+          {#if daStats.rows.length > 0}
           <table class="da-table">
             <thead>
               <tr>
@@ -214,6 +241,7 @@
               {/each}
             </tbody>
           </table>
+          {/if}
 
           {#if daStats.multiGroup}
             <div class="da-subhead">Pairwise contrasts (CLR · Wilcoxon, BH-FDR per contrast)</div>

@@ -19,13 +19,18 @@ import type {
   RunningTask,
   RankDAResult,
   DifferentialAbundanceRun,
-  ValueRecode
+  ValueRecode,
+  ColumnType,
+  DAOptions
 } from './types.js';
 import { applyRecodes, recodeSourceValues } from './recode.js';
+import { applyColumnTypes, type ColumnInfo } from './columnTypes.js';
 
 import { collapseToLeafTaxa } from './computations.js';
 import { compute } from './compute.js';
-import { packBundle, unpackBundle } from './report/bundle.js';
+import { HEATMAP_MAX_SAMPLES } from './resultCache.js';
+import { blockMethods, DEFAULT_DA_METHODS } from './report/daMethods.js';
+import { packBundle, unpackBundle, type BundleStats } from './report/bundle.js';
 
 /** The full computation input for a plot block (params + resolved filters). */
 export interface BlockInput {
@@ -56,7 +61,7 @@ function defaultPlotParams(plotType: PlotType): PlotParams {
     case 'abundance-plot':
       return { ...base, rankLevel: null, taxon: null, showViolin: false, logScale: false, excludeAbsent: false, diffAbundance: true };
     case 'differential-abundance':
-      return { ...base, ranks: [], topN: 20 };
+      return { ...base, ranks: [], topN: 20, daMethods: [...DEFAULT_DA_METHODS], minPrevalence: 10, covariates: [] };
     case 'custom':
       return { ...base, geom: 'point', aes: { x: null, y: null, color: null, fill: null, shape: null, size: null, group: null }, yTrans: 'linear', legendPos: 'bottom' };
     case 'data-table':
@@ -74,7 +79,7 @@ export class AppStore {
   webrReady = $state(false);
 
   // ─── Data ─────────────────────────────────────────────────────────────────
-  /** The dataset every plot reads: the loaded data with value recodes applied. */
+  /** The dataset every plot reads: the loaded data with value recodes and column types applied. */
   phyloseqData = $state<PhyloseqData | null>(null);
   /** The dataset as loaded, before recodes (what a saved .binfire stores). */
   private rawData: PhyloseqData | null = null;
@@ -86,6 +91,10 @@ export class AppStore {
   taxonFilters = $state<TaxonFilter[]>([]);
   /** Metadata value remappings, applied to the dataset in order. */
   recodes = $state<ValueRecode[]>([]);
+  /** Column types set by the user; columns not listed are inferred from their values. */
+  columnTypes = $state<Record<string, ColumnType>>({});
+  /** Type in use for every metadata column of the working dataset. */
+  columnInfo = $state<ColumnInfo[]>([]);
 
   // ─── Apply mode (per block) ──────────────────────────────────────────────────
   /** Committed input snapshot per plot block (JSON), used when its autoApply is off. */
@@ -133,8 +142,12 @@ export class AppStore {
     // Collapse multi-rank (redundant per-rank) tables to leaf taxa so abundances
     // aren't multiply-counted across ranks. No-op for already leaf-only data.
     this.rawData = collapseToLeafTaxa(data);
-    this.phyloseqData = applyRecodes(this.rawData, $state.snapshot(this.recodes) as ValueRecode[]);
+    this.phyloseqData = this.workingData(this.rawData);
     this.fileName = fileName;
+    // Differential abundance only runs on request: after a dataset swap keep its
+    // tables visible but flagged as outdated, and discard runs still in flight.
+    this.daResults = Object.fromEntries(Object.entries(this.daResults).map(([id, run]) => [id, { ...run, inputKey: '' }]));
+    for (const id of Object.keys(this.daRunToken)) this.daRunToken[id]++;
     // Cache the dataset in the compute worker for off-main-thread beta diversity.
     // Snapshot to a plain object so it survives structured-clone postMessage.
     compute.setData($state.snapshot(this.phyloseqData) as PhyloseqData);
@@ -227,11 +240,18 @@ export class AppStore {
 
   /** Signature of the compute-relevant inputs only (so display tweaks like row count don't flag staleness). */
   daComputeKey(block: PlotBlock): string {
+    const columns = [block.params.groupBy, ...(block.params.covariates ?? []), ...(this.getSampleFilter(block.params.sampleFilter)?.conditions.map(c => c.field) ?? [])];
     return JSON.stringify({
       groupBy: block.params.groupBy ?? null,
       ranks: [...(block.params.ranks ?? [])].sort(),
+      methods: blockMethods(block.params.daMethods),
+      covariates: [...(block.params.covariates ?? [])].sort(),
+      minPrevalence: block.params.minPrevalence ?? 0,
       sampleFilter: this.getSampleFilter(block.params.sampleFilter),
-      taxonFilter: this.getTaxonFilter(block.params.taxonFilter)
+      taxonFilter: this.getTaxonFilter(block.params.taxonFilter),
+      // Remapped or retyped values change the groups being compared.
+      types: columns.map(c => this.columnInfo.find(i => i.name === c)?.type ?? null),
+      recodes: this.recodes.filter(r => r.column && Object.keys(r.map).length > 0).map(r => [r.column, r.target ?? '', r.map])
     });
   }
 
@@ -251,7 +271,13 @@ export class AppStore {
     const data = this.phyloseqData;
     const groupBy = block.params.groupBy;
     const ranks = block.params.ranks ?? [];
-    if (!data || !groupBy || ranks.length === 0) return;
+    const methods = blockMethods($state.snapshot(block.params.daMethods));
+    if (!data || !groupBy || ranks.length === 0 || methods.length === 0) return;
+    const options: DAOptions = {
+      groupBy, methods,
+      covariates: ($state.snapshot(block.params.covariates) ?? []).filter(c => c !== groupBy),
+      minPrevalence: (block.params.minPrevalence ?? 0) / 100
+    };
 
     const inputKey = this.daComputeKey(block);
     const token = (this.daRunToken[block.id] ?? 0) + 1;
@@ -271,14 +297,14 @@ export class AppStore {
     try {
       for (const rank of ranks) {
         const rankLevel = (rank === '' ? null : rank) as RankLevel;
-        const result = await compute.diff({ sampleFilter, taxonFilter, rankLevel }, groupBy);
+        const results = await compute.diff({ sampleFilter, taxonFilter, rankLevel }, options);
         if (this.daRunToken[block.id] !== token) return; // superseded by a newer run
-        if (result) collected.push({ rank: rankLevel, rankLabel: rank === '' ? 'OTU / ASV' : rank, result });
+        if (results) collected.push({ rank: rankLevel, rankLabel: rank === '' ? 'OTU / ASV' : rank, results });
         this.tasks = this.tasks.map(t => (t.id === taskId ? { ...t, done: collected.length } : t));
       }
       this.daResults = {
         ...this.daResults,
-        [block.id]: { groupBy, ranks: collected, computedAt: Date.now(), inputKey }
+        [block.id]: { ...options, ranks: collected, computedAt: Date.now(), inputKey }
       };
     } finally {
       this.tasks = this.tasks.filter(t => t.id !== taskId);
@@ -348,6 +374,7 @@ export class AppStore {
 
   removeBlock(id: string) {
     this.blocks = this.blocks.filter(b => b.id !== id);
+    compute.forgetResults(id);
     if (this.daResults[id]) {
       const { [id]: _, ...rest } = this.daResults;
       this.daResults = rest;
@@ -376,7 +403,7 @@ export class AppStore {
     if (block.params.groupBy) views.push('simper');
     if (data && nAxes >= 3 && data.nSamples >= 4) views.push('ordination3d');
     views.push('scree');
-    if (data && data.nSamples <= 80) views.push('heatmap');
+    if (data && data.nSamples <= HEATMAP_MAX_SAMPLES) views.push('heatmap');
 
     const wasRendered = this.appliedInputs[id] !== undefined;
 
@@ -442,17 +469,32 @@ export class AppStore {
 
   // ─── Value recodes (metadata remapping) ───────────────────────────────────
 
-  /** Re-derive the working dataset after recodes changed and sync the worker's metadata. */
-  private refreshRecodes() {
+  /** The loaded data with recodes applied, then every column converted to its type. */
+  private workingData(raw: PhyloseqData): PhyloseqData {
+    const data = applyRecodes(raw, $state.snapshot(this.recodes) as ValueRecode[]);
+    const { sampleData, columns } = applyColumnTypes(data.sampleData, $state.snapshot(this.columnTypes));
+    this.columnInfo = columns;
+    return { ...data, sampleData };
+  }
+
+  /** Set a column's type; null = infer it from the values. */
+  setColumnType(column: string, type: ColumnType | null) {
+    const { [column]: _, ...rest } = this.columnTypes;
+    this.columnTypes = type ? { ...rest, [column]: type } : rest;
+    this.refreshMetadata();
+  }
+
+  /** Re-derive the working dataset after metadata edits and sync the worker's metadata. */
+  private refreshMetadata() {
     if (!this.rawData) return;
-    const next = applyRecodes(this.rawData, $state.snapshot(this.recodes) as ValueRecode[]);
+    const next = this.workingData(this.rawData);
     this.phyloseqData = next;
     compute.setSampleData(next.sampleData);
   }
 
   addRecode(column = '') {
     this.recodes = [...this.recodes, { id: uid('r'), column, map: {} }];
-    this.refreshRecodes();
+    this.refreshMetadata();
   }
 
   updateRecode(id: string, changes: Partial<Omit<ValueRecode, 'id'>>) {
@@ -462,7 +504,7 @@ export class AppStore {
       const columnChanged = changes.column !== undefined && changes.column !== r.column;
       return { ...r, ...changes, map: changes.map ?? (columnChanged ? {} : r.map) };
     });
-    this.refreshRecodes();
+    this.refreshMetadata();
   }
 
   /** Map one original value to a new label (empty = keep the original). */
@@ -477,7 +519,7 @@ export class AppStore {
 
   removeRecode(id: string) {
     this.recodes = this.recodes.filter(r => r.id !== id);
-    this.refreshRecodes();
+    this.refreshMetadata();
   }
 
   /** Distinct values of a recode's source column (after earlier recodes), with sample counts. */
@@ -556,11 +598,14 @@ export class AppStore {
   }
 
   reset() {
+    compute.forgetResults();
     this.phyloseqData = null;
     this.rawData = null;
     this.fileName = null;
     this.blocks = [];
     this.recodes = [];
+    this.columnTypes = {};
+    this.columnInfo = [];
     this.sampleFilters = [];
     this.taxonFilters = [];
     this.appliedInputs = {};
@@ -584,10 +629,9 @@ export class AppStore {
       if (config.blocks) this.blocks = config.blocks;
       if (config.sampleFilters) this.sampleFilters = config.sampleFilters;
       if (config.taxonFilters) this.taxonFilters = config.taxonFilters;
-      if (config.recodes) {
-        this.recodes = config.recodes;
-        this.refreshRecodes();
-      }
+      if (config.recodes) this.recodes = config.recodes;
+      if (config.columnTypes) this.columnTypes = config.columnTypes;
+      this.refreshMetadata();
     } catch {
       // Ignore malformed config
     }
@@ -602,29 +646,61 @@ export class AppStore {
       sampleFilters: this.sampleFilters,
       taxonFilters: this.taxonFilters,
       recodes: this.recodes,
+      columnTypes: this.columnTypes,
       version: 2
     };
   }
 
-  /** Pack the loaded dataset + current report into a downloadable .binfire blob. */
-  exportBundle(): Blob | null {
+  /** The computed results currently shown in the report. */
+  private currentStats(): BundleStats {
+    const ids = new Set(this.blocks.map(b => b.id));
+    const ofReport = <T>(rec: Record<string, T>) => Object.fromEntries(Object.entries(rec).filter(([id]) => ids.has(id)));
+    return {
+      appliedInputs: ofReport($state.snapshot(this.appliedInputs)),
+      daResults: ofReport($state.snapshot(this.daResults) as Record<string, DifferentialAbundanceRun>),
+      results: compute.exportResults(ids)
+    };
+  }
+
+  /** What a save with statistics would contain right now, for the save dialog. */
+  statsSummary(): { available: boolean; pending: boolean } {
+    const s = this.currentStats();
+    return {
+      available: s.results.length > 0 || Object.keys(s.daResults).length > 0,
+      pending: compute.isBusy || this.tasks.length > 0
+    };
+  }
+
+  /**
+   * Pack the loaded dataset + current report into a downloadable .binfire blob,
+   * optionally with the computed statistics so opening it recomputes nothing.
+   */
+  exportBundle(includeStats = false): Blob | null {
     if (!this.phyloseqData) return null;
     // Store the data as loaded; the recodes travel in the config and stay editable.
-    const bytes = packBundle(this.rawData ?? this.phyloseqData, this.currentConfig(), this.fileName);
+    const bytes = packBundle(this.rawData ?? this.phyloseqData, this.currentConfig(), this.fileName, includeStats ? this.currentStats() : null);
     return new Blob([bytes as unknown as BlobPart], { type: 'application/zip' });
   }
 
   /** Restore a full session (dataset + report) from a .binfire bundle's bytes. */
   loadBundle(bytes: Uint8Array) {
-    const { data, config, fileName } = unpackBundle(bytes);
+    const { data, config, fileName, stats } = unpackBundle(bytes);
     // Seed the report first so setData keeps these blocks instead of defaulting.
     this.blocks = config.blocks ?? [];
     this.sampleFilters = config.sampleFilters ?? [];
     this.taxonFilters = config.taxonFilters ?? [];
     this.recodes = config.recodes ?? [];
+    this.columnTypes = config.columnTypes ?? {};
     this.appliedInputs = {};
     this.daResults = {};
     this.setData(data, fileName ?? 'shared-bundle');
+    if (stats) {
+      // Before any block renders: their first requests are then answered from these results.
+      compute.importResults(stats.results);
+      this.appliedInputs = stats.appliedInputs;
+      this.daResults = stats.daResults;
+      this.statusMessage += ' · saved statistics restored';
+    }
   }
 }
 

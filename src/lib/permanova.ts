@@ -12,19 +12,15 @@
  *   SS_total  = (1/N) Σ_{i<j} d²ij
  *   factor:   SS_within = Σ_groups (1/n_g) Σ_{i<j in g} d²ij
  *   numeric:  SS_model  = −Σ_{i<j} x̃i x̃j d²ij / Σ x̃i²      (x̃ = centred x)
+ *
+ * With covariates each variable is fitted after them (as `adonis2(dist ~
+ * covariates + variable)`), and the residuals of the covariate-only model are
+ * permuted (Freedman-Lane).
  */
 import type { DistanceMatrix, SampleMetadata, MetadataAssociation, PermanovaResult } from './types.js';
 import { benjaminiHochberg } from './stats.js';
-
-// Only unambiguous "no value" markers. Words like "None" or "Unknown" are real
-// answers in clinical metadata (e.g. dysplasia: None) and must stay as groups.
-const MISSING = new Set(['', 'na', 'nan', 'n/a']);
-
-function isMissing(v: string | number | undefined | null): boolean {
-  if (v === undefined || v === null) return true;
-  if (typeof v === 'number') return !Number.isFinite(v);
-  return MISSING.has(v.trim().toLowerCase());
-}
+import { isMissing } from './metadata.js';
+import { buildDesign, covariateColumns, variableColumns, type Design } from './design.js';
 
 /** Deterministic PRNG (mulberry32) so p-values are stable across re-renders. */
 export function mulberry32(seed: number): () => number {
@@ -96,7 +92,71 @@ function covariateSS(d2: Float64Array, m: number, x: Float64Array, sxx: number):
   return -s / sxx;
 }
 
+/** Squared distances → Gower-centred inner products, with the base model projected out on both sides. */
+function residualGower(d2: Float64Array, m: number, base: Float64Array[]): { r: Float64Array; trace: number } {
+  // Projecting out the intercept is the Gower centring, so −½D² can be used directly.
+  const r = d2.map(v => -v / 2);
+  for (const q of base) {
+    const rq = new Float64Array(m);
+    let qrq = 0;
+    for (let a = 0; a < m; a++) {
+      let s = 0;
+      for (let b = 0; b < m; b++) s += r[a * m + b] * q[b];
+      rq[a] = s;
+      qrq += s * q[a];
+    }
+    for (let a = 0; a < m; a++) {
+      for (let b = 0; b < m; b++) r[a * m + b] += qrq * q[a] * q[b] - rq[a] * q[b] - q[a] * rq[b];
+    }
+  }
+  let trace = 0;
+  for (let a = 0; a < m; a++) trace += r[a * m + a];
+  return { r, trace };
+}
+
+/** q'Rq for each column q and a symmetric matrix R. Row by row, so each row is read from memory only once. */
+function quadraticForms(r: Float64Array, m: number, columns: Float64Array[]): Float64Array {
+  const out = new Float64Array(columns.length);
+  for (let a = 0; a < m; a++) {
+    const row = r.subarray(a * m, a * m + m);
+    for (let c = 0; c < columns.length; c++) {
+      const q = columns[c];
+      let inner = 0;
+      for (let b = a + 1; b < m; b++) inner += row[b] * q[b];
+      out[c] += q[a] * (2 * inner + row[a] * q[a]);
+    }
+  }
+  return out;
+}
+
+/** Partial test of the design's variable: sums of squares and the number of permuted F ≥ observed. */
+function partialTest(d2: Float64Array, m: number, design: Design, permutations: number, rand: () => number) {
+  const { r, trace } = residualGower(d2, m, design.base);
+  // Variable first, then covariates: permuted residuals correlate with those again by chance.
+  const columns = [...design.tested, ...design.base.slice(1)];
+  const k1 = design.tested.length;
+  const sum = (v: Float64Array) => v.reduce((s, x) => s + x, 0);
+  const fOf = (explained: number, covariate: number) =>
+    (explained / design.tested.length) / ((trace - covariate - explained) / design.dfResidual);
+  const ssModel = sum(quadraticForms(r, m, design.tested));
+  const observed = fOf(ssModel, 0);
+  const order = Int32Array.from({ length: m }, (_, i) => i);
+  let exceed = 0;
+  for (let k = 0; k < permutations; k++) {
+    shuffle(order, rand);
+    const ss = quadraticForms(r, m, columns.map(q => {
+      const out = new Float64Array(m);
+      for (let i = 0; i < m; i++) out[i] = q[order[i]];
+      return out;
+    }));
+    if (fOf(sum(ss.subarray(0, k1)), sum(ss.subarray(k1))) >= observed * (1 - 1e-10)) exceed++;
+  }
+  return { ssModel, ssRes: trace - ssModel, fStat: observed, exceed };
+}
+
 export interface PermanovaOptions {
+  /** Metadata columns to adjust every test for. */
+  covariates?: string[];
   /** Upper bound on permutations per variable (default 999). */
   maxPermutations?: number;
   seed?: number;
@@ -129,21 +189,26 @@ export function computeMetadataPermanova(
     x?: Float64Array;
     levels: number | null;
     df: number;
+    /** Set when the test is adjusted for covariates. */
+    design?: Design;
   }
   const prepared: Prepared[] = [];
   const skipped: PermanovaResult['skipped'] = [];
 
   for (const variable of variables) {
+    const covariates = (opts.covariates ?? []).filter(c => c !== variable && seen.has(c));
     const idx: number[] = [];
     const raw: (string | number)[] = [];
     for (let i = 0; i < n; i++) {
       const v = sampleData[i]?.[variable];
-      if (!isMissing(v)) { idx.push(i); raw.push(v as string | number); }
+      if (!isMissing(v) && covariates.every(c => !isMissing(sampleData[i][c]))) { idx.push(i); raw.push(v as string | number); }
     }
     const m = idx.length;
     if (m < 3) { skipped.push({ variable, reason: 'fewer than 3 samples with a value' }); continue; }
 
-    const nums = raw.map(v => (typeof v === 'number' ? v : v.trim() === '' ? NaN : Number(v)));
+    // Column types are settled before this point: numeric columns hold numbers, all
+    // others strings — so number-like codes set to categorical are tested as groups.
+    const nums = raw.map(v => (typeof v === 'number' ? v : NaN));
     const numeric = nums.every(Number.isFinite);
     const distinct = new Set(raw.map(v => String(v))).size;
     if (distinct < 2) { skipped.push({ variable, reason: 'only one distinct value' }); continue; }
@@ -166,11 +231,19 @@ export function computeMetadataPermanova(
       for (let a = 0; a < m; a++) sizes[codes[a]]++;
       prepared.push({ variable, kind: 'categorical', idx, codes, sizes, levels: levelIndex.size, df: levelIndex.size - 1 });
     }
+
+    if (covariates.length > 0) {
+      const p = prepared[prepared.length - 1];
+      const design = buildDesign(variableColumns(raw), covariateColumns(idx.map(i => sampleData[i]), covariates), m);
+      if ('problem' in design) { prepared.pop(); skipped.push({ variable, reason: design.problem }); }
+      else p.design = design;
+    }
   }
 
   // ── Permutation count: as many as the budget allows, 99..maxPermutations ──
   const maxPerm = opts.maxPermutations ?? 999;
-  const opsPerPermutation = prepared.reduce((s, p) => s + (p.idx.length * p.idx.length) / 2, 0);
+  const opsPerPermutation = prepared.reduce((s, p) =>
+    s + ((p.idx.length * p.idx.length) / 2) * (p.design ? p.design.base.length - 1 + p.design.tested.length : 1), 0);
   const permutations = opsPerPermutation > 0
     ? Math.max(Math.min(99, maxPerm), Math.min(maxPerm, Math.floor(OP_BUDGET / opsPerPermutation)))
     : maxPerm;
@@ -190,6 +263,20 @@ export function computeMetadataPermanova(
 
     let ssModel: number;
     let exceed = 0;
+    if (p.design) {
+      const t = partialTest(d2, m, p.design, permutations, rand);
+      const { dfResidual } = p.design;
+      rows.push({
+        variable: p.variable, kind: p.kind, n: m, levels: p.levels, df: p.df,
+        r2: t.ssModel / ssTotal,
+        // What the variable adds to the adjusted R² of the covariate-only model.
+        adjR2: ((t.ssRes + t.ssModel) / (dfResidual + p.df) - t.ssRes / dfResidual) / (ssTotal / (m - 1)),
+        fStat: t.fStat,
+        pValue: (t.exceed + 1) / (permutations + 1),
+        qValue: 1
+      });
+      continue;
+    }
     if (p.kind === 'categorical') {
       const codes = p.codes!, sizes = p.sizes!;
       const acc = new Float64Array(sizes.length);
@@ -234,5 +321,5 @@ export function computeMetadataPermanova(
   // Strongest first by adjusted R², the measure that is comparable across variables.
   rows.sort((a, b) => (Number.isFinite(b.adjR2) ? b.adjR2 : -Infinity) - (Number.isFinite(a.adjR2) ? a.adjR2 : -Infinity));
 
-  return { permutations, rows, skipped };
+  return { permutations, covariates: opts.covariates ?? [], rows, skipped };
 }

@@ -9,3 +9,13 @@ export const MISSING_LABEL = 'Unknown';
 export function groupLabel(value: string | number | null | undefined): string {
   return value == null || value === '' ? MISSING_LABEL : String(value);
 }
+
+// Only unambiguous "no value" markers. Words like "None" or "Unknown" are real
+// answers in clinical metadata (e.g. dysplasia: None) and must stay as groups.
+const MISSING = new Set(['', 'na', 'nan', 'n/a']);
+
+export function isMissing(v: string | number | undefined | null): boolean {
+  if (v === undefined || v === null) return true;
+  if (typeof v === 'number') return !Number.isFinite(v);
+  return MISSING.has(v.trim().toLowerCase());
+}

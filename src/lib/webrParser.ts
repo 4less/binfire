@@ -143,7 +143,7 @@ export async function parsePhyloseq(
 
       # Sample data: may have 0 columns
       samp_cols_   <- if (ncol(samp) > 0) colnames(samp) else character(0)
-      samp_values_ <- if (ncol(samp) > 0) as.character(as.vector(apply(samp, 2, as.character))) else character(0)
+      samp_values_ <- if (ncol(samp) > 0) unlist(lapply(seq_len(ncol(samp)), function(i) as.character(samp[[i]]))) else character(0)
 
       list(
         otu_matrix    = otu_flat,
@@ -237,8 +237,10 @@ export async function parsePhyloseq(
       // R's NA arrives as null. Keep it as an empty string (= missing) — never
       // let Number(null) turn it into a real 0.
       if (val == null || val === 'NA') { row[sampCols[c]] = ''; continue; }
+      // Text that a number would not reproduce (e.g. "007") stays as written;
+      // the column's type is decided later, see columnTypes.ts.
       const num = Number(val);
-      row[sampCols[c]] = isNaN(num) || val === '' ? val : num;
+      row[sampCols[c]] = String(num) === val && Number.isFinite(num) ? num : val;
     }
     sampleData.push(row);
   }

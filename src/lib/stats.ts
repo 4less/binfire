@@ -3,8 +3,8 @@
  * testing: rank-based two/multi-group tests and Benjamini-Hochberg FDR.
  *
  * These are standard textbook implementations (rank tests with tie correction,
- * Lanczos lgamma + incomplete-gamma for the chi-square tail, Abramowitz-Stegun
- * erf for the normal tail) — accurate enough for p/q-value reporting.
+ * Lanczos lgamma, incomplete gamma for the chi-square and normal tails, incomplete
+ * beta for the t and F tails) — accurate enough for p/q-value reporting.
  */
 
 // ─── Distributions ─────────────────────────────────────────────────────────
@@ -63,19 +63,44 @@ export function chiSquareSurvival(x: number, df: number): number {
   return s < a + 1 ? 1 - gammaPSeries(a, s) : gammaQContinued(a, s);
 }
 
-/** Standard-normal CDF via the Abramowitz-Stegun erf approximation. */
-export function normalCdf(z: number): number {
-  const x = z / Math.SQRT2;
-  const t = 1 / (1 + 0.3275911 * Math.abs(x));
-  const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x);
-  const erf = x >= 0 ? y : -y;
-  return 0.5 * (1 + erf);
+/** Continued fraction for the incomplete beta function (modified Lentz). */
+function betaContinued(a: number, b: number, x: number): number {
+  const ITMAX = 500, EPS = 1e-14, FPMIN = 1e-300;
+  const nonZero = (v: number) => (Math.abs(v) < FPMIN ? FPMIN : v);
+  let c = 1, d = 1 / nonZero(1 - ((a + b) * x) / (a + 1)), h = d;
+  for (let m = 1; m <= ITMAX; m++) {
+    const m2 = 2 * m;
+    const even = (m * (b - m) * x) / ((a + m2 - 1) * (a + m2));
+    d = 1 / nonZero(1 + even * d);
+    c = nonZero(1 + even / c);
+    h *= d * c;
+    const odd = (-(a + m) * (a + b + m) * x) / ((a + m2) * (a + m2 + 1));
+    d = 1 / nonZero(1 + odd * d);
+    c = nonZero(1 + odd / c);
+    h *= d * c;
+    if (Math.abs(d * c - 1) < EPS) break;
+  }
+  return h;
 }
+
+/** Upper tail of the F distribution, i.e. the incomplete beta I_{d2/(d2+d1·F)}(d2/2, d1/2). */
+export function fSurvival(f: number, d1: number, d2: number): number {
+  const a = d2 / 2, b = d1 / 2, x = d2 / (d2 + d1 * f);
+  if (!(x < 1)) return 1;
+  if (x <= 0) return 0;
+  const front = Math.exp(lgamma(a + b) - lgamma(a) - lgamma(b) + a * Math.log(x) + b * Math.log(1 - x));
+  return x < (a + 1) / (a + b + 2)
+    ? (front * betaContinued(a, b, x)) / a
+    : 1 - (front * betaContinued(b, a, 1 - x)) / b;
+}
+
+/** Two-sided p-value of a t statistic (t² follows F with 1 and df degrees of freedom). */
+export const tTwoSided = (t: number, df: number): number => fSurvival(t * t, 1, df);
 
 // ─── Rank-based tests ────────────────────────────────────────────────────────
 
 /** Average (fractional) ranks for ties, plus Σ(tⁱ³−tⁱ) over tie groups. */
-function averageRanks(values: number[]): { ranks: number[]; tieSum: number } {
+export function averageRanks(values: ArrayLike<number>): { ranks: number[]; tieSum: number } {
   const n = values.length;
   const order = Array.from({ length: n }, (_, i) => i).sort((i, j) => values[i] - values[j]);
   const ranks = new Array<number>(n);
@@ -108,7 +133,8 @@ export function mannWhitneyU(a: number[], b: number[]): { statistic: number; pVa
   const varU = (n1 * n2 / 12) * ((N + 1) - tieSum / (N * (N - 1)));
   if (varU <= 0) return { statistic: u1, pValue: 1 };
   const z = (Math.abs(u1 - meanU) - 0.5) / Math.sqrt(varU); // continuity correction
-  const p = 2 * (1 - normalCdf(Math.max(0, z)));
+  // Two-sided normal tail, computed as a χ²(1) tail: exact also for very small p.
+  const p = z > 0 ? chiSquareSurvival(z * z, 1) : 1;
   return { statistic: u1, pValue: Math.min(1, Math.max(0, p)) };
 }
 
@@ -135,6 +161,26 @@ export function kruskalWallis(groups: number[][]): { statistic: number; pValue: 
   if (tieCorr > 0) h /= tieCorr;
   const df = k - 1;
   return { statistic: h, pValue: chiSquareSurvival(h, df), df };
+}
+
+/**
+ * Spearman rank correlation: Pearson correlation of the average ranks, with the
+ * t approximation for p (as R's `cor.test(method = "spearman", exact = FALSE)`).
+ * The approximation needs about ten pairs. A constant input gives ρ = 0, p = 1.
+ */
+export function spearman(x: number[], y: number[]): { rho: number; pValue: number } {
+  const n = x.length;
+  const rx = averageRanks(x).ranks, ry = averageRanks(y).ranks;
+  const mean = (n + 1) / 2;
+  let sxy = 0, sxx = 0, syy = 0;
+  for (let i = 0; i < n; i++) {
+    const dx = rx[i] - mean, dy = ry[i] - mean;
+    sxy += dx * dy; sxx += dx * dx; syy += dy * dy;
+  }
+  if (n < 3 || sxx === 0 || syy === 0) return { rho: 0, pValue: 1 };
+  const rho = Math.max(-1, Math.min(1, sxy / Math.sqrt(sxx * syy)));
+  const t = rho * Math.sqrt((n - 2) / Math.max(1e-12, 1 - rho * rho));
+  return { rho, pValue: Math.min(1, Math.max(0, tTwoSided(t, n - 2))) };
 }
 
 // ─── Multiple-testing correction ──────────────────────────────────────────────
