@@ -126,7 +126,7 @@ export interface RankDAResult {
 }
 
 /**
- * A completed differential-abundance run for one block: the test across every
+ * A completed differential-abundance run of one analysis: the test across every
  * selected rank, plus the input snapshot it was computed from (to flag staleness).
  */
 export interface DifferentialAbundanceRun extends DAOptions {
@@ -139,8 +139,8 @@ export interface DifferentialAbundanceRun extends DAOptions {
 /** A long-running compute job tracked for the global activity indicator. */
 export interface RunningTask {
   id: string;
-  /** Block that owns the task (so a block can show its own spinner). */
-  blockId: string;
+  /** Analysis being run (so its blocks can show a spinner). */
+  analysisId: string;
   label: string;
   /** Sub-steps completed / total (e.g. ranks processed). */
   done: number;
@@ -300,6 +300,45 @@ export interface SavedFilter {
 export type SampleFilter = SavedFilter;
 export type TaxonFilter = SavedFilter;
 
+interface AnalysisBase {
+  id: string;
+  /** Given by the user; empty = described by its settings. */
+  name: string;
+  sampleFilter: string | null;
+  taxonFilter: string | null;
+  /** Metadata columns to adjust for. */
+  covariates: string[];
+}
+
+/** A comparison of samples, shown by Beta Diversity and Variable Screen blocks. */
+export interface CompareAnalysis extends AnalysisBase {
+  kind: 'compare';
+  rankLevel: RankLevel;
+  distanceMetric: 'braycurtis' | 'jaccard' | 'aitchison';
+  normalization: NormalizationMethod;
+  /** Also remove the effect of the covariates from the PCoA. */
+  adjustPcoa: boolean;
+  /** Variable screen: test and prevalence filter for single taxa, and samples to keep for the independent variables. */
+  screenMethod: DAMethod;
+  minPrevalence: number;
+  minComplete: number;
+}
+
+/** A test of every taxon against one variable, shown by Differential Abundance blocks. Runs on request. */
+export interface TaxaAnalysis extends AnalysisBase {
+  kind: 'taxa';
+  /** Metadata column the taxa are tested against. */
+  variable: string | null;
+  /** Ranks tested independently; an empty string is the leaf/OTU level. */
+  ranks: string[];
+  methods: DAMethod[];
+  /** Percentage of samples a taxon has to be present in. */
+  minPrevalence: number;
+}
+
+/** Statistics settings that blocks refer to by id (see analyses.ts). */
+export type Analysis = CompareAnalysis | TaxaAnalysis;
+
 export type BlockKind = 'text' | 'plot' | 'table';
 
 /** Plot module a Plot block can render. */
@@ -402,6 +441,8 @@ export interface ColumnCombination {
 
 /** Per-block plot parameters. Only the keys relevant to `plotType` are used. */
 export interface PlotParams {
+  /** Id of the analysis that holds the statistics settings (beta diversity, variable screen, differential abundance). */
+  analysis?: string;
   /** Metadata column for grouping / coloring. */
   groupBy?: string | null;
   /** Taxonomic rank to aggregate to before computing. */
@@ -578,6 +619,8 @@ export interface PdfOptions {
 
 export interface ReportConfig {
   blocks: ReportBlock[];
+  /** Missing in reports saved before version 3, where blocks held these settings. */
+  analyses?: Analysis[];
   sampleFilters: SampleFilter[];
   taxonFilters: TaxonFilter[];
   /** Metadata value remappings, applied to the dataset in order. */

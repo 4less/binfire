@@ -626,7 +626,7 @@
       {:else}
         <p class="text-[11px] text-on-surface-variant mb-3 italic">
           Which taxa account for the Bray-Curtis dissimilarity between two groups of <strong class="not-italic">{params.colorBy}</strong>.
-          {#if params.distanceMetric !== 'braycurtis'}SIMPER is defined for Bray-Curtis only, so it uses Bray-Curtis here regardless of the block's distance metric.{/if}
+          {#if params.distanceMetric !== 'braycurtis'}SIMPER is defined for Bray-Curtis only, so it uses Bray-Curtis here whatever distance the analysis uses.{/if}
         </p>
         <div class="flex flex-wrap items-center gap-2 mb-3 text-[11px] text-on-surface-variant">
           <span class="font-bold uppercase tracking-widest text-[10px]">Compare</span>

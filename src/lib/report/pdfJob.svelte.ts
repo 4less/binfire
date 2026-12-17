@@ -26,7 +26,8 @@ export function pdfBlocks(store: AppStore): PdfBlocks {
     if (b.kind !== 'plot') continue;
     if (store.blockIsRunning(b.id) || compute.isBusyFor(b.id)) out.busy.push(b);
     else if (b.plotType === 'differential-abundance') {
-      if (!store.daRun(b.id)) (store.canRunDifferentialAbundance(b) ? out.unloaded : out.notSetUp).push(b);
+      const a = store.taxaAnalysis(b);
+      if (!store.daRun(a)) (store.canRunDifferentialAbundance(a) ? out.unloaded : out.notSetUp).push(b);
     } else if (store.blockAwaitingRender(b)) out.unloaded.push(b);
   }
   return out;
@@ -59,7 +60,8 @@ class PdfJob {
         this.current = PLOT_META[block.plotType].label;
         try {
           if (block.plotType === 'differential-abundance') {
-            if (!store.blockIsRunning(id) && !store.daRun(id)) await store.runDifferentialAbundance(block);
+            const a = store.taxaAnalysis(block);
+            if (a && !store.blockIsRunning(id) && !store.daRun(a)) await store.runDifferentialAbundance(a);
           } else if (store.blockAwaitingRender(block)) store.applyBlock(id);
           await this.settled(store, id, stopped);
         } catch {

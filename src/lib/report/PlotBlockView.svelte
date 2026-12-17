@@ -9,6 +9,8 @@
   import type { SampleFeatures, TaxonValues } from '$lib/sampleFeatures.js';
   import { trackRender } from '$lib/plots/chartTheme.js';
   import { PLOT_META, BETA_VIEW_LABELS } from './blockMeta.js';
+  import { ANALYSIS_KIND, describeSettings } from '$lib/analyses.js';
+  import { analysisView } from './analysisView.svelte.js';
 
   import SequencingDepthPlot from './SequencingDepthPlot.svelte';
   import ObservedTaxaPlot from './ObservedTaxaPlot.svelte';
@@ -329,9 +331,19 @@
     return () => { cancelled = true; };
   });
 
+  /** The analysis this block shows, and what its results on screen were computed with. */
+  const analysis = $derived(ANALYSIS_KIND[block.plotType] ? store.getAnalysis(block.params.analysis) : null);
+  const analysisText = $derived(analysis?.kind === 'taxa' ? store.describeAnalysis(analysis) : describeSettings(params, input.sampleFilter, input.taxonFilter));
+
   // Short subtitle summarizing active (committed) params.
   const subtitle = $derived((() => {
     const parts: string[] = [];
+    if (analysis) {
+      if (meta.groupBy && params.groupBy) parts.push(`grouped by ${params.groupBy}`);
+      if (facetBy.length) parts.push(`split by ${facetBy.join(' and ')}`);
+      if (params.betaView && params.betaView !== 'all') parts.push(BETA_VIEW_LABELS[params.betaView]);
+      return parts.join(' · ');
+    }
     if (meta.rank && params.rankLevel) parts.push(params.rankLevel);
     if (block.plotType === 'sequencing-depth' && params.readsColumn) parts.push(`reads from ${params.readsColumn}`);
     if (meta.chartStyle && params.chartStyle === 'box') parts.push('box plot');
@@ -340,17 +352,14 @@
     if (meta.groupBy && params.groupBy) parts.push(`grouped by ${params.groupBy}`);
     if ((meta.facet || meta.custom) && facetBy.length) parts.push(`split by ${facetBy.map(k => (k === COMBINED_LABEL && params.combine ? combinedNames(params.combine).label : k)).join(' and ')}`);
     // Name what is really applied, which can differ from the saved choice.
-    const normalization = meta.distance || meta.screen ? betaParams.normalization : alphaParams.normalization;
-    if (meta.normalization && normalization !== 'none') parts.push(normalization);
-    if ((meta.distance || meta.screen) && params.distanceMetric) parts.push(params.distanceMetric);
-    if (block.plotType === 'beta-diversity' && params.betaView && params.betaView !== 'all') parts.push(BETA_VIEW_LABELS[params.betaView]);
+    if (meta.normalization && alphaParams.normalization !== 'none') parts.push(alphaParams.normalization);
     if (input.sampleFilter) parts.push(`samples: ${input.sampleFilter.name}`);
     if (input.taxonFilter) parts.push(`taxa: ${input.taxonFilter.name}`);
     return parts.join(' · ');
   })());
   /** Nothing to show yet: a PDF leaves such a block out. */
   const notReady = $derived(
-    block.plotType === 'differential-abundance' ? !store.daRun(block.id)
+    block.plotType === 'differential-abundance' ? !store.daRun(store.taxaAnalysis(block))
       : awaitingRender || (block.plotType === 'taxonomic-barplot' ? barplotComputing && !barplotResult : (loading && !loaded) || (permanovaBusy && !permanova))
   );
 </script>
@@ -380,6 +389,12 @@
       {/if}
     </div>
   </div>
+  {#if analysis}
+    <button type="button" class="analysis-line text-[11px]" data-testid="analysis-line" title="Open the settings of this analysis"
+      onclick={() => analysisView.show(analysis.id)}>
+      <strong>Analysis:</strong> {#if analysis.name.trim()}{analysis.name.trim()} ({analysisText}){:else}{analysisText}{/if}
+    </button>
+  {/if}
   {#if subtitle}
     <p class="block-subtitle text-[11px] text-on-surface-variant italic">{subtitle}</p>
   {:else}
@@ -425,7 +440,7 @@
     {/if}
   {:else if block.plotType === 'differential-abundance'}
     <!-- Worker-backed (runs on submit); manages its own data/empty states. -->
-    <DifferentialAbundanceModule {block} {store} />
+    {#if analysis?.kind === 'taxa'}<DifferentialAbundanceModule {analysis} topN={block.params.topN ?? 20} {store} />{/if}
   {:else if !view}
     <p class="text-on-surface-variant text-sm p-4 text-center italic">No data loaded.</p>
   {:else if view.nSamples === 0}
@@ -498,6 +513,8 @@
   .text-on-surface { color: var(--md-sys-color-on-surface); }
   .text-on-surface-variant { color: var(--md-sys-color-on-surface-variant); }
   .text-tertiary { color: var(--md-sys-color-tertiary); }
+  .analysis-line { display: block; text-align: left; color: var(--md-sys-color-on-surface); }
+  .analysis-line:hover { color: var(--md-sys-color-primary); text-decoration: underline; }
   .apply-pill {
     color: var(--md-sys-color-primary);
     background: color-mix(in srgb, var(--md-sys-color-primary) 18%, transparent);

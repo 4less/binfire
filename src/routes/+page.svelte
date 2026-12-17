@@ -5,6 +5,8 @@
   import ReportCanvas from '$lib/report/ReportCanvas.svelte';
   import FilterDrawer from '$lib/report/FilterDrawer.svelte';
   import DataDrawer from '$lib/report/DataDrawer.svelte';
+  import AnalysisPage from '$lib/report/AnalysisPage.svelte';
+  import { analysisView } from '$lib/report/analysisView.svelte.js';
   import SaveDialog from '$lib/report/SaveDialog.svelte';
   import PdfDialog from '$lib/report/PdfDialog.svelte';
   import PdfProgress from '$lib/report/PdfProgress.svelte';
@@ -42,10 +44,11 @@
     return () => clearInterval(id);
   });
 
-  // Right drawer
-  let drawerOpen = $state(false);
-  /** Right drawer for dataset edits (value remapping). Mutually exclusive with the filter drawer. */
-  let dataDrawerOpen = $state(false);
+  // Right drawers: one at a time.
+  let drawer = $state<'filters' | 'data' | null>(null);
+  const toggleDrawer = (which: 'filters' | 'data', open = drawer !== which) => (drawer = open ? which : null);
+  /** The Analyses page covers the report, which stays as it is underneath. */
+  const showAnalyses = $derived(analysisView.open && store.hasData);
   // Left sidebar retract state
   let sidebarOpen = $state(true);
 
@@ -241,10 +244,12 @@
       bin<span class="text-tertiary">fire</span>
     </span>
     <nav class="hidden md:flex items-center space-x-6 font-headline text-sm tracking-tight">
-      <span class="text-primary border-b-2 border-primary pb-1 cursor-default">Report Builder</span>
+      <button type="button" class="nav-tab" class:on={!showAnalyses} aria-current={!showAnalyses ? 'page' : undefined} onclick={() => (analysisView.open = false)}>Report</button>
       {#if store.hasData}
-        <span class="text-on-surface-variant text-[11px] font-mono">{store.fileName}</span>
-        <span class="text-on-surface-variant text-[11px] font-mono">
+        <button type="button" class="nav-tab" class:on={showAnalyses} aria-current={showAnalyses ? 'page' : undefined} onclick={() => (analysisView.open = true)}
+          title="Statistics settings that plots share">Analyses <span class="text-[10px] font-mono">{store.analyses.length}</span></button>
+        <span class="hidden xl:inline whitespace-nowrap text-on-surface-variant text-[11px] font-mono">{store.fileName}</span>
+        <span class="hidden xl:inline whitespace-nowrap text-on-surface-variant text-[11px] font-mono">
           {store.phyloseqData?.nSamples} samples × {store.phyloseqData?.nTaxa} taxa
         </span>
       {/if}
@@ -270,16 +275,16 @@
       </div>
     {/if}
     {#if store.hasData}
-      <button onclick={() => { dataDrawerOpen = !dataDrawerOpen; if (dataDrawerOpen) drawerOpen = false; }}
-        class="btn-secondary flex items-center gap-2 text-xs py-1.5 {dataDrawerOpen ? '!text-primary' : ''}"
+      <button onclick={() => toggleDrawer('data')}
+        class="btn-secondary flex items-center gap-2 text-xs py-1.5 {drawer === 'data' ? '!text-primary' : ''}"
         title="Edit the dataset — set column types and rename metadata values for all plots">
         <span class="material-symbols-outlined text-sm">edit_note</span>Edit Data
         {#if store.recodes.length > 0}
           <span class="text-[9px] font-mono">{store.recodes.length}</span>
         {/if}
       </button>
-      <button onclick={() => { drawerOpen = !drawerOpen; if (drawerOpen) dataDrawerOpen = false; }}
-        class="btn-secondary flex items-center gap-2 text-xs py-1.5 {drawerOpen ? '!text-primary' : ''}">
+      <button onclick={() => toggleDrawer('filters')}
+        class="btn-secondary flex items-center gap-2 text-xs py-1.5 {drawer === 'filters' ? '!text-primary' : ''}">
         <span class="material-symbols-outlined text-sm">filter_alt</span>Filters
         {#if store.sampleFilters.length + store.taxonFilters.length > 0}
           <span class="text-[9px] font-mono">{store.sampleFilters.length + store.taxonFilters.length}</span>
@@ -382,7 +387,7 @@
     </nav>
 
     <div class="px-5 mt-4">
-      <button onclick={() => { drawerOpen = true; dataDrawerOpen = false; }}
+      <button onclick={() => toggleDrawer('filters', true)}
         class="w-full bg-surface-container border border-outline-variant/30 text-on-surface-variant py-2 px-3 rounded text-[11px] hover:text-primary hover:border-primary/40 transition-all flex items-center justify-center gap-2">
         <span class="material-symbols-outlined text-sm">filter_alt</span>
         Manage Filters
@@ -402,18 +407,19 @@
   <div class="mt-auto px-5 space-y-1 pb-4 pt-4">
     <div class="text-[9px] uppercase tracking-widest text-on-surface-variant/40 mb-2">Best Practices</div>
     <div class="text-[10px] text-on-surface-variant leading-relaxed bg-surface-container p-3 italic border-l-2 border-tertiary">
-      Build the report block-by-block. Each plot owns its own rank level, grouping, and filters —
-      duplicate a plot type to compare views side-by-side.
+      Set up a comparison once under Analyses, and let several plots show it. They then always use the
+      same samples, rank and adjustment.
     </div>
   </div>
 </aside>
 
-<!-- RIGHT DRAWER: Filters -->
-{#if drawerOpen && store.hasData}
-  <FilterDrawer {store} onClose={() => (drawerOpen = false)} />
-{/if}
-{#if dataDrawerOpen && store.hasData}
-  <DataDrawer {store} onClose={() => (dataDrawerOpen = false)} />
+<!-- RIGHT DRAWER -->
+{#if store.hasData}
+  {#if drawer === 'filters'}
+    <FilterDrawer {store} onClose={() => toggleDrawer('filters', false)} />
+  {:else if drawer === 'data'}
+    <DataDrawer {store} onClose={() => toggleDrawer('data', false)} />
+  {/if}
 {/if}
 
 {#if pdfDialog}
@@ -426,8 +432,14 @@
   <SaveDialog fileName={`${reportBaseName}.binfire`} stats={saveStats} onSave={downloadBundle} onClose={() => (saveStats = null)} />
 {/if}
 
+{#if showAnalyses}
+  <div class="no-print fixed left-0 {drawer === 'filters' ? 'right-80' : drawer === 'data' ? 'right-96' : 'right-0'} top-16 bottom-8 z-[45] bg-surface-dim">
+    <AnalysisPage {store} onOpenFilters={() => toggleDrawer('filters', true)} />
+  </div>
+{/if}
+
 <!-- MAIN CONTENT AREA -->
-<main class="report-main {sidebarOpen ? 'ml-60' : 'ml-0'} {dataDrawerOpen && store.hasData ? 'mr-96' : drawerOpen && store.hasData ? 'mr-80' : 'mr-0'} pt-20 px-8 {store.hasData ? 'pb-[max(50vh,32rem)]' : 'pb-14'} min-h-screen bg-surface-dim transition-all duration-300">
+<main inert={showAnalyses} class="report-main {sidebarOpen ? 'ml-60' : 'ml-0'} {!store.hasData || !drawer ? 'mr-0' : drawer === 'filters' ? 'mr-80' : 'mr-96'} pt-20 px-8 {store.hasData ? 'pb-[max(50vh,32rem)]' : 'pb-14'} min-h-screen bg-surface-dim transition-all duration-300">
   <div class="max-w-5xl mx-auto">
 
     <header class="flex justify-between items-end {store.hasData ? 'mb-4' : 'mb-8'}">
@@ -510,7 +522,7 @@
         <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mt-4">
           {#each [
             { icon: 'add_box', color: 'text-primary', title: 'Modular Blocks', desc: 'Insert text, headings, and plots anywhere. Reorder freely to compose any report layout.' },
-            { icon: 'tune', color: 'text-tertiary', title: 'Per-Block Params', desc: 'Each plot owns its rank level, grouping, normalization — duplicate a type to compare views.' },
+            { icon: 'tune', color: 'text-tertiary', title: 'Per-Block Params', desc: 'Each plot has its own look and grouping. Plots that compare samples share their statistics as an analysis.' },
             { icon: 'filter_alt', color: 'text-secondary', title: 'Saved Filters', desc: 'Define named sample and taxon filters once, then apply them to any block on demand.' }
           ] as card}
             <div class="module-card">
@@ -587,3 +599,9 @@
 </footer>
 
 </div>
+
+<style>
+  .nav-tab { padding-bottom: 0.25rem; border-bottom: 2px solid transparent; white-space: nowrap; color: var(--md-sys-color-on-surface-variant); }
+  .nav-tab:hover { color: var(--md-sys-color-primary); }
+  .nav-tab.on { color: var(--md-sys-color-primary); border-bottom-color: var(--md-sys-color-primary); }
+</style>

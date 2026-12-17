@@ -2,11 +2,13 @@
   import type { PlotBlock, NormalizationMethod, RankLevel, Geom, PlotAes, AxisTransform, BarStat, BarPosition, BarOrder, LegendPos, ModebarPos, BetaView, PlotStyle, TaxonScale } from '$lib/types.js';
   import { PALETTES } from '$lib/plotTheme.js';
   import type { AppStore } from '$lib/store.svelte.js';
-  import { alphaNormalizations, distanceNormalizations, validNormalization } from '$lib/computations.js';
-  import { PLOT_META, NORMALIZATION_LABELS, DISTANCE_LABELS, DISTANCE_HINTS, ALPHA_METRIC_LABELS, ALPHA_NORMALIZATION_EFFECTS, BETA_VIEW_LABELS } from './blockMeta.js';
+  import { alphaNormalizations, validNormalization } from '$lib/computations.js';
+  import { PLOT_META, NORMALIZATION_LABELS, ALPHA_METRIC_LABELS, ALPHA_NORMALIZATION_EFFECTS, BETA_VIEW_LABELS } from './blockMeta.js';
   import { featureFields, SAMPLE_FIELD, SAMPLE_GEOMS, barsStack, combinedFields, combinedNames, COMBINED_VALUE, COMBINED_LABEL, taxonFields, taxonOf, taxonKey, GEOM_AES, GEOM_LABELS, type FieldType } from './customPlot.js';
   import TaxonMultiSelect from './TaxonMultiSelect.svelte';
   import SearchSelect from './SearchSelect.svelte';
+  import { ANALYSIS_KIND } from '$lib/analyses.js';
+  import { analysisView } from './analysisView.svelte.js';
   import { DA_METHODS, DA_METHOD_KEYS, blockMethods } from './daMethods.js';
   import type { DAMethod } from '$lib/types.js';
 
@@ -29,25 +31,12 @@
 
   const selectedMetric = $derived((p.metrics?.[0] ?? 'shannon') as Metric);
 
-  // Differential-abundance rank picker: OTU/leaf level + every taxonomy rank.
-  const rankChoices = $derived([
-    { value: '', label: 'OTU / ASV' },
-    ...store.taxonomyRanks.map(r => ({ value: r, label: r }))
-  ]);
-
-  function toggleRank(value: string) {
-    const current = p.ranks ?? [];
-    const next = current.includes(value) ? current.filter(r => r !== value) : [...current, value];
-    set({ ranks: next });
-  }
-
   // Relative-abundance input can't support rarefaction or Chao1 (both need raw
   // counts). Hide those options and coerce any stale selection to a valid one.
   const isRawCounts = $derived(store.isRawCounts);
-  const isAlpha = $derived(block.plotType === 'alpha-diversity');
 
-  /** Only normalizations that are valid for the metric and the dataset. */
-  const normChoices = $derived(isAlpha ? alphaNormalizations(isRawCounts) : distanceNormalizations(p.distanceMetric ?? 'braycurtis', isRawCounts));
+  /** Only normalizations that are valid for the dataset. */
+  const normChoices = $derived(alphaNormalizations(isRawCounts));
   const normValue = $derived(validNormalization(normChoices, p.normalization));
   const metricEntries = $derived(
     Object.entries(ALPHA_METRIC_LABELS).filter(([k]) => isRawCounts || k !== 'chao1')
@@ -120,6 +109,10 @@
     set({ combine, aes: next, facetBy });
   }
 
+  /** Holds this block's statistics settings. */
+  const analysis = $derived(ANALYSIS_KIND[block.plotType] ? store.getAnalysis(p.analysis) : null);
+  const sharedBy = $derived(analysis ? store.analysisBlocks(analysis.id).length : 0);
+
   /** Beta-diversity sub-view of this block (irrelevant for other plot types). */
   const betaView = $derived(p.betaView ?? 'all');
   /** Colour-by only matters where points are drawn: not for the scree plot, heatmap or PERMANOVA table. */
@@ -140,7 +133,8 @@
           { key: 'legend' as Tab, label: 'Legend & colours', icon: 'palette', count: (p.style?.palette ? 1 : 0) + (p.modebarPos ? 1 : 0) + (!meta.custom && p.legendPos ? 1 : 0) }
         ]
       : []),
-    { key: 'filters', label: 'Filters', icon: 'filter_alt', count: (p.sampleFilter ? 1 : 0) + (p.taxonFilter ? 1 : 0) }
+    // An analysis brings its own filters.
+    ...(analysis ? [] : [{ key: 'filters' as Tab, label: 'Filters', icon: 'filter_alt', count: (p.sampleFilter ? 1 : 0) + (p.taxonFilter ? 1 : 0) }])
   ]);
 
   // ─── Appearance ─────────────────────────────────────────────────────────────
@@ -154,12 +148,6 @@
   const hasLook = $derived(!!p.style || !!p.modebarPos || (!meta.custom && !!p.legendPos));
   function resetLook() {
     set({ style: undefined, modebarPos: undefined, ...(meta.custom ? {} : { legendPos: undefined }) });
-  }
-
-  function setCovariates(covariates: string[]) {
-    // Where only the PCoA is shown, picking the first variable can only be meant for it.
-    const pcoaOnly = meta.distance && betaView !== 'all' && betaView !== 'drivers';
-    set({ covariates, ...(pcoaOnly && !p.covariates?.length ? { adjustPcoa: true } : {}) });
   }
 
   function setAes(a: AesKey, value: string | null) {
@@ -180,30 +168,6 @@
   }
 </script>
 
-{#snippet adjustFor()}
-    <div class="field">
-      <span class="label">Adjust for</span>
-      <TaxonMultiSelect noun="variables" options={store.metadataColumns.filter(c => !meta.da || c !== p.groupBy)}
-        selected={(p.covariates ?? []).filter(c => !meta.da || c !== p.groupBy)} onChange={setCovariates}
-        placeholder="Nothing (unadjusted)" />
-      <p class="hint">
-        Accounts for other variables, e.g. age, BMI or batch. Numeric ones count as a steady trend. Samples without a value for them are left out.
-        {meta.da ? '' : 'With many samples this takes longer.'}
-      </p>
-      {#if meta.distance && betaView !== 'drivers'}
-        <label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant mt-2" for="adjpcoa-{block.id}">
-          <input id="adjpcoa-{block.id}" type="checkbox" checked={p.adjustPcoa ?? false} disabled={!p.covariates?.length}
-            onchange={(e) => set({ adjustPcoa: e.currentTarget.checked })} />
-          Also remove their effect from the PCoA
-        </label>
-        <p class="hint">
-          Shows how samples group apart from these variables. Signals that overlap with them get weaker too.
-          {betaView === 'all' ? 'Without this, only the PERMANOVA table is adjusted.' : ''}
-        </p>
-      {/if}
-    </div>
-{/snippet}
-
 {#snippet rankLevel()}
     <div class="field">
       <label for="rank-{block.id}">Rank level</label>
@@ -216,7 +180,7 @@
     </div>
 {/snippet}
 
-<!-- Left out when the data and the distance leave no choice. -->
+<!-- Left out when the data leave no choice. -->
 {#snippet normalizationPicker()}
     {#if normChoices.length > 1}
       <div class="field">
@@ -226,46 +190,9 @@
           onchange={(e) => set({ normalization: e.currentTarget.value as NormalizationMethod })}>
           {#each normChoices as key}<option value={key}>{NORMALIZATION_LABELS[key]}</option>{/each}
         </select>
-        {#if isAlpha && ALPHA_NORMALIZATION_EFFECTS[normValue]}<p class="hint">{ALPHA_NORMALIZATION_EFFECTS[normValue]}</p>{/if}
+        {#if ALPHA_NORMALIZATION_EFFECTS[normValue]}<p class="hint">{ALPHA_NORMALIZATION_EFFECTS[normValue]}</p>{/if}
       </div>
     {/if}
-{/snippet}
-
-{#snippet distancePicker()}
-    {@const metric = p.distanceMetric ?? 'braycurtis'}
-    <div class="field">
-      <label for="dist-{block.id}">Distance metric</label>
-      <select id="dist-{block.id}" class="select-field"
-        value={metric}
-        onchange={(e) => set({ distanceMetric: e.currentTarget.value as 'braycurtis' | 'jaccard' | 'aitchison' })}>
-        {#each Object.entries(DISTANCE_LABELS) as [key, label]}<option value={key}>{label}</option>{/each}
-      </select>
-      <p class="hint">{DISTANCE_HINTS[metric]}
-        {normChoices.length > 1 ? '' : metric === 'aitchison' ? 'Includes its own normalization (CLR).' : isRawCounts ? 'Samples are rarefied, so that sequencing depth does not decide what is present.' : 'Uses relative abundances.'}</p>
-    </div>
-{/snippet}
-
-{#snippet rankChips()}
-      <div class="rank-grid">
-        {#each rankChoices as choice}
-          {@const checked = (p.ranks ?? []).includes(choice.value)}
-          <label class="rank-chip {checked ? 'on' : ''}" for="rk-{block.id}-{choice.value || 'otu'}">
-            <input id="rk-{block.id}-{choice.value || 'otu'}" type="checkbox" {checked}
-              onchange={() => toggleRank(choice.value)} />
-            {choice.label}
-          </label>
-        {/each}
-      </div>
-{/snippet}
-
-{#snippet prevalence()}
-    <div class="field">
-      <label for="prev-{block.id}">Minimum prevalence (% of samples)</label>
-      <input id="prev-{block.id}" type="number" min="0" max="100" class="select-field"
-        value={p.minPrevalence ?? 0}
-        onchange={(e) => set({ minPrevalence: Math.min(100, Math.max(0, Number(e.currentTarget.value) || 0)) })} />
-      <p class="hint">Skips taxa found in fewer samples. 10% is common; rare taxa add tests but little information.</p>
-    </div>
 {/snippet}
 
 {#snippet facetPicker()}
@@ -321,24 +248,27 @@
   </div>
 
   {#if tab === 'data'}
+  {#if analysis}
+    <div class="field sm:col-span-2" data-testid="analysis-picker">
+      <label for="analysis-{block.id}">Analysis</label>
+      <select id="analysis-{block.id}" class="select-field" value={analysis.id}
+        onchange={(e) => set({ analysis: e.currentTarget.value })}>
+        {#each store.analysesOf(analysis.kind) as a, i}<option value={a.id}>{i + 1}. {store.analysisLabel(a)}</option>{/each}
+      </select>
+      <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
+        <button type="button" class="col-link" onclick={() => analysisView.show(analysis.id)}>
+          {sharedBy > 1 ? `Change for all ${sharedBy} blocks` : 'Change settings'}
+        </button>
+        {#if sharedBy > 1}
+          <button type="button" class="col-link" onclick={() => { const id = store.copyAnalysis(analysis.id, block.id); if (id) analysisView.show(id); }}>
+            Make a copy for this block
+          </button>
+        {/if}
+      </div>
+      <p class="hint">Holds everything that changes the numbers: samples, {analysis.kind === 'taxa' ? 'tested variable, ranks, methods' : 'rank, distance'} and adjustment. The settings below only change what is shown.</p>
+    </div>
+  {/if}
   {#if meta.da}
-    <div class="field sm:col-span-2">
-      <span class="label">Ranks to test</span>
-      {@render rankChips()}
-      <p class="hint">Each selected rank is aggregated and tested independently. Pick a “Group / color by” above and submit the run — the table updates when it returns.</p>
-    </div>
-
-    <div class="field">
-      <span class="label">Methods</span>
-      <TaxonMultiSelect noun="methods" options={DA_METHOD_KEYS}
-        labels={Object.fromEntries(DA_METHOD_KEYS.map(m => [m, DA_METHODS[m].label]))}
-        selected={blockMethods(p.daMethods)} onChange={(v) => set({ daMethods: v as DAMethod[] })}
-        placeholder="Pick at least one method" />
-      <p class="hint">With several methods, the table counts how many find each taxon significant.</p>
-    </div>
-
-    {@render prevalence()}
-
     <div class="field">
       <label for="rows-{block.id}">Rows in summary table</label>
       <input id="rows-{block.id}" type="number" min="5" max="200" class="select-field"
@@ -553,22 +483,16 @@
     </div>
   {/if}
 
-  {#if meta.da || (meta.distance && betaView !== 'simper' && betaView !== 'heatmap')}
-    {@render adjustFor()}
-  {/if}
 
-  {#if meta.rank && !meta.screen}
+  {#if meta.rank && !analysis}
     {@render rankLevel()}
   {/if}
 
-  {#if meta.normalization && !meta.screen && !meta.distance}
+  {#if meta.normalization && !analysis}
     {@render normalizationPicker()}
   {/if}
 
   {#if meta.distance}
-    {@render distancePicker()}
-    {@render normalizationPicker()}
-
     <div class="field">
       <label for="betaview-{block.id}">View</label>
       <select id="betaview-{block.id}" class="select-field"
@@ -602,33 +526,6 @@
         </button>
       </div>
     {/if}
-  {/if}
-
-  {#if meta.screen}
-    {@render rankLevel()}
-    {@render distancePicker()}
-
-    <details class="part sm:col-span-2">
-      <summary>More settings</summary>
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-6">
-        {@render adjustFor()}
-        {@render normalizationPicker()}
-        <div class="field">
-          <label for="method-{block.id}">Test for single taxa</label>
-          <select id="method-{block.id}" class="select-field" value={blockMethods(p.daMethods)[0] ?? 'clr-rank'}
-            onchange={(e) => set({ daMethods: [e.currentTarget.value as DAMethod] })}>
-            {#each DA_METHOD_KEYS as m}<option value={m}>{DA_METHODS[m].label}</option>{/each}
-          </select>
-        </div>
-        {@render prevalence()}
-        <div class="field">
-          <label for="complete-{block.id}">Independent variables: samples to keep (%)</label>
-          <input id="complete-{block.id}" type="number" min="10" max="100" class="select-field" value={p.minComplete ?? 70}
-            onchange={(e) => set({ minComplete: Math.min(100, Math.max(10, Number(e.currentTarget.value) || 70)) })} />
-          <p class="hint">This step only uses samples without gaps. Variables that would cost too many samples are left out and listed.</p>
-        </div>
-      </div>
-    </details>
   {/if}
 
   {#if meta.topN}
@@ -909,8 +806,6 @@
 </div>
 
 <style>
-  .part { margin-top: 0.75rem; font-size: 0.75rem; color: var(--md-sys-color-on-surface-variant); }
-  .part summary { font-size: 0.8125rem; font-weight: 700; color: var(--md-sys-color-on-surface); cursor: pointer; }
   .field { display: flex; flex-direction: column; gap: 0.35rem; }
   .field label, .field .label {
     font-size: 0.625rem;
@@ -949,23 +844,4 @@
   .look-actions { display: flex; justify-content: flex-end; gap: 1rem; }
   .col-link { font-size: 0.625rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--md-sys-color-primary); }
   .col-link:hover { text-decoration: underline; }
-  .rank-grid { display: flex; flex-wrap: wrap; gap: 0.4rem; }
-  .rank-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-    padding: 0.25rem 0.6rem;
-    border-radius: 999px;
-    font-size: 0.6875rem;
-    cursor: pointer;
-    border: 1px solid var(--md-sys-color-outline-variant);
-    color: var(--md-sys-color-on-surface-variant);
-    transition: all 0.12s;
-  }
-  .rank-chip input { accent-color: var(--md-sys-color-primary); }
-  .rank-chip.on {
-    color: var(--md-sys-color-primary);
-    border-color: color-mix(in srgb, var(--md-sys-color-primary) 50%, transparent);
-    background: color-mix(in srgb, var(--md-sys-color-primary) 12%, transparent);
-  }
 </style>

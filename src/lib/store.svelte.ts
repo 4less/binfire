@@ -11,6 +11,8 @@ import type {
   PlotBlock,
   PlotType,
   PlotParams,
+  Analysis,
+  TaxaAnalysis,
   BetaView,
   SampleFilter,
   TaxonFilter,
@@ -25,13 +27,14 @@ import type {
   ReportSpacing,
   PdfOptions
 } from './types.js';
+import { ANALYSIS_KIND, analysisParams, describeSettings, describeTaxaAnalysis, migrateBlocks, newAnalysis, type AnalysisChanges } from './analyses.js';
 import { applyRecodes, recodeSourceValues } from './recode.js';
 import { applyColumnTypes, type ColumnInfo } from './columnTypes.js';
 
 import { collapseToLeafTaxa } from './computations.js';
 import { compute } from './compute.js';
 import { HEATMAP_MAX_SAMPLES } from './resultCache.js';
-import { blockMethods, DEFAULT_DA_METHODS } from './report/daMethods.js';
+import { blockMethods } from './report/daMethods.js';
 import { DEFAULT_PDF_OPTIONS } from './report/exportPdf.js';
 import { packBundle, unpackBundle, type BundleStats } from './report/bundle.js';
 
@@ -56,7 +59,7 @@ function defaultPlotParams(plotType: PlotType): PlotParams {
     case 'alpha-diversity':
       return { ...base, rankLevel: null, normalization: 'rarefaction', metrics: ['shannon'] };
     case 'beta-diversity':
-      return { ...base, rankLevel: null, normalization: 'rarefaction', distanceMetric: 'braycurtis', ordinationMethod: 'pcoa', nAxes: 3 };
+      return { groupBy: null, ordinationMethod: 'pcoa', nAxes: 3 };
     case 'taxonomic-barplot':
       return { ...base, rankLevel: 'Phylum', topN: 9, focusTaxa: [], summarizeOther: false };
     case 'observed-taxa':
@@ -64,9 +67,9 @@ function defaultPlotParams(plotType: PlotType): PlotParams {
     case 'abundance-plot':
       return { ...base, rankLevel: null, taxon: null, showViolin: false, logScale: false, excludeAbsent: false, diffAbundance: true };
     case 'differential-abundance':
-      return { ...base, ranks: [], topN: 20, daMethods: [...DEFAULT_DA_METHODS], minPrevalence: 10, covariates: [] };
+      return { topN: 20 };
     case 'variable-screen':
-      return { ...base, rankLevel: 'Genus', normalization: 'rarefaction', distanceMetric: 'braycurtis', covariates: [], daMethods: ['clr-rank'], minPrevalence: 10, minComplete: 70 };
+      return {};
     case 'custom':
       return { ...base, geom: 'point', aes: { x: null, y: null, color: null, fill: null, shape: null, size: null, group: null }, yTrans: 'linear', legendPos: 'bottom' };
     case 'data-table':
@@ -93,6 +96,8 @@ export class AppStore {
 
   // ─── Report model ───────────────────────────────────────────────────────────
   blocks = $state<ReportBlock[]>([]);
+  /** Statistics settings that blocks refer to. */
+  analyses = $state<Analysis[]>([]);
   sampleFilters = $state<SampleFilter[]>([]);
   taxonFilters = $state<TaxonFilter[]>([]);
   /** Metadata value remappings, applied to the dataset in order. */
@@ -114,9 +119,9 @@ export class AppStore {
   // ─── Compute queue (off-main-thread, submit-to-run) ───────────────────────────
   /** Currently-running compute jobs, surfaced by the global activity indicator. */
   tasks = $state<RunningTask[]>([]);
-  /** Last completed differential-abundance run per block (runtime only; not serialized). */
+  /** Last completed run per differential-abundance analysis. */
   daResults = $state.raw<Record<string, DifferentialAbundanceRun>>({});
-  /** Monotonic run token per block so a superseded run discards its (late) result. */
+  /** Monotonic run token per analysis so a superseded run discards its (late) result. */
   private daRunToken: Record<string, number> = {};
 
   // ─── Derived ──────────────────────────────────────────────────────────────
@@ -170,11 +175,15 @@ export class AppStore {
 
   /** Resolve a plot block's full computation input (params + filter definitions). */
   blockInput(block: PlotBlock): BlockInput {
+    const { analysis: id, ...own } = block.params;
+    const analysis = this.getAnalysis(id);
+    // Only the settings count, not which analysis they come from.
+    const params = analysis ? { ...own, ...analysisParams(analysis, block.plotType) } : own;
     return {
       plotType: block.plotType,
-      params: block.params,
-      sampleFilter: this.getSampleFilter(block.params.sampleFilter),
-      taxonFilter: this.getTaxonFilter(block.params.taxonFilter)
+      params,
+      sampleFilter: this.getSampleFilter(params.sampleFilter),
+      taxonFilter: this.getTaxonFilter(params.taxonFilter)
     };
   }
 
@@ -238,75 +247,83 @@ export class AppStore {
 
   // ─── Differential abundance: explicit submit-to-queue run ─────────────────────
 
-  /** True while any compute job for this block is in flight. */
+  /** The differential-abundance analysis a block shows. */
+  taxaAnalysis(block: PlotBlock): TaxaAnalysis | null {
+    const a = this.getAnalysis(block.params.analysis);
+    return a?.kind === 'taxa' ? a : null;
+  }
+
+  analysisIsRunning(id: string): boolean {
+    return this.tasks.some(t => t.analysisId === id);
+  }
+
+  /** True while the test a block shows is running. */
   blockIsRunning(id: string): boolean {
-    return this.tasks.some(t => t.blockId === id);
+    const block = this.blocks.find(b => b.id === id);
+    return block?.kind === 'plot' && !!block.params.analysis && this.analysisIsRunning(block.params.analysis);
   }
 
   /** Whether the choices a differential-abundance run needs are made. */
-  canRunDifferentialAbundance(block: PlotBlock): boolean {
-    const p = block.params;
-    return !!p.groupBy && (p.ranks?.length ?? 0) > 0 && blockMethods(p.daMethods).length > 0;
+  canRunDifferentialAbundance(a: TaxaAnalysis | null): boolean {
+    return !!a?.variable && a.ranks.length > 0 && blockMethods(a.methods).length > 0;
   }
 
-  /** The completed run for a block, or null if it hasn't been run yet. */
-  daRun(id: string): DifferentialAbundanceRun | null {
-    return this.daResults[id] ?? null;
+  /** The completed run of an analysis, or null if it hasn't been run yet. */
+  daRun(a: TaxaAnalysis | null): DifferentialAbundanceRun | null {
+    return a ? this.daResults[a.id] ?? null : null;
   }
 
-  /** Signature of the compute-relevant inputs only (so display tweaks like row count don't flag staleness). */
-  daComputeKey(block: PlotBlock): string {
-    const columns = [block.params.groupBy, ...(block.params.covariates ?? []), ...(this.getSampleFilter(block.params.sampleFilter)?.conditions.map(c => c.field) ?? [])];
+  /** Signature of everything a run depends on. */
+  daComputeKey(a: TaxaAnalysis): string {
+    const sampleFilter = this.getSampleFilter(a.sampleFilter);
+    const columns = [a.variable, ...a.covariates, ...(sampleFilter?.conditions.map(c => c.field) ?? [])];
     return JSON.stringify({
-      groupBy: block.params.groupBy ?? null,
-      ranks: [...(block.params.ranks ?? [])].sort(),
-      methods: blockMethods(block.params.daMethods),
-      covariates: [...(block.params.covariates ?? [])].sort(),
-      minPrevalence: block.params.minPrevalence ?? 0,
-      sampleFilter: this.getSampleFilter(block.params.sampleFilter),
-      taxonFilter: this.getTaxonFilter(block.params.taxonFilter),
+      groupBy: a.variable,
+      ranks: [...a.ranks].sort(),
+      methods: blockMethods(a.methods),
+      covariates: [...a.covariates].sort(),
+      minPrevalence: a.minPrevalence,
+      sampleFilter,
+      taxonFilter: this.getTaxonFilter(a.taxonFilter),
       // Remapped or retyped values change the groups being compared.
       types: columns.map(c => this.columnInfo.find(i => i.name === c)?.type ?? null),
       recodes: this.recodes.filter(r => r.column && Object.keys(r.map).length > 0).map(r => [r.column, r.target ?? '', r.map])
     });
   }
 
-  /** True when a block has a result but the live compute inputs have drifted from it. */
-  daIsStale(block: PlotBlock): boolean {
-    const run = this.daResults[block.id];
-    return run !== undefined && run.inputKey !== this.daComputeKey(block);
+  /** True when an analysis has a result, but its settings or the data changed since. */
+  daIsStale(a: TaxaAnalysis): boolean {
+    const run = this.daResults[a.id];
+    return run !== undefined && run.inputKey !== this.daComputeKey(a);
   }
 
   /**
-   * Run the differential-abundance test for a block across every selected rank,
-   * off the main thread. Registers a task for the activity indicator, streams
-   * progress per rank, and stores the result when done. Never auto-runs — the
-   * module's "Run" button is the only caller.
+   * Run a differential-abundance analysis at every selected rank, off the main
+   * thread. Registers a task for the activity indicator and stores the result
+   * when done. Never runs by itself, only on the user's request.
    */
-  async runDifferentialAbundance(block: PlotBlock): Promise<void> {
-    const data = this.phyloseqData;
-    const groupBy = block.params.groupBy;
-    const ranks = block.params.ranks ?? [];
-    const methods = blockMethods($state.snapshot(block.params.daMethods));
-    if (!data || !groupBy || ranks.length === 0 || methods.length === 0) return;
+  async runDifferentialAbundance(a: TaxaAnalysis): Promise<void> {
+    const groupBy = a.variable;
+    if (!this.phyloseqData || !groupBy || !this.canRunDifferentialAbundance(a)) return;
+    const { id, ranks, covariates, methods } = $state.snapshot(a) as TaxaAnalysis;
     const options: DAOptions = {
-      groupBy, methods,
-      covariates: ($state.snapshot(block.params.covariates) ?? []).filter(c => c !== groupBy),
-      minPrevalence: (block.params.minPrevalence ?? 0) / 100
+      groupBy, methods: blockMethods(methods),
+      covariates: covariates.filter(c => c !== groupBy),
+      minPrevalence: a.minPrevalence / 100
     };
 
-    const inputKey = this.daComputeKey(block);
-    const token = (this.daRunToken[block.id] ?? 0) + 1;
-    this.daRunToken[block.id] = token;
+    const inputKey = this.daComputeKey(a);
+    const token = (this.daRunToken[id] ?? 0) + 1;
+    this.daRunToken[id] = token;
 
     // Resolve filters to plain snapshots so they survive the structured-clone postMessage.
-    const sampleFilter = $state.snapshot(this.getSampleFilter(block.params.sampleFilter)) as SavedFilter | null;
-    const taxonFilter = $state.snapshot(this.getTaxonFilter(block.params.taxonFilter)) as SavedFilter | null;
+    const sampleFilter = $state.snapshot(this.getSampleFilter(a.sampleFilter)) as SavedFilter | null;
+    const taxonFilter = $state.snapshot(this.getTaxonFilter(a.taxonFilter)) as SavedFilter | null;
 
     const taskId = uid('t');
     this.tasks = [
       ...this.tasks,
-      { id: taskId, blockId: block.id, label: `Differential abundance · ${groupBy}`, done: 0, total: ranks.length }
+      { id: taskId, analysisId: id, label: `Differential abundance · ${groupBy}`, done: 0, total: ranks.length }
     ];
 
     const collected: RankDAResult[] = [];
@@ -314,13 +331,13 @@ export class AppStore {
       for (const rank of ranks) {
         const rankLevel = (rank === '' ? null : rank) as RankLevel;
         const results = await compute.diff({ sampleFilter, taxonFilter, rankLevel }, options);
-        if (this.daRunToken[block.id] !== token) return; // superseded by a newer run
+        if (this.daRunToken[id] !== token) return; // superseded by a newer run
         if (results) collected.push({ rank: rankLevel, rankLabel: rank === '' ? 'OTU / ASV' : rank, results });
         this.tasks = this.tasks.map(t => (t.id === taskId ? { ...t, done: collected.length } : t));
       }
       this.daResults = {
         ...this.daResults,
-        [block.id]: { ...options, ranks: collected, computedAt: Date.now(), inputKey }
+        [id]: { ...options, ranks: collected, computedAt: Date.now(), inputKey }
       };
     } finally {
       this.tasks = this.tasks.filter(t => t.id !== taskId);
@@ -345,7 +362,7 @@ export class AppStore {
       make({ id: uid(), kind: 'plot', order: 1, plotType: 'observed-taxa', params: defaultPlotParams('observed-taxa'), autoApply: this.autoRenderDefault('observed-taxa') } as PlotBlock),
       make({ id: uid(), kind: 'plot', order: 2, plotType: 'taxonomic-barplot', params: defaultPlotParams('taxonomic-barplot'), autoApply: this.autoRenderDefault('taxonomic-barplot') } as PlotBlock),
       make({ id: uid(), kind: 'plot', order: 3, plotType: 'alpha-diversity', params: defaultPlotParams('alpha-diversity'), autoApply: this.autoRenderDefault('alpha-diversity') } as PlotBlock),
-      make({ id: uid(), kind: 'plot', order: 4, plotType: 'beta-diversity', params: defaultPlotParams('beta-diversity'), autoApply: this.autoRenderDefault('beta-diversity') } as PlotBlock)
+      make({ id: uid(), kind: 'plot', order: 4, plotType: 'beta-diversity', params: { ...defaultPlotParams('beta-diversity'), analysis: this.analysisForNewBlock('beta-diversity') }, autoApply: this.autoRenderDefault('beta-diversity') } as PlotBlock)
     ];
     return blocks;
   }
@@ -375,7 +392,7 @@ export class AppStore {
       kind: 'plot',
       order: 0,
       plotType,
-      params: defaultPlotParams(plotType),
+      params: { ...defaultPlotParams(plotType), ...(ANALYSIS_KIND[plotType] ? { analysis: this.analysisForNewBlock(plotType, index) } : {}) },
       autoApply: this.autoRenderDefault(plotType)
     };
     this.insertBlock(block, index);
@@ -398,7 +415,6 @@ export class AppStore {
     const copy = { ...($state.snapshot(this.blocks[idx]) as ReportBlock), id: uid() };
     // Before the block appears, so that it renders with these right away.
     if (this.appliedInputs[id] !== undefined) this.appliedInputs = { ...this.appliedInputs, [copy.id]: this.appliedInputs[id] };
-    if (this.daResults[id]) this.daResults = { ...this.daResults, [copy.id]: this.daResults[id] };
     this.insertBlock(copy, idx + 1);
     return copy.id;
   }
@@ -406,10 +422,6 @@ export class AppStore {
   removeBlock(id: string) {
     this.blocks = this.blocks.filter(b => b.id !== id);
     compute.forgetResults(id);
-    if (this.daResults[id]) {
-      const { [id]: _, ...rest } = this.daResults;
-      this.daResults = rest;
-    }
     this.renumber();
   }
 
@@ -570,6 +582,87 @@ export class AppStore {
     return [...cols];
   }
 
+  // ─── Analyses ─────────────────────────────────────────────────────────────
+
+  getAnalysis(id: string | null | undefined): Analysis | null {
+    return id ? this.analyses.find(a => a.id === id) ?? null : null;
+  }
+
+  analysesOf(kind: Analysis['kind']): Analysis[] {
+    return this.analyses.filter(a => a.kind === kind);
+  }
+
+  describeAnalysis(a: Analysis): string {
+    const sampleFilter = this.getSampleFilter(a.sampleFilter), taxonFilter = this.getTaxonFilter(a.taxonFilter);
+    return a.kind === 'taxa' ? describeTaxaAnalysis(a, sampleFilter, taxonFilter) : describeSettings(a, sampleFilter, taxonFilter);
+  }
+
+  /** The user's name for an analysis, or what it does. */
+  analysisLabel(a: Analysis): string {
+    return a.name.trim() || this.describeAnalysis(a);
+  }
+
+  analysisBlocks(id: string): PlotBlock[] {
+    return this.blocks.filter((b): b is PlotBlock => b.kind === 'plot' && b.params.analysis === id);
+  }
+
+  /** A new block joins the analysis used closest above it, so that it fits its surroundings. */
+  private analysisForNewBlock(plotType: PlotType, index = this.blocks.length): string {
+    const kind = ANALYSIS_KIND[plotType]!;
+    const fitting = this.analysesOf(kind).map(a => a.id);
+    const above = this.blocks.slice(0, index).findLast(b => b.kind === 'plot' && fitting.includes(b.params.analysis ?? ''));
+    const existing = above?.kind === 'plot' ? above.params.analysis : fitting[0];
+    return existing ?? this.addAnalysis(kind, plotType === 'variable-screen' && this.taxonomyRanks.includes('Genus') ? { rankLevel: 'Genus' } : {}).id;
+  }
+
+  addAnalysis(kind: Analysis['kind'], settings: AnalysisChanges = {}): Analysis {
+    const analysis = { ...newAnalysis(kind), ...settings, id: uid('a') } as Analysis;
+    this.analyses.push(analysis);
+    return analysis;
+  }
+
+  /** Copy an analysis with its results. With `blockId`, that block uses the copy from now on. Returns the new id. */
+  copyAnalysis(id: string, blockId?: string): string | null {
+    const source = $state.snapshot(this.getAnalysis(id)) as Analysis | null;
+    if (!source) return null;
+    const copy = this.addAnalysis(source.kind, { ...source, name: source.name.trim() ? `${source.name.trim()} (copy)` : '' });
+    if (this.daResults[id]) this.daResults = { ...this.daResults, [copy.id]: this.daResults[id] };
+    if (blockId) this.updatePlotParams(blockId, { analysis: copy.id });
+    return copy.id;
+  }
+
+  updateAnalysis(id: string, changes: AnalysisChanges) {
+    const a = this.getAnalysis(id);
+    if (a) Object.assign(a, changes);
+  }
+
+  /** Only an analysis no block uses can be removed. */
+  removeAnalysis(id: string) {
+    if (this.analysisBlocks(id).length > 0) return;
+    this.analyses = this.analyses.filter(a => a.id !== id);
+    this.daRunToken[id] = (this.daRunToken[id] ?? 0) + 1;
+    const { [id]: _, ...rest } = this.daResults;
+    this.daResults = rest;
+  }
+
+  /** Move settings of older reports from the blocks into analyses. */
+  private adoptBlocks(blocks: ReportBlock[], analyses: Analysis[] = [], isRawCounts = this.isRawCounts) {
+    const migrated = migrateBlocks(blocks, analyses, isRawCounts, () => uid('a'));
+    this.analyses = migrated.analyses;
+    this.blocks = migrated.blocks;
+  }
+
+  /** Assign saved runs to analyses. Older reports stored one per block; of several, an up-to-date one is kept. */
+  private adoptRuns(saved: Record<string, DifferentialAbundanceRun>) {
+    const runs: Record<string, DifferentialAbundanceRun> = {};
+    for (const [key, run] of Object.entries(saved)) {
+      const block = this.blocks.find(b => b.id === key);
+      const a = this.getAnalysis(block?.kind === 'plot' ? block.params.analysis : key);
+      if (a?.kind === 'taxa' && (!runs[a.id] || run.inputKey === this.daComputeKey(a))) runs[a.id] = run;
+    }
+    this.daResults = runs;
+  }
+
   // ─── Filter CRUD ──────────────────────────────────────────────────────────
 
   private newFilter(name: string): SavedFilter {
@@ -604,6 +697,7 @@ export class AppStore {
     for (const b of this.blocks) {
       if (b.kind === 'plot' && b.params.sampleFilter === id) b.params.sampleFilter = null;
     }
+    for (const a of this.analyses) if (a.sampleFilter === id) a.sampleFilter = null;
   }
 
   removeTaxonFilter(id: string) {
@@ -611,6 +705,7 @@ export class AppStore {
     for (const b of this.blocks) {
       if (b.kind === 'plot' && b.params.taxonFilter === id) b.params.taxonFilter = null;
     }
+    for (const a of this.analyses) if (a.taxonFilter === id) a.taxonFilter = null;
   }
 
   getSampleFilter(id: string | null | undefined): SampleFilter | null {
@@ -634,6 +729,7 @@ export class AppStore {
     this.rawData = null;
     this.fileName = null;
     this.blocks = [];
+    this.analyses = [];
     this.recodes = [];
     this.columnTypes = {};
     this.columnInfo = [];
@@ -657,7 +753,7 @@ export class AppStore {
   loadConfig(encoded: string) {
     try {
       const config: ReportConfig = JSON.parse(decodeURIComponent(atob(encoded)));
-      if (config.blocks) this.blocks = config.blocks;
+      if (config.blocks) this.adoptBlocks(config.blocks, config.analyses);
       if (config.sampleFilters) this.sampleFilters = config.sampleFilters;
       if (config.taxonFilters) this.taxonFilters = config.taxonFilters;
       if (config.recodes) this.recodes = config.recodes;
@@ -676,23 +772,24 @@ export class AppStore {
   private currentConfig(): ReportConfig {
     return {
       blocks: this.blocks,
+      analyses: this.analyses,
       sampleFilters: this.sampleFilters,
       taxonFilters: this.taxonFilters,
       recodes: this.recodes,
       columnTypes: this.columnTypes,
       spacing: this.spacing,
       pdf: this.pdf,
-      version: 2
+      version: 3
     };
   }
 
   /** The computed results currently shown in the report. */
   private currentStats(): BundleStats {
     const ids = new Set(this.blocks.map(b => b.id));
-    const ofReport = <T>(rec: Record<string, T>) => Object.fromEntries(Object.entries(rec).filter(([id]) => ids.has(id)));
+    const pick = <T>(rec: Record<string, T>, keep: (id: string) => boolean) => Object.fromEntries(Object.entries(rec).filter(([id]) => keep(id)));
     return {
-      appliedInputs: ofReport($state.snapshot(this.appliedInputs)),
-      daResults: ofReport($state.snapshot(this.daResults) as Record<string, DifferentialAbundanceRun>),
+      appliedInputs: pick($state.snapshot(this.appliedInputs), id => ids.has(id)),
+      daResults: pick($state.snapshot(this.daResults) as Record<string, DifferentialAbundanceRun>, id => this.getAnalysis(id) !== null),
       results: compute.exportResults(ids)
     };
   }
@@ -721,9 +818,13 @@ export class AppStore {
   loadBundle(bytes: Uint8Array) {
     const { data, config, fileName, stats } = unpackBundle(bytes);
     // Seed the report first so setData keeps these blocks instead of defaulting.
-    this.blocks = config.blocks ?? [];
+    const saved = config.blocks ?? [];
     this.sampleFilters = config.sampleFilters ?? [];
     this.taxonFilters = config.taxonFilters ?? [];
+    this.analyses = config.analyses ?? [];
+    // Blocks whose saved results belong to their saved settings stay up to date when those move.
+    const current = saved.filter(b => b.kind === 'plot' && stats?.appliedInputs[b.id] === this.blockInputKey(b)).map(b => b.id);
+    this.adoptBlocks(saved, config.analyses, data.isRawCounts);
     this.recodes = config.recodes ?? [];
     this.columnTypes = config.columnTypes ?? {};
     this.spacing = config.spacing ?? 'normal';
@@ -735,7 +836,8 @@ export class AppStore {
       // Before any block renders: their first requests are then answered from these results.
       compute.importResults(stats.results);
       this.appliedInputs = stats.appliedInputs;
-      this.daResults = stats.daResults;
+      for (const id of current) this.applyBlock(id);
+      this.adoptRuns(stats.daResults);
       this.statusMessage += ' · saved statistics restored';
     }
   }

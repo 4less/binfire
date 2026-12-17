@@ -65,7 +65,7 @@ export const PLOT_TYPES: PlotTypeMeta[] = [
     label: 'Beta Diversity',
     icon: 'scatter_plot',
     desc: 'Differences between samples: PCoA, PERMANOVA and SIMPER.',
-    rank: true, groupBy: true, normalization: true, metrics: false, distance: true, topN: false, focus: false, facet: true
+    rank: true, groupBy: true, normalization: false, metrics: false, distance: true, topN: false, focus: false, facet: true
   },
   {
     type: 'abundance-plot',
@@ -79,14 +79,14 @@ export const PLOT_TYPES: PlotTypeMeta[] = [
     label: 'Differential Abundance',
     icon: 'science',
     desc: 'Test every taxon against a variable at one or more ranks with several methods side by side, optionally adjusted for other variables.',
-    rank: false, groupBy: true, normalization: false, metrics: false, distance: false, topN: false, focus: false, da: true
+    rank: false, groupBy: false, normalization: false, metrics: false, distance: false, topN: false, focus: false, da: true
   },
   {
     type: 'variable-screen',
     label: 'Variable Screen',
     icon: 'checklist',
     desc: 'Which metadata variables relate to composition: variance explained, independent variables, and number of associated taxa.',
-    rank: true, groupBy: false, normalization: true, metrics: false, distance: false, topN: false, focus: false, screen: true
+    rank: true, groupBy: false, normalization: false, metrics: false, distance: false, topN: false, focus: false, screen: true
   },
   {
     type: 'custom',

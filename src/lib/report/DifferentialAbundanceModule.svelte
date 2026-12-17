@@ -1,38 +1,40 @@
 <script lang="ts">
-  import type { PairwiseComparison, PlotBlock, TaxonDA } from '$lib/types.js';
+  import type { PairwiseComparison, TaxaAnalysis, TaxonDA } from '$lib/types.js';
   import type { AppStore } from '$lib/store.svelte.js';
+  import { analysisView } from './analysisView.svelte.js';
   import { DA_METHODS, blockMethods, describeRun } from './daMethods.js';
   import GroupDifferences from './GroupDifferences.svelte';
   import { applySampleFilter } from '$lib/computations.js';
   import TableView, { type TableColumn } from './TableView.svelte';
 
   interface Props {
-    block: PlotBlock;
+    analysis: TaxaAnalysis;
+    /** Rows per page of the table. */
+    topN: number;
     store: AppStore;
   }
 
-  let { block, store }: Props = $props();
+  let { analysis, topN, store }: Props = $props();
 
   /** Which comparison the table ranks/shows: 'omnibus' or a "groupA|||groupB" pair key. */
   let contrastChoice = $state<string>('omnibus');
 
-  const p = $derived(block.params);
-  const run = $derived(store.daRun(block.id));
-  const running = $derived(store.blockIsRunning(block.id));
-  const stale = $derived(store.daIsStale(block));
-  const task = $derived(store.tasks.find(t => t.blockId === block.id) ?? null);
+  const run = $derived(store.daRun(analysis));
+  const running = $derived(store.analysisIsRunning(analysis.id));
+  const stale = $derived(store.daIsStale(analysis));
+  const task = $derived(store.tasks.find(t => t.analysisId === analysis.id) ?? null);
 
-  /** Metadata of the samples this block uses. */
+  /** Metadata of the samples in this analysis. */
   const blockSamples = $derived.by(() => {
     const data = store.phyloseqData;
     if (!data) return [];
-    const filter = store.getSampleFilter(p.sampleFilter);
+    const filter = store.getSampleFilter(analysis.sampleFilter);
     return filter ? applySampleFilter(data, filter).map(i => data.sampleData[i]) : data.sampleData;
   });
 
-  const methods = $derived(blockMethods(p.daMethods));
-  const canRun = $derived(!!p.groupBy && (p.ranks?.length ?? 0) > 0 && methods.length > 0 && !running);
-  const topN = $derived(p.topN ?? 20);
+  const methods = $derived(blockMethods(analysis.methods));
+  const canRun = $derived(store.canRunDifferentialAbundance(analysis) && !running);
+  const covariates = $derived(analysis.covariates.filter(c => c !== analysis.variable));
 
   const fmtP = (v: number) => (v < 0.001 ? v.toExponential(1) : v.toFixed(3));
   const fmtEff = (v: number) => {
@@ -57,7 +59,7 @@
   /** Several methods side by side: the table counts how many agree. */
   const compare = $derived((run?.methods.length ?? 0) > 1);
   /** Type of the selected variable, which decides the test the next run uses. */
-  const variableType = $derived(store.columnInfo.find(c => c.name === p.groupBy)?.type);
+  const variableType = $derived(store.columnInfo.find(c => c.name === analysis.variable)?.type);
 
   const contrasts = $derived(
     groups.flatMap((a, i) => groups.slice(i + 1).map(b => ({ key: pairKey(a, b), label: `${a} vs ${b}` })))
@@ -256,7 +258,7 @@
 <div class="da-module">
   <!-- Run control row -->
   <div class="run-row">
-    <button class="run-btn" disabled={!canRun} onclick={() => store.runDifferentialAbundance(block)}>
+    <button class="run-btn" disabled={!canRun} onclick={() => store.runDifferentialAbundance(analysis)}>
       {#if running}
         <span class="material-symbols-outlined animate-spin" style="font-size:16px">progress_activity</span>
         Running…
@@ -278,27 +280,25 @@
     {/if}
   </div>
 
-  {#if !p.groupBy}
-    <p class="da-hint">Pick a <strong>Group / color by</strong> variable in the parameters (tune icon) — numeric variables are tested by correlation, all others by comparing groups.</p>
-  {:else if (p.ranks?.length ?? 0) === 0}
-    <p class="da-hint">Select one or more <strong>ranks to test</strong> in the parameters, then run.</p>
-  {:else if methods.length === 0}
-    <p class="da-hint">Pick at least one <strong>method</strong> in the parameters, then run.</p>
+  {#if !store.canRunDifferentialAbundance(analysis)}
+    <p class="da-hint">
+      Choose {!analysis.variable ? 'the variable to test' : analysis.ranks.length === 0 ? 'at least one rank' : 'at least one method'} first.
+      <button type="button" class="setup" onclick={() => analysisView.show(analysis.id)}>Set up this analysis</button>
+    </p>
   {:else if !run && !running}
     <p class="da-hint">
-      Tests each taxon at {p.ranks?.length} rank{(p.ranks?.length ?? 0) > 1 ? 's' : ''} for <strong>{p.groupBy}</strong>
-      with {methods.length === 1 ? DA_METHODS[methods[0]].label.toLowerCase() : `${methods.length} methods`}{#if p.covariates?.length}, adjusted for <strong>{p.covariates.filter(c => c !== p.groupBy).join(', ')}</strong>{/if}.
+      Tests each taxon at {analysis.ranks.length} rank{analysis.ranks.length > 1 ? 's' : ''} for <strong>{analysis.variable}</strong>
+      with {methods.length === 1 ? DA_METHODS[methods[0]].label.toLowerCase() : `${methods.length} methods`}{#if covariates.length}, adjusted for <strong>{covariates.join(', ')}</strong>{/if}.
       {#if variableType === 'numeric'}
-        <strong>{p.groupBy}</strong> is numeric, so taxa are tested for a trend. If its numbers are codes for groups, set it to Categorical in Edit Data.
+        <strong>{analysis.variable}</strong> is numeric, so taxa are tested for a trend. If its numbers are codes for groups, set it to Categorical in Edit Data.
       {:else}
-        <strong>{p.groupBy}</strong> is {variableType === 'logical' ? 'logical' : 'categorical'}, so its groups are compared.
+        <strong>{analysis.variable}</strong> is {variableType === 'logical' ? 'logical' : 'categorical'}, so its groups are compared.
       {/if}
     </p>
   {/if}
 
-  {#if p.groupBy && blockSamples.length > 0}
-    <GroupDifferences sampleData={blockSamples} groupBy={p.groupBy} numeric={variableType === 'numeric'}
-      covariates={(p.covariates ?? []).filter(c => c !== p.groupBy)} />
+  {#if analysis.variable && blockSamples.length > 0}
+    <GroupDifferences sampleData={blockSamples} groupBy={analysis.variable} numeric={variableType === 'numeric'} {covariates} />
   {/if}
 
   {#if running && !run}
@@ -312,7 +312,7 @@
     {#if stale}
       <div class="stale-banner">
         <span class="material-symbols-outlined" style="font-size:15px">update</span>
-        Data or parameters changed since this run — re-run to refresh the table.
+        The data or the analysis changed since this run. Re-run to refresh the table.
       </div>
     {/if}
 
@@ -416,6 +416,7 @@
     border-left: 2px solid color-mix(in srgb, var(--md-sys-color-tertiary) 60%, transparent);
     padding-left: 0.6rem;
   }
+  .setup { color: var(--md-sys-color-primary); font-weight: 600; text-decoration: underline; }
   .da-hint strong { color: var(--md-sys-color-on-surface); font-style: normal; }
   .da-computing {
     display: flex; align-items: center; gap: 0.5rem;
