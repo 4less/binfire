@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { PlotBlock, AlphaParams, AlphaDiversityResult, BetaParams, SampleQCMetrics, SampleView, DifferentialAbundance, PermanovaResult } from '$lib/types.js';
+  import type { PlotBlock, AlphaParams, AlphaDiversityResult, BetaParams, SampleQCMetrics, SampleView, PermanovaResult } from '$lib/types.js';
   import type { AppStore, BlockInput } from '$lib/store.svelte.js';
   import { deriveSampleView, alphaNormalizations, distanceNormalizations, validNormalization, type BarplotOptions, type BarplotResult } from '$lib/computations.js';
   import { compute, STOPPED, type OrdinationResult, type ViewSpec } from '$lib/compute.js';
@@ -9,7 +9,7 @@
   import type { SampleFeatures, TaxonValues } from '$lib/sampleFeatures.js';
   import { trackRender } from '$lib/plots/chartTheme.js';
   import { PLOT_META, BETA_VIEW_LABELS } from './blockMeta.js';
-  import { ANALYSIS_KIND, describeSettings } from '$lib/analyses.js';
+  import { ANALYSIS_KIND, describeAlpha, describeSettings } from '$lib/analyses.js';
   import { analysisView } from './analysisView.svelte.js';
 
   import SequencingDepthPlot from './SequencingDepthPlot.svelte';
@@ -258,26 +258,6 @@
     return compute.simper(viewSpec, { ...betaParams, normalization }, groupBy, groupA, groupB, block.id);
   }
 
-  // ─── Abundance plot: differential-abundance test via the compute worker ──────
-  let daResult = $state.raw<DifferentialAbundance | null>(null);
-  let daComputing = $state(false);
-  const daGroup = $derived(block.plotType === 'abundance-plot' && shouldRender && (params.diffAbundance ?? true) ? params.groupBy ?? null : null);
-
-  $effect(() => {
-    const groupBy = daGroup;
-    if (!store.phyloseqData || !groupBy) {
-      daResult = null;
-      daComputing = false;
-      return;
-    }
-    let cancelled = false;
-    daComputing = true;
-    compute.diff(viewSpec, { groupBy, methods: ['clr-rank'], covariates: [], minPrevalence: 0 }, block.id)
-      .then(r => { if (!cancelled) { daResult = r?.[0] ?? null; daComputing = false; } })
-      .catch(() => { if (!cancelled) { daResult = null; daComputing = false; } });
-    return () => { cancelled = true; };
-  });
-
   // ─── Taxonomic barplot: aggregation off-main-thread via the compute worker ───
   let barplotResult = $state.raw<BarplotResult | null>(null);
   /** Grouping that `barplotResult` was made for. */
@@ -333,12 +313,15 @@
 
   /** The analysis this block shows, and what its results on screen were computed with. */
   const analysis = $derived(ANALYSIS_KIND[block.plotType] ? store.getAnalysis(block.params.analysis) : null);
-  const analysisText = $derived(analysis?.kind === 'taxa' ? store.describeAnalysis(analysis) : describeSettings(params, input.sampleFilter, input.taxonFilter));
+  const analysisText = $derived(analysis?.kind === 'taxa' ? store.describeAnalysis(analysis)
+    : analysis?.kind === 'alpha' ? describeAlpha(params, input.sampleFilter, input.taxonFilter, isRawCounts)
+    : describeSettings(params, input.sampleFilter, input.taxonFilter));
 
   // Short subtitle summarizing active (committed) params.
   const subtitle = $derived((() => {
     const parts: string[] = [];
     if (analysis) {
+      if (meta.abundance) parts.push(params.rankLevel || 'OTU / ASV', ...(params.taxon ? [params.taxon] : []), ...(params.logScale ? ['log10'] : []));
       if (meta.groupBy && params.groupBy) parts.push(`grouped by ${params.groupBy}`);
       if (facetBy.length) parts.push(`split by ${facetBy.join(' and ')}`);
       if (params.betaView && params.betaView !== 'all') parts.push(BETA_VIEW_LABELS[params.betaView]);
@@ -351,8 +334,6 @@
     if (meta.abundance && params.logScale) parts.push('log10');
     if (meta.groupBy && params.groupBy) parts.push(`grouped by ${params.groupBy}`);
     if ((meta.facet || meta.custom) && facetBy.length) parts.push(`split by ${facetBy.map(k => (k === COMBINED_LABEL && params.combine ? combinedNames(params.combine).label : k)).join(' and ')}`);
-    // Name what is really applied, which can differ from the saved choice.
-    if (meta.normalization && alphaParams.normalization !== 'none') parts.push(alphaParams.normalization);
     if (input.sampleFilter) parts.push(`samples: ${input.sampleFilter.name}`);
     if (input.taxonFilter) parts.push(`taxa: ${input.taxonFilter.name}`);
     return parts.join(' · ');
@@ -493,7 +474,7 @@
             <AbundancePlot data={loaded.view} values={loaded.taxa[0]?.values ?? null} groupBy={params.groupBy} taxon={loaded.taxa[0]?.taxon ?? null}
               showViolin={params.showViolin ?? false} logScale={params.logScale ?? false}
               excludeAbsent={params.excludeAbsent ?? false}
-              da={daResult} daComputing={daComputing} {facetBy} {freeY} />
+              analysis={store.taxaAnalysis(block)} {store} rank={params.rankLevel || null} {facetBy} {freeY} />
           {:else if block.plotType === 'custom' && loaded.features}
             <CustomPlot data={loaded.view} features={loaded.features} spec={customSpec} taxa={loaded.taxa} taxonScale={params.taxonScale ?? 'relative'}
               excludeAbsent={params.excludeAbsent ?? false} combine={params.combine} />

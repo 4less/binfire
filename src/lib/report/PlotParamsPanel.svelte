@@ -1,12 +1,12 @@
 <script lang="ts">
-  import type { PlotBlock, NormalizationMethod, RankLevel, Geom, PlotAes, AxisTransform, BarStat, BarPosition, BarOrder, LegendPos, ModebarPos, BetaView, PlotStyle, TaxonScale } from '$lib/types.js';
+  import type { PlotBlock, RankLevel, Geom, PlotAes, AxisTransform, BarStat, BarPosition, BarOrder, LegendPos, ModebarPos, BetaView, PlotStyle, TaxonScale } from '$lib/types.js';
   import { PALETTES } from '$lib/plotTheme.js';
   import type { AppStore } from '$lib/store.svelte.js';
-  import { alphaNormalizations, validNormalization } from '$lib/computations.js';
-  import { PLOT_META, NORMALIZATION_LABELS, ALPHA_METRIC_LABELS, ALPHA_NORMALIZATION_EFFECTS, BETA_VIEW_LABELS } from './blockMeta.js';
+    import { PLOT_META, ALPHA_METRIC_LABELS, BETA_VIEW_LABELS } from './blockMeta.js';
   import { featureFields, SAMPLE_FIELD, SAMPLE_GEOMS, barsStack, combinedFields, combinedNames, COMBINED_VALUE, COMBINED_LABEL, taxonFields, taxonOf, taxonKey, GEOM_AES, GEOM_LABELS, type FieldType } from './customPlot.js';
   import TaxonMultiSelect from './TaxonMultiSelect.svelte';
   import SearchSelect from './SearchSelect.svelte';
+  import HelpTip from './HelpTip.svelte';
   import { ANALYSIS_KIND } from '$lib/analyses.js';
   import { analysisView } from './analysisView.svelte.js';
   import { DA_METHODS, DA_METHOD_KEYS, blockMethods } from './daMethods.js';
@@ -35,9 +35,6 @@
   // counts). Hide those options and coerce any stale selection to a valid one.
   const isRawCounts = $derived(store.isRawCounts);
 
-  /** Only normalizations that are valid for the dataset. */
-  const normChoices = $derived(alphaNormalizations(isRawCounts));
-  const normValue = $derived(validNormalization(normChoices, p.normalization));
   const metricEntries = $derived(
     Object.entries(ALPHA_METRIC_LABELS).filter(([k]) => isRawCounts || k !== 'chao1')
   );
@@ -110,7 +107,24 @@
   }
 
   /** Holds this block's statistics settings. */
-  const analysis = $derived(ANALYSIS_KIND[block.plotType] ? store.getAnalysis(p.analysis) : null);
+  const kind = $derived(ANALYSIS_KIND[block.plotType]);
+  const analysis = $derived(kind ? store.getAnalysis(p.analysis) : null);
+  const HOLDS = { compare: 'rank, distance and adjustment', taxa: 'tested variable, ranks, methods and adjustment', alpha: 'rank and normalization' };
+
+  function pickAnalysis(select: HTMLSelectElement) {
+    const id = select.value;
+    if (id === 'new') {
+      const { sampleFilter = null, taxonFilter = null } = p;
+      const a = store.addAnalysis('taxa', { sampleFilter, taxonFilter, variable: p.groupBy ?? null, ranks: [p.rankLevel ?? ''] });
+      set({ analysis: a.id });
+    } else if (id) {
+      set({ analysis: id });
+    } else {
+      // Without the test, the plot keeps showing the same samples and groups.
+      const { sampleFilter, taxonFilter, groupBy, rankLevel } = store.blockInput(block).params;
+      set({ analysis: null, sampleFilter, taxonFilter, groupBy, rankLevel });
+    }
+  }
   const sharedBy = $derived(analysis ? store.analysisBlocks(analysis.id).length : 0);
 
   /** Beta-diversity sub-view of this block (irrelevant for other plot types). */
@@ -180,29 +194,13 @@
     </div>
 {/snippet}
 
-<!-- Left out when the data leave no choice. -->
-{#snippet normalizationPicker()}
-    {#if normChoices.length > 1}
-      <div class="field">
-        <label for="norm-{block.id}">Normalization</label>
-        <select id="norm-{block.id}" class="select-field"
-          value={normValue}
-          onchange={(e) => set({ normalization: e.currentTarget.value as NormalizationMethod })}>
-          {#each normChoices as key}<option value={key}>{NORMALIZATION_LABELS[key]}</option>{/each}
-        </select>
-        {#if ALPHA_NORMALIZATION_EFFECTS[normValue]}<p class="hint">{ALPHA_NORMALIZATION_EFFECTS[normValue]}</p>{/if}
-      </div>
-    {/if}
-{/snippet}
-
 {#snippet facetPicker()}
       <div class="field sm:col-span-2" data-testid="facet-by">
-        <span class="label">Split into panels by</span>
+        <div class="name"><span class="label">Split into panels by</span><HelpTip about="Split into panels by" text={`One panel per value, or per combination of values with several variables. Categorical columns only; a column of number codes can be set to Categorical in Edit Data.${meta.distance ? ' Splits the 2D PCoA; the other views stay whole.' : ''}`} /></div>
         <TaxonMultiSelect noun="variables" options={facetOptions.map(f => f.key)}
           labels={Object.fromEntries(facetOptions.map(f => [f.key, f.label]))}
           selected={(p.facetBy ?? []).filter(k => facetOptions.some(f => f.key === k))} onChange={(v) => set({ facetBy: v })}
           placeholder="Nothing (one plot)" />
-        <p class="hint">One panel per value, or per combination of values with several variables. Categorical columns only; a column of number codes can be set to Categorical in Edit Data.{meta.distance ? ' Splits the 2D PCoA; the other views stay whole.' : ''}</p>
         {#if (p.facetBy ?? []).some(k => facetOptions.some(f => f.key === k)) && !meta.distance && block.plotType !== 'taxonomic-barplot'}
           <label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant mt-2" for="freey-{block.id}">
             <input id="freey-{block.id}" type="checkbox" checked={p.facetFreeY ?? false}
@@ -248,24 +246,31 @@
   </div>
 
   {#if tab === 'data'}
-  {#if analysis}
+  {#if kind}
     <div class="field sm:col-span-2" data-testid="analysis-picker">
-      <label for="analysis-{block.id}">Analysis</label>
-      <select id="analysis-{block.id}" class="select-field" value={analysis.id}
-        onchange={(e) => set({ analysis: e.currentTarget.value })}>
-        {#each store.analysesOf(analysis.kind) as a, i}<option value={a.id}>{i + 1}. {store.analysisLabel(a)}</option>{/each}
-      </select>
-      <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
-        <button type="button" class="col-link" onclick={() => analysisView.show(analysis.id)}>
-          {sharedBy > 1 ? `Change for all ${sharedBy} blocks` : 'Change settings'}
-        </button>
-        {#if sharedBy > 1}
-          <button type="button" class="col-link" onclick={() => { const id = store.copyAnalysis(analysis.id, block.id); if (id) analysisView.show(id); }}>
-            Make a copy for this block
-          </button>
-        {/if}
+      <div class="name">
+        <label for="analysis-{block.id}">{meta.abundance ? 'Test' : 'Analysis'}</label>
+        <HelpTip about="Analysis" text={meta.abundance
+          ? 'Shows the result of a “Test taxa” analysis for this taxon. The analysis then also decides the samples and the grouping variable.'
+          : `Holds everything that changes the numbers: samples, ${HOLDS[kind]}. The settings below only change what is shown.`} />
       </div>
-      <p class="hint">Holds everything that changes the numbers: samples, {analysis.kind === 'taxa' ? 'tested variable, ranks, methods' : 'rank, distance'} and adjustment. The settings below only change what is shown.</p>
+      <select id="analysis-{block.id}" class="select-field" value={analysis?.id ?? ''} onchange={(e) => pickAnalysis(e.currentTarget)}>
+        {#if meta.abundance}<option value="">No test</option>{/if}
+        {#each store.analysesOf(kind) as a, i}<option value={a.id}>{i + 1}. {store.analysisLabel(a)}</option>{/each}
+        {#if meta.abundance && !analysis}<option value="new">+ New test{p.groupBy ? ` for ${p.groupBy}` : ''}</option>{/if}
+      </select>
+      {#if analysis}
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <button type="button" class="col-link" onclick={() => analysisView.show(analysis.id)}>
+            {sharedBy > 1 ? `Change for all ${sharedBy} blocks` : 'Change settings'}
+          </button>
+          {#if sharedBy > 1}
+            <button type="button" class="col-link" onclick={() => { const id = store.copyAnalysis(analysis.id, block.id); if (id) analysisView.show(id); }}>
+              Make a copy for this block
+            </button>
+          {/if}
+        </div>
+      {/if}
     </div>
   {/if}
   {#if meta.da}
@@ -279,11 +284,10 @@
 
   {#if block.plotType === 'sequencing-depth'}
     <div class="field sm:col-span-2" data-testid="reads-column">
-      <label for="reads-{block.id}">Total reads from</label>
+      <div class="name"><label for="reads-{block.id}">Total reads from</label><HelpTip about="Total reads from" text={`A numeric metadata column with the number of reads per sample, e.g. from the sequencing run or before filtering.${isRawCounts ? '' : ' This dataset holds relative abundances, so binfire cannot calculate reads from it.'}`} /></div>
       <SearchSelect id="reads-{block.id}" value={p.readsColumn} onChange={(v) => set({ readsColumn: v || null })}
         options={store.metadataColumns.filter(c => customFields.some(f => f.key === c && f.type === 'numeric'))} clearable
         placeholder={isRawCounts ? 'Abundance table (sum per sample)' : 'Pick a metadata column'} />
-      <p class="hint">A numeric metadata column with the number of reads per sample, e.g. from the sequencing run or before filtering.{isRawCounts ? '' : ' This dataset holds relative abundances, so binfire cannot calculate reads from it.'}</p>
     </div>
   {/if}
 
@@ -324,10 +328,9 @@
         </select>
       </div>
       <div class="field sm:col-span-2">
-        <span class="label">Taxa to plot</span>
+        <div class="name"><span class="label">Taxa to plot</span><HelpTip about="Taxa to plot" text="Picked taxa appear in the lists below, e.g. a taxon on Y against a numeric metadata column on X." /></div>
         <TaxonMultiSelect options={focusOptions} selected={p.taxa ?? []} onChange={(v) => setTaxa(v)}
           placeholder="Search for taxa to use as variables…" />
-        <p class="hint">Picked taxa appear in the lists below, e.g. a taxon on Y against a numeric metadata column on X.</p>
       </div>
       {#if p.taxa?.length}
         <div class="checkbox-row sm:col-span-2 flex items-center">
@@ -341,15 +344,12 @@
       {/if}
 
       <div class="field sm:col-span-2" data-testid="combine">
-        <span class="label">Combine columns into one variable</span>
+        <div class="name"><span class="label">Combine columns into one variable</span><HelpTip about="Combine columns" text="Stacks numeric columns in the same unit, e.g. CAL600 and CAL1800, for this plot only. Their values and their names become two variables in the lists below." /></div>
         <TaxonMultiSelect noun="columns" options={combinable.map(f => f.key)}
           labels={Object.fromEntries(combinable.map(f => [f.key, f.label]))}
           selected={p.combine?.columns ?? []} onChange={setCombined}
           placeholder="Nothing combined" />
-        <p class="hint">
-          {#if p.combine?.columns.length === 1}Pick at least one more column.
-          {:else}Stacks numeric columns in the same unit, e.g. CAL600 and CAL1800, for this plot only. Their values and their names become two variables in the lists below.{/if}
-        </p>
+        {#if p.combine?.columns.length === 1}<p class="hint">Pick at least one more column.</p>{/if}
       </div>
       {#if p.combine && p.combine.columns.length > 1}
         <div class="field">
@@ -451,7 +451,7 @@
   {#if meta.dataTable}
     <div class="field sm:col-span-2">
       <div class="flex items-center justify-between">
-        <span class="label">Columns</span>
+        <div class="name"><span class="label">Columns</span><HelpTip about="Columns" text="The Sample column is always shown. Sorting, filters, row selection and CSV export are on the table itself." /></div>
         <div class="flex gap-3">
           <button type="button" class="col-link" onclick={() => set({ tableColumns: [] })}>All</button>
           <button type="button" class="col-link" onclick={() => set({ tableColumns: ['__none__'] })}>None</button>
@@ -470,12 +470,11 @@
             </label>
           {/each}
         </div>
-        <p class="hint">The Sample column is always shown. Sort, per-column filtering, row selection and CSV export live on the table itself.</p>
       {/if}
     </div>
   {/if}
 
-  {#if meta.groupBy && usesGroup}
+  {#if meta.groupBy && usesGroup && !(meta.abundance && analysis)}
     <div class="field">
       <label for="grp-{block.id}">Group / color by</label>
       <SearchSelect id="grp-{block.id}" value={p.groupBy} onChange={(v) => set({ groupBy: v || null })}
@@ -486,15 +485,19 @@
 
   {#if meta.rank && !analysis}
     {@render rankLevel()}
-  {/if}
-
-  {#if meta.normalization && !analysis}
-    {@render normalizationPicker()}
+  {:else if meta.abundance && analysis?.kind === 'taxa' && analysis.ranks.length > 1}
+    <div class="field">
+      <label for="rank-{block.id}">Rank level</label>
+      <select id="rank-{block.id}" class="select-field" value={store.blockInput(block).params.rankLevel ?? ''}
+        onchange={(e) => set({ rankLevel: e.currentTarget.value })}>
+        {#each analysis.ranks as rank}<option value={rank}>{rank || 'OTU / ASV'}</option>{/each}
+      </select>
+    </div>
   {/if}
 
   {#if meta.distance}
     <div class="field">
-      <label for="betaview-{block.id}">View</label>
+      <div class="name"><label for="betaview-{block.id}">View</label>{#if betaView === 'drivers'}<HelpTip about="View" text="The PERMANOVA table tests every metadata variable, so there is no grouping variable to pick." />{/if}</div>
       <select id="betaview-{block.id}" class="select-field"
         value={p.betaView ?? 'all'}
         onchange={(e) => set({ betaView: (e.target as HTMLSelectElement).value as BetaView })}>
@@ -512,9 +515,6 @@
         Draw 95% ellipses around groups{p.groupBy ? '' : ' (pick a “Group / color by” first)'}
       </label>
     </div>
-    {/if}
-    {#if betaView === 'drivers'}
-      <p class="hint sm:col-span-2">The PERMANOVA table tests every metadata variable, so there is no grouping variable to pick here.</p>
     {/if}
 
     {#if (p.betaView ?? 'all') === 'all'}
@@ -589,36 +589,18 @@
           onchange={(e) => set({ excludeAbsent: (e.target as HTMLInputElement).checked })} />
         Exclude absent taxa
       </label>
-      <label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant" for="da-{block.id}">
-        <input id="da-{block.id}" type="checkbox"
-          checked={p.diffAbundance ?? true}
-          onchange={(e) => set({ diffAbundance: (e.target as HTMLInputElement).checked })} />
-        Differential abundance test
-      </label>
     </div>
-    {#if (p.diffAbundance ?? true)}
-      <p class="hint sm:col-span-2">
-        {p.groupBy ? '' : 'Pick a “Group / color by” to enable. '}CLR transform, then Wilcoxon rank-sum (2 groups), Kruskal–Wallis (3+) or Spearman correlation (numeric variable), with Benjamini–Hochberg FDR across taxa. Not adjusted for other variables; use a Differential Abundance block for that.
-      </p>
-    {/if}
   {/if}
 
   {#if meta.metrics}
     <div class="field">
-      <label for="metric-{block.id}">Metric</label>
+      <div class="name"><label for="metric-{block.id}">Metric</label>{#if !isRawCounts}<HelpTip about="Metric" text="Chao1 needs read counts and is not available for relative abundances. Shannon and Simpson are calculated from proportions." />{/if}</div>
       <select id="metric-{block.id}" class="select-field"
         value={metricValue}
         onchange={(e) => set({ metrics: [(e.target as HTMLSelectElement).value as Metric] })}>
         {#each metricEntries as [key, label]}<option value={key}>{label}</option>{/each}
       </select>
     </div>
-  {/if}
-
-  {#if (meta.metrics || meta.normalization) && !meta.screen && !isRawCounts}
-    <p class="hint sm:col-span-2">
-      Relative-abundance data detected — rarefaction and Chao1 are unavailable (both require raw counts).
-      Shannon and Simpson are computed from proportions.
-    </p>
   {/if}
 
   {#if meta.focus}
@@ -807,6 +789,7 @@
 
 <style>
   .field { display: flex; flex-direction: column; gap: 0.35rem; }
+  .name { display: flex; align-items: center; gap: 0.35rem; }
   .field label, .field .label {
     font-size: 0.625rem;
     text-transform: uppercase;
@@ -840,6 +823,17 @@
   .tab-count {
     font-family: ui-monospace, monospace; font-size: 0.5625rem; line-height: 1; padding: 0.15rem 0.3rem; border-radius: 999px;
     background: color-mix(in srgb, var(--md-sys-color-primary) 18%, transparent); color: var(--md-sys-color-primary);
+  }
+  .rank-grid { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+  .field .rank-chip {
+    display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.25rem 0.6rem; border-radius: 999px; cursor: pointer;
+    font-size: 0.6875rem; font-weight: 400; text-transform: none; letter-spacing: normal;
+    border: 1px solid var(--md-sys-color-outline-variant);
+  }
+  .rank-chip input { accent-color: var(--md-sys-color-primary); }
+  .field .rank-chip.on {
+    color: var(--md-sys-color-primary); border-color: color-mix(in srgb, var(--md-sys-color-primary) 50%, transparent);
+    background: color-mix(in srgb, var(--md-sys-color-primary) 12%, transparent);
   }
   .look-actions { display: flex; justify-content: flex-end; gap: 1rem; }
   .col-link { font-size: 0.625rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--md-sys-color-primary); }

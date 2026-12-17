@@ -20,6 +20,12 @@ export interface PdfBlocks {
   busy: PlotBlock[];
 }
 
+/** An abundance plot whose test can run, but did not yet. */
+function testMissing(store: AppStore, b: PlotBlock): boolean {
+  const a = b.plotType === 'abundance-plot' ? store.taxaAnalysis(b) : null;
+  return !!a && !store.daRun(a) && store.canRunDifferentialAbundance(a);
+}
+
 export function pdfBlocks(store: AppStore): PdfBlocks {
   const out: PdfBlocks = { unloaded: [], notSetUp: [], busy: [] };
   for (const b of store.blocks) {
@@ -28,7 +34,7 @@ export function pdfBlocks(store: AppStore): PdfBlocks {
     else if (b.plotType === 'differential-abundance') {
       const a = store.taxaAnalysis(b);
       if (!store.daRun(a)) (store.canRunDifferentialAbundance(a) ? out.unloaded : out.notSetUp).push(b);
-    } else if (store.blockAwaitingRender(b)) out.unloaded.push(b);
+    } else if (store.blockAwaitingRender(b) || testMissing(store, b)) out.unloaded.push(b);
   }
   return out;
 }
@@ -59,10 +65,9 @@ class PdfJob {
       if (block?.kind === 'plot') {
         this.current = PLOT_META[block.plotType].label;
         try {
-          if (block.plotType === 'differential-abundance') {
-            const a = store.taxaAnalysis(block);
-            if (a && !store.blockIsRunning(id) && !store.daRun(a)) await store.runDifferentialAbundance(a);
-          } else if (store.blockAwaitingRender(block)) store.applyBlock(id);
+          if (block.plotType !== 'differential-abundance' && store.blockAwaitingRender(block)) store.applyBlock(id);
+          const a = store.taxaAnalysis(block);
+          if (a && !store.blockIsRunning(id) && !store.daRun(a)) await store.runDifferentialAbundance(a);
           await this.settled(store, id, stopped);
         } catch {
           if (!stopped()) this.failed++;

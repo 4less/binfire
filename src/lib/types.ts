@@ -306,13 +306,13 @@ interface AnalysisBase {
   name: string;
   sampleFilter: string | null;
   taxonFilter: string | null;
-  /** Metadata columns to adjust for. */
-  covariates: string[];
 }
 
 /** A comparison of samples, shown by Beta Diversity and Variable Screen blocks. */
 export interface CompareAnalysis extends AnalysisBase {
   kind: 'compare';
+  /** Metadata columns to adjust for. */
+  covariates: string[];
   rankLevel: RankLevel;
   distanceMetric: 'braycurtis' | 'jaccard' | 'aitchison';
   normalization: NormalizationMethod;
@@ -324,11 +324,13 @@ export interface CompareAnalysis extends AnalysisBase {
   minComplete: number;
 }
 
-/** A test of every taxon against one variable, shown by Differential Abundance blocks. Runs on request. */
+/** A test of every taxon against one variable, shown by Differential Abundance and Abundance Plot blocks. Runs on request. */
 export interface TaxaAnalysis extends AnalysisBase {
   kind: 'taxa';
   /** Metadata column the taxa are tested against. */
   variable: string | null;
+  /** Metadata columns to adjust for. */
+  covariates: string[];
   /** Ranks tested independently; an empty string is the leaf/OTU level. */
   ranks: string[];
   methods: DAMethod[];
@@ -336,8 +338,15 @@ export interface TaxaAnalysis extends AnalysisBase {
   minPrevalence: number;
 }
 
+/** Diversity within samples, shown by Alpha Diversity blocks, which pick the metric. */
+export interface AlphaAnalysis extends AnalysisBase {
+  kind: 'alpha';
+  rankLevel: RankLevel;
+  normalization: NormalizationMethod;
+}
+
 /** Statistics settings that blocks refer to by id (see analyses.ts). */
-export type Analysis = CompareAnalysis | TaxaAnalysis;
+export type Analysis = CompareAnalysis | TaxaAnalysis | AlphaAnalysis;
 
 export type BlockKind = 'text' | 'plot' | 'table';
 
@@ -441,8 +450,8 @@ export interface ColumnCombination {
 
 /** Per-block plot parameters. Only the keys relevant to `plotType` are used. */
 export interface PlotParams {
-  /** Id of the analysis that holds the statistics settings (beta diversity, variable screen, differential abundance). */
-  analysis?: string;
+  /** Id of the analysis that holds the statistics settings. Null for an abundance plot without a test. */
+  analysis?: string | null;
   /** Metadata column for grouping / coloring. */
   groupBy?: string | null;
   /** Taxonomic rank to aggregate to before computing. */
@@ -487,7 +496,7 @@ export interface PlotParams {
   logScale?: boolean;
   /** Abundance plot: drop samples where the taxon is absent (no pseudocount). */
   excludeAbsent?: boolean;
-  /** Abundance plot: annotate the taxon with a CLR + Wilcoxon/Kruskal-Wallis (BH-FDR) test. */
+  /** Abundance plot in reports from before version 3: whether it ran a test of its own. */
   diffAbundance?: boolean;
   /** Custom plot: chosen geom (ggplot-style). */
   geom?: Geom;

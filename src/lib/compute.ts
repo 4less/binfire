@@ -211,17 +211,8 @@ class ComputeService {
   }
 
   /** Run the differential-abundance methods off the main thread; one result per method. */
-  diff(viewSpec: ViewSpec, options: DAOptions, owner?: string): Promise<DifferentialAbundance[] | null> {
-    return this.cached(owner, 'diff', ['diff', viewSpec, options], async () => {
-      if (this.dataReady) await this.dataReady;
-      const res = await this.call<{ result: DifferentialAbundance[] | null; error?: string }>('slow', {
-        type: 'diff',
-        viewSpec,
-        options
-      });
-      if (res.error) throw new Error(res.error);
-      return res.result;
-    });
+  diff(viewSpec: ViewSpec, options: DAOptions): Promise<DifferentialAbundance[] | null> {
+    return this.ask('slow', { type: 'diff', viewSpec, options });
   }
 
   /**

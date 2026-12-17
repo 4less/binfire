@@ -20,6 +20,7 @@ import type {
   RankLevel,
   RunningTask,
   RankDAResult,
+  DifferentialAbundance,
   DifferentialAbundanceRun,
   ValueRecode,
   ColumnType,
@@ -27,13 +28,13 @@ import type {
   ReportSpacing,
   PdfOptions
 } from './types.js';
-import { ANALYSIS_KIND, analysisParams, describeSettings, describeTaxaAnalysis, migrateBlocks, newAnalysis, type AnalysisChanges } from './analyses.js';
+import { ANALYSIS_KIND, needsAnalysis, analysisParams, describeAlpha, describeSettings, describeTaxaAnalysis, migrateBlocks, newAnalysis, type AnalysisChanges } from './analyses.js';
 import { applyRecodes, recodeSourceValues } from './recode.js';
 import { applyColumnTypes, type ColumnInfo } from './columnTypes.js';
 
 import { collapseToLeafTaxa } from './computations.js';
-import { compute } from './compute.js';
-import { HEATMAP_MAX_SAMPLES } from './resultCache.js';
+import { compute, type ViewSpec } from './compute.js';
+import { HEATMAP_MAX_SAMPLES, type CacheEntry } from './resultCache.js';
 import { blockMethods } from './report/daMethods.js';
 import { DEFAULT_PDF_OPTIONS } from './report/exportPdf.js';
 import { packBundle, unpackBundle, type BundleStats } from './report/bundle.js';
@@ -57,7 +58,7 @@ function defaultPlotParams(plotType: PlotType): PlotParams {
   const base: PlotParams = { groupBy: null, sampleFilter: null, taxonFilter: null };
   switch (plotType) {
     case 'alpha-diversity':
-      return { ...base, rankLevel: null, normalization: 'rarefaction', metrics: ['shannon'] };
+      return { groupBy: null, metrics: ['shannon'] };
     case 'beta-diversity':
       return { groupBy: null, ordinationMethod: 'pcoa', nAxes: 3 };
     case 'taxonomic-barplot':
@@ -65,7 +66,7 @@ function defaultPlotParams(plotType: PlotType): PlotParams {
     case 'observed-taxa':
       return { ...base, rankLevel: null, chartStyle: 'bar', sortByGroup: false };
     case 'abundance-plot':
-      return { ...base, rankLevel: null, taxon: null, showViolin: false, logScale: false, excludeAbsent: false, diffAbundance: true };
+      return { ...base, rankLevel: null, taxon: null, showViolin: false, logScale: false, excludeAbsent: false, analysis: null };
     case 'differential-abundance':
       return { topN: 20 };
     case 'variable-screen':
@@ -178,7 +179,7 @@ export class AppStore {
     const { analysis: id, ...own } = block.params;
     const analysis = this.getAnalysis(id);
     // Only the settings count, not which analysis they come from.
-    const params = analysis ? { ...own, ...analysisParams(analysis, block.plotType) } : own;
+    const params = analysis ? { ...own, ...analysisParams(analysis, block.plotType, own.rankLevel) } : own;
     return {
       plotType: block.plotType,
       params,
@@ -361,7 +362,7 @@ export class AppStore {
       make({ id: uid(), kind: 'text', order: 0, style: 'heading', content: 'Analysis Report' } as TextBlock),
       make({ id: uid(), kind: 'plot', order: 1, plotType: 'observed-taxa', params: defaultPlotParams('observed-taxa'), autoApply: this.autoRenderDefault('observed-taxa') } as PlotBlock),
       make({ id: uid(), kind: 'plot', order: 2, plotType: 'taxonomic-barplot', params: defaultPlotParams('taxonomic-barplot'), autoApply: this.autoRenderDefault('taxonomic-barplot') } as PlotBlock),
-      make({ id: uid(), kind: 'plot', order: 3, plotType: 'alpha-diversity', params: defaultPlotParams('alpha-diversity'), autoApply: this.autoRenderDefault('alpha-diversity') } as PlotBlock),
+      make({ id: uid(), kind: 'plot', order: 3, plotType: 'alpha-diversity', params: { ...defaultPlotParams('alpha-diversity'), analysis: this.analysisForNewBlock('alpha-diversity') }, autoApply: this.autoRenderDefault('alpha-diversity') } as PlotBlock),
       make({ id: uid(), kind: 'plot', order: 4, plotType: 'beta-diversity', params: { ...defaultPlotParams('beta-diversity'), analysis: this.analysisForNewBlock('beta-diversity') }, autoApply: this.autoRenderDefault('beta-diversity') } as PlotBlock)
     ];
     return blocks;
@@ -392,7 +393,7 @@ export class AppStore {
       kind: 'plot',
       order: 0,
       plotType,
-      params: { ...defaultPlotParams(plotType), ...(ANALYSIS_KIND[plotType] ? { analysis: this.analysisForNewBlock(plotType, index) } : {}) },
+      params: { ...defaultPlotParams(plotType), ...(needsAnalysis(plotType) ? { analysis: this.analysisForNewBlock(plotType, index) } : {}) },
       autoApply: this.autoRenderDefault(plotType)
     };
     this.insertBlock(block, index);
@@ -594,6 +595,7 @@ export class AppStore {
 
   describeAnalysis(a: Analysis): string {
     const sampleFilter = this.getSampleFilter(a.sampleFilter), taxonFilter = this.getTaxonFilter(a.taxonFilter);
+    if (a.kind === 'alpha') return describeAlpha(a, sampleFilter, taxonFilter, this.isRawCounts);
     return a.kind === 'taxa' ? describeTaxaAnalysis(a, sampleFilter, taxonFilter) : describeSettings(a, sampleFilter, taxonFilter);
   }
 
@@ -611,7 +613,7 @@ export class AppStore {
     const kind = ANALYSIS_KIND[plotType]!;
     const fitting = this.analysesOf(kind).map(a => a.id);
     const above = this.blocks.slice(0, index).findLast(b => b.kind === 'plot' && fitting.includes(b.params.analysis ?? ''));
-    const existing = above?.kind === 'plot' ? above.params.analysis : fitting[0];
+    const existing = (above?.kind === 'plot' && above.params.analysis) || fitting[0];
     return existing ?? this.addAnalysis(kind, plotType === 'variable-screen' && this.taxonomyRanks.includes('Genus') ? { rankLevel: 'Genus' } : {}).id;
   }
 
@@ -661,6 +663,21 @@ export class AppStore {
       if (a?.kind === 'taxa' && (!runs[a.id] || run.inputKey === this.daComputeKey(a))) runs[a.id] = run;
     }
     this.daResults = runs;
+  }
+
+  /** The tests abundance plots ran themselves in older reports, as runs of the analyses that replaced them. */
+  private adoptPlotTests(results: CacheEntry[]) {
+    for (const { owner, slot, key, value } of results) {
+      const block = this.blocks.find(b => b.id === owner);
+      const a = slot === 'diff' && block?.kind === 'plot' ? this.taxaAnalysis(block) : null;
+      if (!a || !value || this.daResults[a.id]) continue;
+      const [, view, options] = JSON.parse(key) as [string, ViewSpec, DAOptions];
+      const rank = a.ranks[0] ?? '';
+      const current = { sampleFilter: this.getSampleFilter(a.sampleFilter), taxonFilter: this.getTaxonFilter(a.taxonFilter), rankLevel: rank || null };
+      if (options.groupBy !== a.variable || a.ranks.length > 1 || JSON.stringify(view) !== JSON.stringify(current)) continue;
+      const ranks = [{ rank: view.rankLevel, rankLabel: rank || 'OTU / ASV', results: value as DifferentialAbundance[] }];
+      this.daResults = { ...this.daResults, [a.id]: { ...options, ranks, computedAt: Date.now(), inputKey: this.daComputeKey(a) } };
+    }
   }
 
   // ─── Filter CRUD ──────────────────────────────────────────────────────────
@@ -834,10 +851,11 @@ export class AppStore {
     this.setData(data, fileName ?? 'shared-bundle');
     if (stats) {
       // Before any block renders: their first requests are then answered from these results.
-      compute.importResults(stats.results);
+      compute.importResults(stats.results.filter(r => r.slot !== 'diff'));
       this.appliedInputs = stats.appliedInputs;
       for (const id of current) this.applyBlock(id);
       this.adoptRuns(stats.daResults);
+      this.adoptPlotTests(stats.results);
       this.statusMessage += ' · saved statistics restored';
     }
   }

@@ -1,5 +1,6 @@
 <script lang="ts">
   /** Layout options for the PDF export. Choices are kept in the report. */
+  import HelpTip from './HelpTip.svelte';
   import { onMount } from 'svelte';
   import type { PdfOptions } from '$lib/types.js';
   import { DEFAULT_PDF_OPTIONS, PAPER_SIZES, hasMarginText } from './exportPdf.js';
@@ -112,7 +113,7 @@
     </fieldset>
 
     <fieldset>
-      <legend>Layout</legend>
+      <legend>Layout <HelpTip about="Layout" text={LAYOUT_HINTS[options.layout]} /></legend>
       <label class="field">
         <span>Arrangement</span>
         <select class="select-field" value={options.layout} onchange={(e) => set({ layout: e.currentTarget.value as PdfOptions['layout'] })}>
@@ -129,15 +130,13 @@
           <option value="roomy">Roomy</option>
         </select>
       </label>
-      <p class="hint">{LAYOUT_HINTS[options.layout]}</p>
     </fieldset>
 
     <fieldset class="three">
-      <legend>Sizes</legend>
+      <legend>Sizes <HelpTip about="Sizes" text="Tables wider than the page are shrunk to fit. Plots never get taller than a page." /></legend>
       {@render number('textScale', 'Text and tables', '%', 5)}
       {@render number('chartTextScale', 'Text in plots', '%', 5)}
       {@render number('chartHeight', 'Plot height', '%', 5)}
-      <p class="hint">Tables wider than the page are shrunk to fit. Plots never get taller than a page.</p>
     </fieldset>
 
     <fieldset>

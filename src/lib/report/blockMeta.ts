@@ -9,7 +9,6 @@ export interface PlotTypeMeta {
   /** Param panel features this plot type exposes. */
   rank: boolean;
   groupBy: boolean;
-  normalization: boolean;
   metrics: boolean;
   distance: boolean;
   topN: boolean;
@@ -37,70 +36,70 @@ export const PLOT_TYPES: PlotTypeMeta[] = [
     label: 'Sequencing Depth',
     icon: 'bar_chart',
     desc: 'Total reads per sample, from the counts or a metadata column.',
-    rank: false, groupBy: false, normalization: false, metrics: false, distance: false, topN: false, focus: false, facet: true
+    rank: false, groupBy: false, metrics: false, distance: false, topN: false, focus: false, facet: true
   },
   {
     type: 'observed-taxa',
     label: 'Observed Taxa',
     icon: 'insights',
     desc: 'Number of taxa with at least one read per sample.',
-    rank: true, groupBy: true, normalization: false, metrics: false, distance: false, topN: false, focus: false, chartStyle: true, facet: true
+    rank: true, groupBy: true, metrics: false, distance: false, topN: false, focus: false, chartStyle: true, facet: true
   },
   {
     type: 'taxonomic-barplot',
     label: 'Taxonomic Composition',
     icon: 'stacked_bar_chart',
     desc: 'Stacked relative-abundance bars at a chosen rank.',
-    rank: true, groupBy: true, normalization: false, metrics: false, distance: false, topN: true, focus: true, facet: true
+    rank: true, groupBy: true, metrics: false, distance: false, topN: true, focus: true, facet: true
   },
   {
     type: 'alpha-diversity',
     label: 'Alpha Diversity',
     icon: 'query_stats',
     desc: 'Within-sample diversity metrics, optionally grouped.',
-    rank: true, groupBy: true, normalization: true, metrics: true, distance: false, topN: false, focus: false, facet: true
+    rank: true, groupBy: true, metrics: true, distance: false, topN: false, focus: false, facet: true
   },
   {
     type: 'beta-diversity',
     label: 'Beta Diversity',
     icon: 'scatter_plot',
     desc: 'Differences between samples: PCoA, PERMANOVA and SIMPER.',
-    rank: true, groupBy: true, normalization: false, metrics: false, distance: true, topN: false, focus: false, facet: true
+    rank: true, groupBy: true, metrics: false, distance: true, topN: false, focus: false, facet: true
   },
   {
     type: 'abundance-plot',
     label: 'Abundance Plot',
     icon: 'candlestick_chart',
     desc: 'Abundance of a single taxon across groups, or against a numeric variable.',
-    rank: true, groupBy: true, normalization: false, metrics: false, distance: false, topN: false, focus: false, abundance: true, facet: true
+    rank: true, groupBy: true, metrics: false, distance: false, topN: false, focus: false, abundance: true, facet: true
   },
   {
     type: 'differential-abundance',
     label: 'Differential Abundance',
     icon: 'science',
     desc: 'Test every taxon against a variable at one or more ranks with several methods side by side, optionally adjusted for other variables.',
-    rank: false, groupBy: false, normalization: false, metrics: false, distance: false, topN: false, focus: false, da: true
+    rank: false, groupBy: false, metrics: false, distance: false, topN: false, focus: false, da: true
   },
   {
     type: 'variable-screen',
     label: 'Variable Screen',
     icon: 'checklist',
     desc: 'Which metadata variables relate to composition: variance explained, independent variables, and number of associated taxa.',
-    rank: true, groupBy: false, normalization: false, metrics: false, distance: false, topN: false, focus: false, screen: true
+    rank: true, groupBy: false, metrics: false, distance: false, topN: false, focus: false, screen: true
   },
   {
     type: 'custom',
     label: 'Custom Plot',
     icon: 'tune',
     desc: 'Build a plot from metadata, diversity and taxon abundances, e.g. a scatter plot of a taxon against a numeric variable (ggplot-style).',
-    rank: false, groupBy: false, normalization: false, metrics: false, distance: false, topN: false, focus: false, custom: true
+    rank: false, groupBy: false, metrics: false, distance: false, topN: false, focus: false, custom: true
   },
   {
     type: 'data-table',
     label: 'Data Table',
     icon: 'table_rows',
     desc: 'Tabulate the dataset per sample: pick columns, filter and sort rows, select and export.',
-    rank: false, groupBy: false, normalization: false, metrics: false, distance: false, topN: false, focus: false, dataTable: true
+    rank: false, groupBy: false, metrics: false, distance: false, topN: false, focus: false, dataTable: true
   }
 ];
 
