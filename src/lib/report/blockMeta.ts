@@ -36,7 +36,7 @@ export const PLOT_TYPES: PlotTypeMeta[] = [
     type: 'sequencing-depth',
     label: 'Sequencing Depth',
     icon: 'bar_chart',
-    desc: 'Total reads per sample (raw-count data only).',
+    desc: 'Total reads per sample, from the counts or a metadata column.',
     rank: false, groupBy: false, normalization: false, metrics: false, distance: false, topN: false, focus: false, facet: true
   },
   {
@@ -112,13 +112,20 @@ export const NORMALIZATION_LABELS: Record<string, string> = {
   none: 'None (raw counts)',
   rarefaction: 'Rarefaction',
   relative: 'Relative Abundance',
-  clr: 'CLR (Aitchison)'
+  clr: 'CLR'
 };
 
 export const DISTANCE_LABELS: Record<string, string> = {
   braycurtis: 'Bray-Curtis',
   jaccard: 'Jaccard (binary)',
   aitchison: 'Aitchison (CLR)'
+};
+
+/** What each distance compares. Shown under the picker. */
+export const DISTANCE_HINTS: Record<string, string> = {
+  braycurtis: 'Compares how much there is of each taxon. Abundant taxa count most.',
+  jaccard: 'Compares only which taxa are present. Rare taxa count as much as common ones.',
+  aitchison: 'Compares ratios between taxa. Large relative changes count most, also in less abundant taxa.'
 };
 
 /** Labels for the beta-diversity sub-plots (the "pull apart" views). */
@@ -142,8 +149,6 @@ export const ALPHA_METRIC_LABELS: Record<string, string> = {
 /** What each normalization does to the alpha-diversity metrics. Shown under the picker. */
 export const ALPHA_NORMALIZATION_EFFECTS: Record<string, string> = {
   none: 'Metrics are computed on the values exactly as loaded.',
-  relative:
-    'Samples are scaled to proportions. Shannon and Simpson are scale-invariant, so they are identical to “None”, and Observed richness is unchanged. (Chao1 needs raw integer counts.)',
   rarefaction:
     'Each sample is randomly subsampled to the smallest library size to equalize sequencing depth. Affects every metric — most strongly Observed richness and Chao1; Shannon and Simpson shift as rare taxa drop out.'
 };

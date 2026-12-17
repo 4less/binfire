@@ -4,7 +4,6 @@
   import PlotlyChart from './PlotlyChart.svelte';
   import TableView, { type TableColumn } from '../report/TableView.svelte';
   import { MISSING_LABEL } from '../metadata.js';
-  import { effectiveNormalization } from '../computations.js';
   import { facetChart } from '../report/facets.js';
   import { facetFieldsOf } from '../report/customPlot.js';
   import { HEATMAP_MAX_SAMPLES } from '../resultCache.js';
@@ -36,8 +35,10 @@
 
   const pcoaResult = $derived<PCoAResult>(ordination?.pcoaResult ?? { coordinates: new Float64Array(0), nSamples: 0, nAxes: 0, varianceExplained: [] });
   const distanceMatrix = $derived<DistanceMatrix>(ordination?.distanceMatrix ?? { sampleNames: [], values: new Float64Array(0), n: 0 });
+  const adjusted = $derived(pcoaResult.adjusted ?? null);
+  /** Position in the view of the i-th sample of the PCoA; an adjusted PCoA can leave samples out. */
+  const viewIndex = (i: number) => adjusted?.samples[i] ?? i;
   const distanceName = $derived({ braycurtis: 'Bray-Curtis', jaccard: 'Jaccard', aitchison: 'Aitchison' }[params.distanceMetric]);
-  const normalization = $derived(effectiveNormalization(params.distanceMetric, params.normalization));
 
   // ─── Metadata drivers (PERMANOVA) ─────────────────────────────────────────
   const driverRows = $derived(permanova?.rows ?? []);
@@ -212,12 +213,12 @@
     ? [...new Set(distanceMatrix.sampleNames.map((_, i) => groupLabel(phyloseqData.sampleData[i]?.[params.colorBy!])))]
     : []);
 
-  /** The ordination of some samples, given by their positions. */
+  /** The ordination of some samples, given by their positions in it. */
   function pcoaTracesOf(samples: number[]): Data[] {
     if (samples.length === 0) return [];
     const n = samples.length;
     const k = pcoaResult.nAxes;
-    const names = samples.map(s => distanceMatrix.sampleNames[s]);
+    const names = samples.map(s => distanceMatrix.sampleNames[viewIndex(s)]);
 
     // Extract coordinates
     const x = new Array(n).fill(0);
@@ -231,7 +232,7 @@
     if (colorBy && phyloseqData) {
       const groups = new Map<string, { x: number[]; y: number[]; names: string[] }>();
       for (let i = 0; i < n; i++) {
-        const group = groupLabel(phyloseqData.sampleData[samples[i]]?.[colorBy]);
+        const group = groupLabel(phyloseqData.sampleData[viewIndex(samples[i])]?.[colorBy]);
         if (!groups.has(group)) groups.set(group, { x: [], y: [], names: [] });
         const g = groups.get(group)!;
         g.x.push(x[i]);
@@ -300,9 +301,11 @@
 
   const ve = $derived(pcoaResult?.varianceExplained ?? []);
 
+  const shareOf = $derived(adjusted ? '% of remaining var.' : '% var. explained');
+
   const pcoaLayout = $derived(themedLayout({
     xaxis: {
-      title: { text: `PCo1 (${ve[0] !== undefined ? (ve[0] * 100).toFixed(1) : '?'}% var. explained)` },
+      title: { text: `PCo1 (${ve[0] !== undefined ? (ve[0] * 100).toFixed(1) : '?'}${shareOf})` },
       ...(pointFrame ? { range: pointFrame.x, autorange: false } : {}),
       zeroline: true,
       zerolinecolor: COLORS.outlineVariant,
@@ -313,7 +316,7 @@
       tickfont: { color: COLORS.onSurfaceVariant, size: 11 }
     },
     yaxis: {
-      title: { text: `PCo2 (${ve[1] !== undefined ? (ve[1] * 100).toFixed(1) : '?'}% var. explained)` },
+      title: { text: `PCo2 (${ve[1] !== undefined ? (ve[1] * 100).toFixed(1) : '?'}${shareOf})` },
       ...(pointFrame ? { range: pointFrame.y, autorange: false } : {}),
       zeroline: true,
       zerolinecolor: COLORS.outlineVariant,
@@ -330,7 +333,7 @@
   const pcoaChart = $derived.by(() => {
     const facets = facetFieldsOf(phyloseqData, facetBy);
     const rows = Array.from({ length: pcoaResult?.nSamples ?? 0 }, (_, i) => ({
-      ...Object.fromEntries(facets.map(f => [f.key, phyloseqData.sampleData[i]?.[f.key] ?? null])), __index: i
+      ...Object.fromEntries(facets.map(f => [f.key, phyloseqData.sampleData[viewIndex(i)]?.[f.key] ?? null])), __index: i
     }));
     return facetChart({ data: pcoaTracesOf(rows.map(r => r.__index)), layout: pcoaLayout }, rows, facets, part => ({ data: pcoaTracesOf(part.map(r => r.__index)) }));
   });
@@ -340,13 +343,13 @@
     if (!pcoaResult || pcoaResult.nAxes < 3 || pcoaResult.nSamples < 4) return [];
     const n = pcoaResult.nSamples;
     const k = pcoaResult.nAxes;
-    const names = distanceMatrix.sampleNames;
+    const names = Array.from({ length: n }, (_, i) => distanceMatrix.sampleNames[viewIndex(i)]);
 
     const colorBy = params.colorBy;
     if (colorBy && phyloseqData) {
       const groups = new Map<string, { x: number[]; y: number[]; z: number[]; names: string[] }>();
       for (let i = 0; i < n; i++) {
-        const group = groupLabel(phyloseqData.sampleData[i]?.[colorBy]);
+        const group = groupLabel(phyloseqData.sampleData[viewIndex(i)]?.[colorBy]);
         if (!groups.has(group)) groups.set(group, { x: [], y: [], z: [], names: [] });
         const g = groups.get(group)!;
         g.x.push(pcoaResult.coordinates[i * k + 0]);
@@ -354,14 +357,14 @@
         g.z.push(pcoaResult.coordinates[i * k + 2]);
         g.names.push(names[i]);
       }
-      return Array.from(groups.entries()).map(([group, d], i) => ({
+      return Array.from(groups.entries()).map(([group, d]) => ({
         type: 'scatter3d' as const,
         mode: 'markers' as const,
         name: group,
         x: d.x, y: d.y, z: d.z,
         text: d.names,
         marker: {
-          color: CATEGORICAL_PALETTE[i % CATEGORICAL_PALETTE.length],
+          color: CATEGORICAL_PALETTE[colorGroups.indexOf(group) % CATEGORICAL_PALETTE.length],
           size: 6, opacity: 0.85
         },
         hovertemplate: `<b>%{text}</b><extra></extra>`
@@ -546,6 +549,17 @@
   }));
 </script>
 
+<!-- Says what was removed, next to every plot drawn from the adjusted PCoA. -->
+{#snippet adjustedNote()}
+  {#if adjusted}
+    <p class="text-[11px] text-on-surface mb-3" data-testid="pcoa-adjusted">
+      <strong>Adjusted for {adjusted.covariates.join(', ')}:</strong> their effect, {(adjusted.removed * 100).toFixed(1)}% of the variation, was removed. Percentages refer to what is left.
+      {#if adjusted.samples.length < distanceMatrix.n}{distanceMatrix.n - adjusted.samples.length} of {distanceMatrix.n} samples are left out because they have no value for {adjusted.covariates.length > 1 ? 'one of them' : 'it'}.{/if}
+      {#if params.colorBy && adjusted.covariates.includes(params.colorBy)}The points are colored by a variable that was removed, so its groups share the same center.{/if}
+    </p>
+  {/if}
+{/snippet}
+
 <div class="space-y-8">
   <!-- PCoA 2D -->
   {#if show('ordination')}
@@ -557,6 +571,7 @@
         {params.colorBy ? `Points colored by ${params.colorBy}.` : 'Upload sample metadata to color by groups.'}
         {#if ellipses && params.colorBy}Ellipses mark the 95% region of each group (groups of fewer than 3 samples get none); the frame stays fitted to the points.{/if}
       </p>
+      {@render adjustedNote()}
       <PlotlyChart data={pcoaChart.data} layout={pcoaChart.layout} height={pcoaChart.height ?? 340} class="w-full" />
       {#if pcoaChart.note || pcoaChart.height}
         <p class="text-[11px] text-on-surface-variant mt-1 italic">{pcoaChart.note ?? 'One PCoA of all samples; each panel shows its own part of it.'}</p>
@@ -584,7 +599,7 @@
         emphasize={(r) => r.qValue < 0.05} highlight={(r) => params.colorBy === r.variable}
         emptyText="No variable matches the current filters." />
       <p class="text-[10px] text-on-surface-variant mt-2 italic leading-snug">
-        Distances: {params.distanceMetric === 'aitchison' ? 'Aitchison (Euclidean on CLR values)' : `${params.distanceMetric === 'jaccard' ? 'Jaccard' : 'Bray-Curtis'}, normalization: ${normalization}`}.
+        Distances: {params.distanceMetric === 'aitchison' ? 'Aitchison (Euclidean on CLR values, zeros replaced by half the smallest value detected)' : `${params.distanceMetric === 'jaccard' ? 'Jaccard' : 'Bray-Curtis'}, normalization: ${params.normalization === 'rarefaction' ? 'rarefaction' : 'relative abundance'}`}.
         {#if permanova.covariates?.length}
           Each variable is fitted after {permanova.covariates.join(', ')} (equivalent to <code>adonis2(dist ~ {permanova.covariates.join(' + ')} + variable)</code>),
           so R² is what it explains on top of them. An adjustment variable is itself tested after the remaining ones. Only samples with all values are used.
@@ -660,6 +675,7 @@
     <div>
       <h4 class="text-xs font-bold uppercase tracking-widest text-on-surface-variant mb-1">PCoA 3D View</h4>
       <p class="text-[11px] text-on-surface-variant mb-3 italic">Interactive 3D view — drag to rotate, scroll to zoom.</p>
+      {@render adjustedNote()}
       <PlotlyChart data={pcoa3DTraces} layout={pcoa3DLayout} height={380} class="w-full" />
     </div>
   {:else if betaView === 'ordination3d'}
@@ -675,6 +691,7 @@
       <p class="text-[11px] text-on-surface-variant mb-3 italic">
         Variance explained by each principal coordinate. Look for the "elbow" to determine how many axes capture meaningful structure.
       </p>
+      {@render adjustedNote()}
       <PlotlyChart data={screeData} layout={screeLayout} height={220} class="w-full" />
     </div>
   {/if}
@@ -685,7 +702,7 @@
       <div>
         <h4 class="text-xs font-bold uppercase tracking-widest text-on-surface-variant mb-1">Sample Distance Heatmap</h4>
         <p class="text-[11px] text-on-surface-variant mb-3 italic">
-          Pairwise {params.distanceMetric} distances. Dark = similar; light = dissimilar.
+          Pairwise {params.distanceMetric} distances{adjusted ? ' (not adjusted)' : ''}. Dark = similar; light = dissimilar.
         </p>
         <PlotlyChart data={heatmapData} layout={heatmapLayout} height={Math.min(500, distanceMatrix.n * 12 + 160)} class="w-full" />
       </div>

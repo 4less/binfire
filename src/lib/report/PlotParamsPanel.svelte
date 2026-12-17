@@ -1,9 +1,10 @@
 <script lang="ts">
-  import type { PlotBlock, NormalizationMethod, RankLevel, Geom, PlotAes, AxisTransform, LegendPos, ModebarPos, BetaView, PlotStyle, TaxonScale } from '$lib/types.js';
+  import type { PlotBlock, NormalizationMethod, RankLevel, Geom, PlotAes, AxisTransform, BarStat, BarPosition, BarOrder, LegendPos, ModebarPos, BetaView, PlotStyle, TaxonScale } from '$lib/types.js';
   import { PALETTES } from '$lib/plotTheme.js';
   import type { AppStore } from '$lib/store.svelte.js';
-  import { PLOT_META, NORMALIZATION_LABELS, DISTANCE_LABELS, ALPHA_METRIC_LABELS, ALPHA_NORMALIZATION_EFFECTS, BETA_VIEW_LABELS } from './blockMeta.js';
-  import { featureFields, combinedFields, combinedNames, COMBINED_VALUE, COMBINED_LABEL, taxonFields, taxonOf, taxonKey, GEOM_AES, GEOM_LABELS, type FieldType } from './customPlot.js';
+  import { alphaNormalizations, distanceNormalizations, validNormalization } from '$lib/computations.js';
+  import { PLOT_META, NORMALIZATION_LABELS, DISTANCE_LABELS, DISTANCE_HINTS, ALPHA_METRIC_LABELS, ALPHA_NORMALIZATION_EFFECTS, BETA_VIEW_LABELS } from './blockMeta.js';
+  import { featureFields, SAMPLE_FIELD, SAMPLE_GEOMS, barsStack, combinedFields, combinedNames, COMBINED_VALUE, COMBINED_LABEL, taxonFields, taxonOf, taxonKey, GEOM_AES, GEOM_LABELS, type FieldType } from './customPlot.js';
   import TaxonMultiSelect from './TaxonMultiSelect.svelte';
   import SearchSelect from './SearchSelect.svelte';
   import { DA_METHODS, DA_METHOD_KEYS, blockMethods } from './daMethods.js';
@@ -45,25 +46,9 @@
   const isRawCounts = $derived(store.isRawCounts);
   const isAlpha = $derived(block.plotType === 'alpha-diversity');
 
-  // Normalization options:
-  //  - rarefaction needs raw counts (hidden for relative-abundance input)
-  //  - CLR is a compositional *distance* transform; it degenerates the alpha
-  //    metrics (zeroes Shannon/Simpson), so it's not offered for alpha diversity
-  //  - the "None" label should reflect what "no transform" actually leaves behind
-  const normEntries = $derived(
-    Object.entries(NORMALIZATION_LABELS)
-      .filter(([k]) => isRawCounts || k !== 'rarefaction')
-      .filter(([k]) => !isAlpha || k !== 'clr')
-      .map(([k, label]) =>
-        [k, k === 'none' ? (isRawCounts ? 'None (raw counts)' : 'None (relative abundance)') : label] as [string, string]
-      )
-  );
-  const normValue = $derived((() => {
-    let v = p.normalization ?? 'none';
-    if (!isRawCounts && v === 'rarefaction') v = 'none';
-    if (isAlpha && v === 'clr') v = 'none';
-    return v;
-  })());
+  /** Only normalizations that are valid for the metric and the dataset. */
+  const normChoices = $derived(isAlpha ? alphaNormalizations(isRawCounts) : distanceNormalizations(p.distanceMetric ?? 'braycurtis', isRawCounts));
+  const normValue = $derived(validNormalization(normChoices, p.normalization));
   const metricEntries = $derived(
     Object.entries(ALPHA_METRIC_LABELS).filter(([k]) => isRawCounts || k !== 'chao1')
   );
@@ -82,13 +67,18 @@
   function allowedTypes(a: AesKey): FieldType[] | undefined {
     if (a === 'size') return ['numeric'];
     if (a === 'shape' || a === 'fill' || a === 'group') return ['categorical'];
-    if (a === 'y' && (geom === 'boxplot' || geom === 'violin')) return ['numeric'];
+    if (a === 'y' && (geom === 'boxplot' || geom === 'violin' || geom === 'col')) return ['numeric'];
     if (a === 'x' && geom === 'density') return ['numeric'];
     return undefined;
   }
   function fieldsFor(a: AesKey) {
+    if (a === 'x' && SAMPLE_GEOMS.includes(geom)) return [SAMPLE_FIELD, ...plotFields];
     const allow = allowedTypes(a);
     return allow ? plotFields.filter(f => allow.includes(f.type)) : plotFields;
+  }
+
+  function setGeom(next: Geom) {
+    set({ geom: next, ...(aes.x === SAMPLE_FIELD.key && !SAMPLE_GEOMS.includes(next) ? { aes: { ...aes, x: null } } : {}) });
   }
 
   // Taxa become mappable variables once picked.
@@ -121,7 +111,8 @@
     if (has && !had) {
       const axis = geom === 'density' ? 'x' : 'y';
       if (!next[axis] || columns.includes(next[axis]!)) next[axis] = COMBINED_VALUE;
-      if (!next.color) next.color = COMBINED_LABEL;
+      const group = GEOM_AES[geom].includes('color') ? 'color' : 'fill';
+      if (!next[group]) next[group] = COMBINED_LABEL;
     } else if (had && !has) {
       for (const a of Object.keys(next) as AesKey[]) if (next[a] === COMBINED_VALUE || next[a] === COMBINED_LABEL) next[a] = null;
       facetBy = facetBy?.filter(k => k !== COMBINED_LABEL);
@@ -165,6 +156,12 @@
     set({ style: undefined, modebarPos: undefined, ...(meta.custom ? {} : { legendPos: undefined }) });
   }
 
+  function setCovariates(covariates: string[]) {
+    // Where only the PCoA is shown, picking the first variable can only be meant for it.
+    const pcoaOnly = meta.distance && betaView !== 'all' && betaView !== 'drivers';
+    set({ covariates, ...(pcoaOnly && !p.covariates?.length ? { adjustPcoa: true } : {}) });
+  }
+
   function setAes(a: AesKey, value: string | null) {
     set({ aes: { ...aes, [a]: value } });
   }
@@ -185,14 +182,25 @@
 
 {#snippet adjustFor()}
     <div class="field">
-      <span class="label">{meta.da || meta.screen ? 'Adjust for' : 'Adjust PERMANOVA for'}</span>
+      <span class="label">Adjust for</span>
       <TaxonMultiSelect noun="variables" options={store.metadataColumns.filter(c => !meta.da || c !== p.groupBy)}
-        selected={(p.covariates ?? []).filter(c => !meta.da || c !== p.groupBy)} onChange={(v) => set({ covariates: v })}
+        selected={(p.covariates ?? []).filter(c => !meta.da || c !== p.groupBy)} onChange={setCovariates}
         placeholder="Nothing (unadjusted)" />
       <p class="hint">
         Accounts for other variables, e.g. age, BMI or batch. Numeric ones count as a steady trend. Samples without a value for them are left out.
         {meta.da ? '' : 'With many samples this takes longer.'}
       </p>
+      {#if meta.distance && betaView !== 'drivers'}
+        <label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant mt-2" for="adjpcoa-{block.id}">
+          <input id="adjpcoa-{block.id}" type="checkbox" checked={p.adjustPcoa ?? false} disabled={!p.covariates?.length}
+            onchange={(e) => set({ adjustPcoa: e.currentTarget.checked })} />
+          Also remove their effect from the PCoA
+        </label>
+        <p class="hint">
+          Shows how samples group apart from these variables. Signals that overlap with them get weaker too.
+          {betaView === 'all' ? 'Without this, only the PERMANOVA table is adjusted.' : ''}
+        </p>
+      {/if}
     </div>
 {/snippet}
 
@@ -208,33 +216,32 @@
     </div>
 {/snippet}
 
+<!-- Left out when the data and the distance leave no choice. -->
 {#snippet normalizationPicker()}
-    <div class="field">
-      <label for="norm-{block.id}">Normalization</label>
-      <select id="norm-{block.id}" class="select-field"
-        value={normValue}
-        onchange={(e) => set({ normalization: (e.target as HTMLSelectElement).value as NormalizationMethod })}>
-        {#each normEntries as [key, label]}<option value={key}>{label}</option>{/each}
-      </select>
-    </div>
-    {#if (meta.distance || meta.screen) && p.distanceMetric === 'aitchison'}
-      <p class="hint sm:col-span-2">Aitchison distances always use CLR values, whatever is chosen here.</p>
-    {:else if (meta.distance || meta.screen) && normValue === 'clr'}
-      <p class="hint sm:col-span-2">CLR values can be negative, which {DISTANCE_LABELS[p.distanceMetric ?? 'braycurtis']} cannot handle, so the values are used as loaded. For CLR, choose the Aitchison distance.</p>
-    {/if}
-    {#if isAlpha && ALPHA_NORMALIZATION_EFFECTS[normValue]}
-      <p class="hint sm:col-span-2">{ALPHA_NORMALIZATION_EFFECTS[normValue]}</p>
+    {#if normChoices.length > 1}
+      <div class="field">
+        <label for="norm-{block.id}">Normalization</label>
+        <select id="norm-{block.id}" class="select-field"
+          value={normValue}
+          onchange={(e) => set({ normalization: e.currentTarget.value as NormalizationMethod })}>
+          {#each normChoices as key}<option value={key}>{NORMALIZATION_LABELS[key]}</option>{/each}
+        </select>
+        {#if isAlpha && ALPHA_NORMALIZATION_EFFECTS[normValue]}<p class="hint">{ALPHA_NORMALIZATION_EFFECTS[normValue]}</p>{/if}
+      </div>
     {/if}
 {/snippet}
 
 {#snippet distancePicker()}
+    {@const metric = p.distanceMetric ?? 'braycurtis'}
     <div class="field">
       <label for="dist-{block.id}">Distance metric</label>
       <select id="dist-{block.id}" class="select-field"
-        value={p.distanceMetric ?? 'braycurtis'}
-        onchange={(e) => set({ distanceMetric: (e.target as HTMLSelectElement).value as 'braycurtis' | 'jaccard' | 'aitchison' })}>
+        value={metric}
+        onchange={(e) => set({ distanceMetric: e.currentTarget.value as 'braycurtis' | 'jaccard' | 'aitchison' })}>
         {#each Object.entries(DISTANCE_LABELS) as [key, label]}<option value={key}>{label}</option>{/each}
       </select>
+      <p class="hint">{DISTANCE_HINTS[metric]}
+        {normChoices.length > 1 ? '' : metric === 'aitchison' ? 'Includes its own normalization (CLR).' : isRawCounts ? 'Samples are rarefied, so that sequencing depth does not decide what is present.' : 'Uses relative abundances.'}</p>
     </div>
 {/snippet}
 
@@ -340,6 +347,16 @@
     </div>
   {/if}
 
+  {#if block.plotType === 'sequencing-depth'}
+    <div class="field sm:col-span-2" data-testid="reads-column">
+      <label for="reads-{block.id}">Total reads from</label>
+      <SearchSelect id="reads-{block.id}" value={p.readsColumn} onChange={(v) => set({ readsColumn: v || null })}
+        options={store.metadataColumns.filter(c => customFields.some(f => f.key === c && f.type === 'numeric'))} clearable
+        placeholder={isRawCounts ? 'Abundance table (sum per sample)' : 'Pick a metadata column'} />
+      <p class="hint">A numeric metadata column with the number of reads per sample, e.g. from the sequencing run or before filtering.{isRawCounts ? '' : ' This dataset holds relative abundances, so binfire cannot calculate reads from it.'}</p>
+    </div>
+  {/if}
+
   {#if meta.facet && facetOptions.length > 0 && (!meta.distance || betaView === 'all' || betaView === 'ordination')}
     {@render facetPicker()}
   {/if}
@@ -349,7 +366,7 @@
       <label for="geom-{block.id}">Geom</label>
       <select id="geom-{block.id}" class="select-field"
         value={geom}
-        onchange={(e) => set({ geom: (e.target as HTMLSelectElement).value as Geom })}>
+        onchange={(e) => setGeom(e.currentTarget.value as Geom)}>
         {#each Object.entries(GEOM_LABELS) as [key, label]}<option value={key}>{label}</option>{/each}
       </select>
     </div>
@@ -425,9 +442,44 @@
         </div>
       {/each}
 
+      {#if geom === 'col'}
+        <div class="field">
+          <label for="barstat-{block.id}">Bar height</label>
+          <select id="barstat-{block.id}" class="select-field" value={p.barStat ?? 'sum'}
+            onchange={(e) => set({ barStat: e.currentTarget.value as BarStat })}>
+            <option value="sum">Sum (as geom_col)</option>
+            <option value="mean">Mean</option>
+            <option value="median">Median</option>
+          </select>
+        </div>
+      {/if}
+      {#if geom === 'bar' || geom === 'col'}
+        {#if aes.fill && barsStack({ geom, barStat: p.barStat })}
+          <div class="field">
+            <label for="barpos-{block.id}">Fill groups</label>
+            <select id="barpos-{block.id}" class="select-field" value={p.barPosition ?? 'stack'}
+              onchange={(e) => set({ barPosition: e.currentTarget.value as BarPosition })}>
+              <option value="stack">Stacked</option>
+              <option value="dodge">Side by side</option>
+              <option value="fill">Stacked to 100%</option>
+            </select>
+          </div>
+        {/if}
+        {#if !isNumeric(aes.x)}
+          <div class="field">
+            <label for="barorder-{block.id}">Order of bars</label>
+            <select id="barorder-{block.id}" class="select-field" value={p.barOrder ?? 'name'}
+              onchange={(e) => set({ barOrder: e.currentTarget.value as BarOrder })}>
+              <option value="name">By name</option>
+              <option value="height">Highest first</option>
+            </select>
+          </div>
+        {/if}
+      {/if}
+
       {@render facetPicker()}
 
-      {#if GEOM_AES[geom].includes('y')}
+      {#if GEOM_AES[geom].includes('y') || geom === 'bar'}
         <div class="field">
           <label for="ytrans-{block.id}">Y axis scale</label>
           <select id="ytrans-{block.id}" class="select-field"
@@ -501,7 +553,7 @@
     </div>
   {/if}
 
-  {#if meta.da || (meta.distance && (betaView === 'all' || betaView === 'drivers'))}
+  {#if meta.da || (meta.distance && betaView !== 'simper' && betaView !== 'heatmap')}
     {@render adjustFor()}
   {/if}
 
@@ -509,12 +561,13 @@
     {@render rankLevel()}
   {/if}
 
-  {#if meta.normalization && !meta.screen}
+  {#if meta.normalization && !meta.screen && !meta.distance}
     {@render normalizationPicker()}
   {/if}
 
   {#if meta.distance}
     {@render distancePicker()}
+    {@render normalizationPicker()}
 
     <div class="field">
       <label for="betaview-{block.id}">View</label>

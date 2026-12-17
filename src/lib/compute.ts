@@ -5,7 +5,7 @@
  * beta request only ships the (small) spec and gets typed-array results back.
  */
 import type { AlphaDiversityResult, AlphaParams, SampleQCMetrics, TaxonScale, DAOptions, SampleMetadata, PhyloseqData, BetaParams, SavedFilter, RankLevel, DistanceMatrix, PCoAResult, DifferentialAbundance, PermanovaResult, SimperResult } from './types.js';
-import { effectiveNormalization, type BarplotResult, type BarplotOptions } from './computations.js';
+import { type BarplotResult, type BarplotOptions } from './computations.js';
 import type { SampleFeatures, TaxonValues } from './sampleFeatures.js';
 import type { ScreenOptions, VariableScreenResult } from './variableScreen.js';
 import { ResultCache, HEATMAP_MAX_SAMPLES, type CacheEntry } from './resultCache.js';
@@ -47,7 +47,7 @@ interface ScreenJob {
 type DistanceParams = Pick<BetaParams, 'distanceMetric' | 'normalization'>;
 
 const permanovaRequest = (viewSpec: ViewSpec, p: DistanceParams & { covariates?: string[] }): unknown[] =>
-  ['permanova', viewSpec, p.distanceMetric, effectiveNormalization(p.distanceMetric, p.normalization), p.covariates ?? []];
+  ['permanova', viewSpec, p.distanceMetric, p.normalization, p.covariates ?? []];
 
 class ComputeService {
   private workers: Partial<Record<Lane, Worker>> = {};
@@ -195,7 +195,12 @@ class ComputeService {
 
   /** Replace only the sample metadata (after a value recode) — avoids re-sending the matrix. */
   setSampleData(sampleData: SampleMetadata[]): void {
-    this.cache.clear(e => METADATA_FREE.has(e.slot) && (JSON.parse(e.key)[1] as ViewSpec).sampleFilter === null);
+    this.cache.clear(e => {
+      if (!METADATA_FREE.has(e.slot)) return false;
+      const request = JSON.parse(e.key) as [string, ViewSpec, ...unknown[]];
+      // An adjusted PCoA (it lists its covariates last) depends on their values.
+      return request[1].sampleFilter === null && !(e.slot === 'ordination' && request.length > 5);
+    });
     for (const key of [...this.distances.keys()]) {
       if ((JSON.parse(key)[0] as ViewSpec).sampleFilter !== null) this.distances.delete(key);
     }
@@ -315,12 +320,11 @@ class ComputeService {
 
   /** Distances between samples, shared by everything that is computed from them. Null for fewer than 3 samples. */
   private getDistances(viewSpec: ViewSpec, p: DistanceParams): Promise<DistanceMatrix | null> {
-    const normalization = effectiveNormalization(p.distanceMetric, p.normalization);
-    const key = JSON.stringify([viewSpec, p.distanceMetric, normalization]);
+    const key = JSON.stringify([viewSpec, p.distanceMetric, p.normalization]);
     let promise = this.distances.get(key);
     this.distances.delete(key);
     if (!promise) {
-      promise = this.ask<DistanceMatrix | null>('ordination', { type: 'distances', viewSpec, distanceMetric: p.distanceMetric, normalization });
+      promise = this.ask<DistanceMatrix | null>('ordination', { type: 'distances', viewSpec, distanceMetric: p.distanceMetric, normalization: p.normalization });
       promise.catch(() => this.distances.delete(key));
     }
     this.distances.set(key, promise);
@@ -328,13 +332,14 @@ class ComputeService {
     return promise;
   }
 
-  /** PCoA of the samples. Resolves null if < 3 samples. */
-  ordination(viewSpec: ViewSpec, p: DistanceParams & { nAxes: number }, owner?: string): Promise<OrdinationResult | null> {
-    const request = ['ordination', viewSpec, p.distanceMetric, effectiveNormalization(p.distanceMetric, p.normalization), p.nAxes];
+  /** PCoA of the samples, optionally without the effect of some metadata columns. Resolves null if < 3 samples. */
+  ordination(viewSpec: ViewSpec, p: DistanceParams & { nAxes: number; covariates?: string[] }, owner?: string): Promise<OrdinationResult | null> {
+    const covariates = p.covariates ?? [];
+    const request = ['ordination', viewSpec, p.distanceMetric, p.normalization, p.nAxes, ...(covariates.length > 0 ? [covariates] : [])];
     return this.cached(owner, 'ordination', request, async () => {
       const dist = await this.getDistances(viewSpec, p);
       if (!dist) return null;
-      const pcoaResult = await this.ask<PCoAResult>('ordination', { type: 'pcoa', dist, nAxes: p.nAxes });
+      const pcoaResult = await this.ask<PCoAResult>('ordination', { type: 'pcoa', viewSpec, dist, nAxes: p.nAxes, covariates });
       const values = dist.n <= HEATMAP_MAX_SAMPLES ? dist.values.slice() : new Float64Array(0);
       return { distanceMatrix: { ...dist, values }, pcoaResult };
     });

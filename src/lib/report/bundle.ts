@@ -77,7 +77,8 @@ function unpackStats(files: Record<string, Uint8Array>): BundleStats | null {
   if (!files[STATS] || !files[STATS_BIN]) return null;
   try {
     const json = JSON.parse(strFromU8(files[STATS])) as { version: number; arrayLengths: number[]; body: unknown };
-    if (json.version !== STATS_VERSION) return null;
+    // Version 4 differs only in the Aitchison distance, so its other results are still right.
+    if (json.version !== STATS_VERSION && json.version !== 4) return null;
     const all = new Float64Array(files[STATS_BIN].slice().buffer);
     if (all.length !== json.arrayLengths.reduce((n, x) => n + x, 0)) return null;
     let at = 0;
@@ -90,6 +91,7 @@ function unpackStats(files: Record<string, Uint8Array>): BundleStats | null {
       appliedInputs: body.appliedInputs,
       daResults: body.daResults,
       results: body.slots.map(s => ({ owner: s.owner, slot: s.slot, ...body.values[s.value] }))
+        .filter(r => json.version === STATS_VERSION || !r.key.includes('aitchison'))
     };
   } catch {
     return null;

@@ -173,6 +173,14 @@ export interface PCoAResult {
   nAxes: number;
   /** Each axis' share of the total variation (its eigenvalue over the sum of all, as in ape::pcoa) */
   varianceExplained: number[];
+  /** Set when the effect of metadata columns was removed; `varianceExplained` is then a share of what is left. */
+  adjusted?: {
+    covariates: string[];
+    /** Share of the total variation that was removed. */
+    removed: number;
+    /** Positions in the view of the samples used: those with a value for every covariate. */
+    samples: number[];
+  };
 }
 
 /** One metadata variable's single-term PERMANOVA against the distance matrix. */
@@ -308,7 +316,13 @@ export type PlotType =
   | 'data-table';
 
 /** Custom-plot geoms (ggplot2 grammar). */
-export type Geom = 'point' | 'line' | 'boxplot' | 'violin' | 'density';
+export type Geom = 'point' | 'line' | 'boxplot' | 'violin' | 'density' | 'bar' | 'col';
+
+/** How geom_col turns several values at one X position into a bar. */
+export type BarStat = 'sum' | 'mean' | 'median';
+/** Bars of several fill groups: on top of each other, side by side, or as shares of 100%. */
+export type BarPosition = 'stack' | 'dodge' | 'fill';
+export type BarOrder = 'name' | 'height';
 
 /** Axis scale transform (ggplot: scale_*_log10 / scale_*_reverse). */
 export type AxisTransform = 'linear' | 'log' | 'reverse';
@@ -436,6 +450,12 @@ export interface PlotParams {
   diffAbundance?: boolean;
   /** Custom plot: chosen geom (ggplot-style). */
   geom?: Geom;
+  /** Custom plot, bars: what a bar's height is, how groups are placed, and the order along X. */
+  barStat?: BarStat;
+  barPosition?: BarPosition;
+  barOrder?: BarOrder;
+  /** Sequencing depth: numeric metadata column with the total reads (default: sums of the abundance table). */
+  readsColumn?: string | null;
   /** Custom plot: aesthetic → field mapping. */
   aes?: PlotAes;
   /** Custom plot: Y-axis scale transform. */
@@ -458,6 +478,8 @@ export interface PlotParams {
   modebarPos?: ModebarPos;
   /** Beta diversity: draw a 95% ellipse around each colour group in the 2D ordination. */
   ellipses?: boolean;
+  /** Beta diversity: also remove the effect of `covariates` from the PCoA. */
+  adjustPcoa?: boolean;
   /** Appearance overrides (label angle, font size, palette…). */
   style?: PlotStyle;
   /**
@@ -523,8 +545,9 @@ export interface BetaParams {
   colorBy: string | null;
   normalization: NormalizationMethod;
   nAxes: number;
-  /** Metadata columns the PERMANOVA adjusts for. */
+  /** Metadata columns the PERMANOVA (and optionally the PCoA) adjusts for. */
   covariates?: string[];
+  adjustPcoa?: boolean;
 }
 
 /** Full persisted report configuration (URL-serializable) */

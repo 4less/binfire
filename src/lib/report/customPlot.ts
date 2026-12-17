@@ -1,7 +1,7 @@
 /**
  * Custom-plot engine — a small grammar-of-graphics layer over Plotly.
  *
- * It mirrors ggplot2: pick a geom (point / line / boxplot / violin / density)
+ * It mirrors ggplot2: pick a geom (point / line / boxplot / violin / density / bar / col)
  * and map dataset columns to aesthetics (x, y, color, fill, shape/pch, size,
  * group). The engine is deliberately data-source agnostic — it takes a flat
  * `{ fields, rows }` table, so it works for the per-sample feature table built
@@ -9,8 +9,8 @@
  * (observed taxa, alpha diversity, …) can be re-expressed on top of it.
  */
 import type { Data, Layout } from 'plotly.js';
-import type { ColumnCombination, SampleView, Geom, AxisTransform, LegendPos, TaxonScale } from '$lib/types.js';
-import { groupLabel } from '$lib/metadata.js';
+import type { ColumnCombination, SampleView, Geom, BarStat, BarPosition, BarOrder, AxisTransform, LegendPos, TaxonScale } from '$lib/types.js';
+import { groupLabel, MISSING_LABEL } from '$lib/metadata.js';
 import { themedLayout, COLORS, CATEGORICAL_PALETTE } from '$lib/plotTheme.js';
 import type { SampleFeatures, TaxonValues } from '$lib/sampleFeatures.js';
 import { spearman } from '$lib/stats.js';
@@ -52,6 +52,10 @@ export interface CustomPlotSpec {
   facetBy?: string[];
   /** Every panel has its own Y range. */
   freeY?: boolean;
+  /** Bars: see the types. */
+  barStat?: BarStat;
+  barPosition?: BarPosition;
+  barOrder?: BarOrder;
 }
 
 /** The aesthetic-mapping keys (a field can be bound to each of these). */
@@ -63,7 +67,9 @@ export const GEOM_AES: Record<Geom, Aes[]> = {
   line: ['x', 'y', 'color', 'group'],
   boxplot: ['x', 'y', 'color', 'fill'],
   violin: ['x', 'y', 'color', 'fill'],
-  density: ['x', 'color', 'fill']
+  density: ['x', 'color', 'fill'],
+  bar: ['x', 'fill'],
+  col: ['x', 'y', 'fill']
 };
 
 export const GEOM_LABELS: Record<Geom, string> = {
@@ -71,8 +77,17 @@ export const GEOM_LABELS: Record<Geom, string> = {
   line: 'Line (geom_line)',
   boxplot: 'Box plot (geom_boxplot)',
   violin: 'Violin (geom_violin)',
-  density: 'Density (geom_density)'
+  density: 'Density (geom_density)',
+  bar: 'Bars: number of samples (geom_bar)',
+  col: 'Bars: values of a variable (geom_col)'
 };
+
+/** The sample names as an X variable, for one bar or point per sample. */
+export const SAMPLE_FIELD: FeatureField = { key: '__sample', label: 'Sample name', type: 'categorical' };
+/** Geoms for which one X position per sample makes sense. */
+export const SAMPLE_GEOMS: Geom[] = ['point', 'line', 'col'];
+/** Whether bars of different fill groups share a position; averages cannot be stacked. */
+export const barsStack = (spec: Pick<CustomPlotSpec, 'geom' | 'barStat'>): boolean => spec.geom === 'bar' || (spec.barStat ?? 'sum') === 'sum';
 
 /** Plotly marker symbols cycled through for a categorical shape (pch) aesthetic. */
 const SHAPE_SYMBOLS = [
@@ -92,12 +107,18 @@ const COMPUTED_FIELDS: FeatureField[] = [
   { key: 'chao1', label: 'Chao1', type: 'numeric' }
 ];
 
+/** Relative abundances hold no read counts, so these sums must not be called reads. */
+const RELATIVE_LABELS: Record<string, string> = {
+  totalReads: 'Sum of abundances (not reads)',
+  meanReadsPerTaxon: 'Mean abundance / taxon'
+};
+
 /**
  * The field catalog for a dataset: every metadata column (typed) plus the
  * computed diversity / QC features. Cheap — no per-sample metric computation —
  * so the params panel can list mappable fields without building the full table.
  */
-export function featureFields(view: Pick<SampleView, 'sampleData'>): FeatureField[] {
+export function featureFields(view: Pick<SampleView, 'sampleData' | 'isRawCounts'>): FeatureField[] {
   const meta = view.sampleData;
   const metaKeys = meta.length ? Object.keys(meta[0]).filter(k => k !== 'sample_id') : [];
 
@@ -116,11 +137,11 @@ export function featureFields(view: Pick<SampleView, 'sampleData'>): FeatureFiel
 
   // Only surface computed fields whose key isn't shadowed by a metadata column.
   const taken = new Set(metaKeys);
-  return [...metaFields, ...COMPUTED_FIELDS.filter(f => !taken.has(f.key))];
+  return [...metaFields, ...COMPUTED_FIELDS.filter(f => !taken.has(f.key)).map(f => (view.isRawCounts ? f : { ...f, label: RELATIVE_LABELS[f.key] ?? f.label }))];
 }
 
 /** The chosen variables that can split a plot into panels: categorical metadata columns. */
-export function facetFieldsOf(view: Pick<SampleView, 'sampleData'>, facetBy: string[]): FeatureField[] {
+export function facetFieldsOf(view: Pick<SampleView, 'sampleData' | 'isRawCounts'>, facetBy: string[]): FeatureField[] {
   if (facetBy.length === 0) return [];
   const fields = featureFields(view);
   return facetBy.flatMap(k => fields.filter(f => f.key === k && f.type === 'categorical'));
@@ -242,7 +263,7 @@ export function combineColumns(table: FeatureTable, c: ColumnCombination): Featu
 }
 
 const labelOf = (fields: FeatureField[], key: string | null): string =>
-  key ? (fields.find(f => f.key === key)?.label ?? key) : '';
+  key === SAMPLE_FIELD.key ? 'Sample' : key ? (fields.find(f => f.key === key)?.label ?? key) : '';
 
 const typeOf = (fields: FeatureField[], key: string | null): FieldType | undefined =>
   key ? fields.find(f => f.key === key)?.type : undefined;
@@ -305,7 +326,7 @@ export function buildCustomTraces(table: FeatureTable, spec: CustomPlotSpec): Cu
 
   // Absent taxa have no place on a log axis: draw them at half the smallest
   // detected abundance, as the Abundance Plot does. CLR values are logs already.
-  if (spec.yTrans === 'log' && spec.y && taxonOf(spec.y) !== null && spec.geom !== 'density') {
+  if (spec.yTrans === 'log' && spec.y && taxonOf(spec.y) !== null && GEOM_AES[spec.geom].includes('y') && spec.geom !== 'col') {
     const key = spec.y;
     const values = rows.map(r => asNum(r[key])).filter((v): v is number => v != null);
     if (values.some(v => v < 0)) {
@@ -336,13 +357,26 @@ export function buildCustomTraces(table: FeatureTable, spec: CustomPlotSpec): Cu
         return !spec.y ? empty('Map a numeric field to the Y aesthetic.') : buildBoxViolin(sub, rows, spec, xLabel, yLabel);
       case 'density':
         return !spec.x ? empty('Map a numeric field to the X aesthetic.') : buildDensity(fields, sub, rows, spec, xLabel);
+      case 'bar':
+        return !spec.x ? empty('Map a field to the X aesthetic.') : buildBars(fields, sub, rows, spec, xLabel, yLabel);
+      case 'col':
+        return !spec.x || typeOf(fields, spec.y) !== 'numeric' ? empty('Map a field to the X aesthetic and a numeric field to Y.') : buildBars(fields, sub, rows, spec, xLabel, yLabel);
     }
   };
 
+  if (spec.geom === 'bar' || spec.geom === 'col') {
+    const resolved = resolveBars(fields, rows, spec);
+    spec = resolved.spec;
+    notes.push(...resolved.notes);
+  }
   const whole = applyLayoutOptions(build(rows), spec);
   // A variable that a metadata edit removed or made numeric no longer splits.
   const facetFields = (spec.facetBy ?? []).flatMap(k => fields.filter(f => f.key === k && f.type === 'categorical'));
-  if (whole.warning || facetFields.length === 0) return { ...whole, notes };
+  const logBars = (spec.geom === 'bar' || spec.geom === 'col') && spec.yTrans === 'log';
+  if (whole.warning || facetFields.length === 0) {
+    if (logBars && !whole.warning) setLogBarRange(whole, false);
+    return { ...whole, notes };
+  }
 
   const facets = splitFacets(rows, facetFields);
   if (facets.length > MAX_PANELS) {
@@ -357,11 +391,13 @@ export function buildCustomTraces(table: FeatureTable, spec: CustomPlotSpec): Cu
   if (left.length) notes.push(`Left out for lack of values: ${left.map(p => p.label).join('; ')}.`);
   if (panels.length === 0) return empty('No panel has enough values to plot.');
 
+  const arranged = arrangePanels(whole, panels.map(p => {
+    const all = p.correlations.find(c => c.group === null);
+    return { label: p.label, short: p.short, data: p.data, detail: all && describeCorrelation(all, '') };
+  }), { freeY: spec.freeY, ownX: spec.x === SAMPLE_FIELD.key });
+  if (logBars) setLogBarRange(arranged, !!spec.freeY);
   return {
-    ...arrangePanels(whole, panels.map(p => {
-      const all = p.correlations.find(c => c.group === null);
-      return { label: p.label, short: p.short, data: p.data, detail: all && describeCorrelation(all, '') };
-    }), { freeY: spec.freeY }),
+    ...arranged,
     warning: null,
     notes,
     correlations: whole.correlations && panels.flatMap(p => p.correlations.map(c => ({ ...c, panel: p.label })))
@@ -544,6 +580,144 @@ function buildPoint(
     }),
     warning: null,
     correlations
+  };
+}
+
+// ─── geom_bar / geom_col ──────────────────────────────────────────────────────
+
+/** More distinct numbers than this on X make bars too thin to read. */
+const MAX_NUMERIC_BARS = 50;
+
+/** Settle options that do not go together, with a remark on each change. */
+function resolveBars(fields: FeatureField[], rows: FeatureRow[], spec: CustomPlotSpec): { spec: CustomPlotSpec; notes: string[] } {
+  const notes: string[] = [];
+  const out = { ...spec };
+  if (typeOf(fields, out.fill) !== 'categorical') out.fill = null;
+  if (!out.x) return { spec: out, notes };
+  const numericX = typeOf(fields, out.x) === 'numeric';
+  if (!barsStack(out)) out.barPosition = 'dodge';
+
+  const used = out.geom === 'col' ? rows.filter(r => asNum(r[out.y!]) != null) : rows;
+  const negative = out.geom === 'col' && used.some(r => asNum(r[out.y!])! < 0);
+  if (out.fill && out.barPosition === 'fill' && negative) {
+    out.barPosition = 'stack';
+    notes.push('Negative values have no share of a total, so the bars are stacked.');
+  }
+  if (out.yTrans === 'log') {
+    const stacked = out.fill && out.barPosition !== 'dodge';
+    if (stacked || out.barPosition === 'fill' || negative) {
+      out.yTrans = 'linear';
+      notes.push(negative ? 'Negative values cannot be drawn on a log axis, so the Y axis stays linear.' : 'Stacked bars cannot be read on a log axis, so the Y axis stays linear.');
+    }
+  }
+  const positions = new Set(used.map(r => (numericX ? asNum(r[out.x!]) : asCat(r[out.x!]))));
+  if (numericX && positions.size > MAX_NUMERIC_BARS) {
+    notes.push(`X has ${positions.size} different numbers, one bar each. A density plot${out.geom === 'col' ? ' or points' : ''} may show this better.`);
+  }
+  if (out.geom === 'col' && (out.barStat ?? 'sum') === 'sum' && out.barPosition !== 'fill' && used.length > positions.size) {
+    notes.push('Bars add up the values of all their samples, so groups with more samples are higher. Choose mean or median to compare groups.');
+  }
+  return { spec: out, notes };
+}
+
+/**
+ * A log axis has no zero for bars to stand on, and Plotly would start it just below
+ * the lowest bar. Start at a power of ten below it instead; with `own`, per panel.
+ */
+function setLogBarRange({ data, layout }: { data: Data[]; layout: Partial<Layout> }, own: boolean): void {
+  const axes = Object.entries(layout).filter(([k]) => /^yaxis\d*$/.test(k)) as [string, Record<string, unknown>][];
+  const traces = data as { y?: (number | null)[]; yaxis?: string }[];
+  for (const [key, axis] of axes) {
+    const id = key.replace('axis', '');
+    let low = Infinity;
+    let high = 0;
+    for (const t of traces) {
+      if (own && (t.yaxis ?? 'y') !== id) continue;
+      for (const v of t.y ?? []) if (v != null && v > 0) { low = Math.min(low, v); high = Math.max(high, v); }
+    }
+    if (high === 0) continue;
+    const base = Math.ceil(Math.log10(low)) - 1;
+    axis.autorange = false;
+    axis.range = [base, base + (Math.log10(high) - base) * 1.05];
+  }
+}
+
+function buildBars(
+  fields: FeatureField[], rows: FeatureRow[], all: FeatureRow[], spec: CustomPlotSpec, xLabel: string, yLabel: string
+): CustomPlotResult {
+  const { x, y, fill, geom } = spec;
+  const counts = geom === 'bar';
+  const stat = counts ? 'count' : spec.barStat ?? 'sum';
+  const position = fill || spec.barPosition === 'fill' ? spec.barPosition ?? 'stack' : 'stack';
+  const numericX = typeOf(fields, x) === 'numeric';
+  const keep = (r: FeatureRow) => (!numericX || asNum(r[x!]) != null) && (counts || asNum(r[y!]) != null);
+  rows = rows.filter(keep);
+  all = all.filter(keep);
+
+  const at = (r: FeatureRow): string | number => (numericX ? asNum(r[x!])! : asCat(r[x!]));
+  const height = (sub: FeatureRow[]): number | null => {
+    if (sub.length === 0) return null;
+    if (counts) return sub.length;
+    const v = sub.map(r => asNum(r[y!])!);
+    if (stat === 'median') {
+      v.sort((a, b) => a - b);
+      return (v[(v.length - 1) >> 1] + v[v.length >> 1]) / 2;
+    }
+    const total = v.reduce((a, b) => a + b, 0);
+    return stat === 'mean' ? total / v.length : total;
+  };
+  const groupByX = (sub: FeatureRow[]) => {
+    const out = new Map<string | number, FeatureRow[]>();
+    for (const r of sub) (out.get(at(r)) ?? out.set(at(r), []).get(at(r))!).push(r);
+    return out;
+  };
+
+  // Every trace names every position, so that all panels agree on their order.
+  const wholeByX = groupByX(all);
+  const byX = groupByX(rows);
+  let positions = [...wholeByX.keys()];
+  if (numericX) positions.sort((a, b) => Number(a) - Number(b));
+  else {
+    positions.sort((a, b) => Number(a === MISSING_LABEL) - Number(b === MISSING_LABEL) || String(a).localeCompare(String(b), undefined, { numeric: true }));
+    if (spec.barOrder === 'height') {
+      const heights = new Map(positions.map(p => [p, height(wholeByX.get(p)!)!]));
+      positions.sort((a, b) => heights.get(b)! - heights.get(a)!);
+    }
+  }
+  if (x === SAMPLE_FIELD.key) positions = positions.filter(p => byX.has(p));
+
+  const totals = new Map(positions.map(p => [p, height(byX.get(p) ?? []) ?? 0]));
+  const trace = (name: string, sub: FeatureRow[], c: string, extra: string): Data => {
+    const own = groupByX(sub);
+    const heights = positions.map(p => height(own.get(p) ?? []));
+    const share = position === 'fill';
+    return {
+      type: 'bar', name, x: positions,
+      y: share ? heights.map((h, i) => (h === null || !totals.get(positions[i]) ? null : h / totals.get(positions[i])!)) : heights,
+      customdata: positions.map((p, i) => [own.get(p)?.length ?? 0, fmt(heights[i])]),
+      marker: { color: c, opacity: 0.85, line: { width: 0 } },
+      hovertemplate: `<b>%{x}</b><br>${share ? 'Share: %{y:.1%}<br>' : ''}` +
+        (counts ? 'Count: %{customdata[0]}' : `${valueLabel}: %{customdata[1]}<br>n = %{customdata[0]}`) + `<extra>${extra}</extra>`
+    } as unknown as Data;
+  };
+  const valueLabel = counts ? 'Count' : stat === 'mean' ? `Mean ${yLabel}` : stat === 'median' ? `Median ${yLabel}` : yLabel;
+
+  const groups = fill ? categories(all, fill) : [];
+  const data = fill
+    ? groups.map((g, i) => trace(g, rows.filter(r => asCat(r[fill]) === g), color(i), g))
+    : [trace(valueLabel, rows, COLORS.primary, '')];
+
+  return {
+    data,
+    layout: themedLayout({
+      // "relative" stacks like "stack", with negative values below zero.
+      barmode: position === 'dodge' ? 'group' : 'relative',
+      xaxis: { title: { text: xLabel }, automargin: true, ...(numericX ? {} : { type: 'category' as const, categoryorder: 'array' as const, categoryarray: positions as string[] }) },
+      yaxis: { title: { text: position === 'fill' ? `Share of ${counts ? 'samples' : yLabel}` : valueLabel }, ...(position === 'fill' ? { tickformat: '.0%' } : {}) },
+      showlegend: !!fill,
+      margin: { l: 70, r: 20, t: 10, b: 60 }
+    }),
+    warning: data.some(drawsPoints) ? null : 'No sample has values for this mapping.'
   };
 }
 

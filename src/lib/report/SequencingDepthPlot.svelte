@@ -10,6 +10,8 @@
     qcMetrics: SampleQCMetrics[];
     /** Sequencing depth is only meaningful for raw counts. */
     isRawCounts: boolean;
+    /** Numeric metadata column that holds the total reads; null = sums of the abundance table. */
+    readsColumn?: string | null;
     /** Source view: supplies the values of the variables in `facetBy`. */
     view: SampleView;
     /** Variables to split the plot into panels by. */
@@ -18,14 +20,24 @@
     freeY?: boolean;
   }
 
-  let { qcMetrics, isRawCounts, view, facetBy = [], freeY = false }: Props = $props();
+  let { qcMetrics, isRawCounts, readsColumn = null, view, facetBy = [], freeY = false }: Props = $props();
 
-  const sorted = $derived([...qcMetrics].sort((a, b) => b.totalReads - a.totalReads));
-  const median = $derived(sorted[Math.floor(sorted.length / 2)]?.totalReads ?? 0);
+  type Depth = Pick<SampleQCMetrics, 'sampleName' | 'totalReads'>;
+  const depths = $derived<Depth[]>(readsColumn
+    ? view.sampleNames.flatMap((sampleName, i) => {
+      const v = view.sampleData[i]?.[readsColumn];
+      return typeof v === 'number' && v >= 0 ? [{ sampleName, totalReads: v }] : [];
+    })
+    : qcMetrics);
+  const nMissing = $derived(readsColumn ? view.nSamples - depths.length : 0);
+
+  const sorted = $derived([...depths].sort((a, b) => b.totalReads - a.totalReads));
+  const median = $derived(sorted.length ? Math.round((sorted[(sorted.length - 1) >> 1].totalReads + sorted[sorted.length >> 1].totalReads) / 2) : 0);
+  const compact = (v: number) => v.toLocaleString('en', { notation: 'compact', maximumFractionDigits: 1 });
 
   const stats = $derived((() => {
-    if (qcMetrics.length === 0) return null;
-    const reads = qcMetrics.map(m => m.totalReads);
+    if (depths.length === 0) return null;
+    const reads = depths.map(m => m.totalReads);
     const min = Math.min(...reads);
     const max = Math.max(...reads);
     const mean = reads.reduce((a, b) => a + b, 0) / reads.length;
@@ -33,7 +45,7 @@
     return { min, max, cv, nLow: reads.filter(r => r < median * 0.5).length };
   })());
 
-  const barsOf = (sorted: SampleQCMetrics[]): Data[] => [{
+  const barsOf = (sorted: Depth[]): Data[] => [{
     type: 'bar',
     x: sorted.map(m => m.sampleName),
     y: sorted.map(m => m.totalReads),
@@ -79,28 +91,26 @@
   });
 </script>
 
-{#if !isRawCounts}
+{#if !isRawCounts && !readsColumn}
   <div class="rounded-lg bg-surface-container-low border-l-2 border-tertiary p-4 flex items-start gap-3">
     <span class="material-symbols-outlined text-tertiary text-base mt-0.5">info</span>
     <div>
-      <div class="text-sm font-semibold text-on-surface mb-1">Not applicable to relative-abundance data</div>
+      <div class="text-sm font-semibold text-on-surface mb-1">Relative abundances hold no read counts</div>
       <p class="text-[12px] text-on-surface-variant leading-relaxed">
-        Sequencing depth (library size) is only meaningful for raw counts. This dataset holds
-        normalized / relative abundances, so every sample sums to the same total and read depth
-        carries no information. Use <span class="text-on-surface">Observed Taxa</span> for a richness
-        overview instead.
+        Every sample of this dataset sums to the same total. If the sample metadata has a column with the
+        number of reads, pick it under <span class="text-on-surface">Total reads from</span> in the parameters.
       </p>
     </div>
   </div>
-{:else if qcMetrics.length === 0}
-  <p class="text-on-surface-variant text-sm p-4 text-center italic">No samples to display.</p>
+{:else if depths.length === 0}
+  <p class="text-on-surface-variant text-sm p-4 text-center italic">{readsColumn ? `${readsColumn} has no numbers for these samples.` : 'No samples to display.'}</p>
 {:else}
   <div class="space-y-6">
     {#if stats}
       <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
         {#each [
           { label: 'Median Depth', value: median.toLocaleString(), sub: 'reads', color: 'text-primary' },
-          { label: 'Depth Range', value: `${(stats.min/1000).toFixed(1)}k – ${(stats.max/1000).toFixed(1)}k`, sub: 'reads', color: 'text-secondary' },
+          { label: 'Depth Range', value: `${compact(stats.min)} – ${compact(stats.max)}`, sub: 'reads', color: 'text-secondary' },
           { label: 'CV', value: `${stats.cv.toFixed(1)}%`, sub: 'library size variation', color: stats.cv > 50 ? 'text-error' : 'text-on-primary-container' },
           { label: 'Low-depth Samples', value: stats.nLow.toString(), sub: '< 50% median', color: stats.nLow > 0 ? 'text-error' : 'text-on-primary-container' }
         ] as stat}
@@ -117,6 +127,8 @@
       <PlotlyChart data={chart.data} layout={chart.layout} height={chart.height ?? 280} class="w-full" />
       <p class="text-[11px] text-on-surface-variant mt-2 italic">
         Dashed line = median{chart.height ? ' of all samples' : ''}. Samples below 50% of median are flagged in <span class="text-error">error color</span>.
+        {#if readsColumn}Reads from the metadata column {readsColumn}.{/if}
+        {#if nMissing > 0}{nMissing} sample{nMissing === 1 ? '' : 's'} without a value left out.{/if}
         {chart.note ?? ''}
       </p>
     </div>

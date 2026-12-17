@@ -3,10 +3,12 @@
  * All functions operate on raw Float64Array data to avoid allocation overhead.
  */
 
+import { clr } from './diffAbundance.js';
 import { mulberry32 } from './permanova.js';
 import type {
   PhyloseqData,
   SampleView,
+  SampleMetadata,
   TaxonomyRow,
   SampleQCMetrics,
   AlphaDiversityResult,
@@ -19,7 +21,8 @@ import type {
   FilterCondition,
   RankLevel
 } from './types.js';
-import { groupLabel } from './metadata.js';
+import { groupLabel, isMissing } from './metadata.js';
+import { covariateColumns, dot, residual } from './design.js';
 import { toLogical } from './columnTypes.js';
 
 // ─── Normalization ────────────────────────────────────────────────────────────
@@ -102,33 +105,11 @@ export function rarefy(data: PhyloseqData, depth?: number): Float64Array {
   return rarefied;
 }
 
-/**
- * Centered Log-Ratio (CLR) transformation for compositional data.
- * Adds a pseudocount of 0.5 to zeros before log.
- */
-export function clrTransform(data: PhyloseqData): Float64Array {
-  const clr = new Float64Array(data.nTaxa * data.nSamples);
-  for (let s = 0; s < data.nSamples; s++) {
-    const logVec = new Float64Array(data.nTaxa);
-    let logSum = 0;
-    for (let t = 0; t < data.nTaxa; t++) {
-      const val = data.otuMatrix[t * data.nSamples + s] + 0.5;
-      logVec[t] = Math.log(val);
-      logSum += logVec[t];
-    }
-    const geoMean = logSum / data.nTaxa;
-    for (let t = 0; t < data.nTaxa; t++) {
-      clr[t * data.nSamples + s] = logVec[t] - geoMean;
-    }
-  }
-  return clr;
-}
-
 function applyNormalization(data: PhyloseqData, method: NormalizationMethod): Float64Array {
   switch (method) {
     case 'relative': return normalizeRelative(data);
     case 'rarefaction': return rarefy(data);
-    case 'clr': return clrTransform(data);
+    case 'clr': return clr(data);
     default: return data.otuMatrix;
   }
 }
@@ -283,30 +264,35 @@ function euclidean(a: Float64Array, b: Float64Array): number {
 }
 
 /**
- * The normalization a distance is really computed on. Aitchison distances are
- * defined on CLR values; Bray-Curtis and Jaccard cannot use those, because they
- * can be negative, and take the values as loaded instead.
+ * The normalizations a distance may be combined with, the preferred fallback first:
+ *  - Aitchison is defined on CLR values.
+ *  - Bray-Curtis needs samples of equal total, and cannot use CLR values, which can be negative.
+ *  - Jaccard only sees which taxa are present. With counts that depends on the
+ *    sequencing depth, which only rarefaction evens out.
+ * Rarefaction needs counts. Relative abundances are scaled to the same total, also after a taxon filter.
  */
-export function effectiveNormalization(metric: BetaParams['distanceMetric'], normalization: NormalizationMethod): NormalizationMethod {
-  if (metric === 'aitchison') return 'clr';
-  return normalization === 'clr' ? 'none' : normalization;
+export function distanceNormalizations(metric: BetaParams['distanceMetric'], isRawCounts: boolean): NormalizationMethod[] {
+  if (metric === 'aitchison') return ['clr'];
+  if (!isRawCounts) return ['relative'];
+  return metric === 'jaccard' ? ['rarefaction'] : ['relative', 'rarefaction'];
 }
 
+/**
+ * The normalizations alpha diversity may be computed on. Proportions are not among
+ * them: they change nothing for Shannon, Simpson and richness, and Chao1 needs counts.
+ */
+export const alphaNormalizations = (isRawCounts: boolean): NormalizationMethod[] => (isRawCounts ? ['none', 'rarefaction'] : ['none']);
+
+/** The chosen normalization if it is valid, else the first that is. */
+export const validNormalization = (valid: NormalizationMethod[], chosen: NormalizationMethod | undefined): NormalizationMethod =>
+  chosen && valid.includes(chosen) ? chosen : valid[0];
+
+/** Distances between all samples. `normalization` must be one of `distanceNormalizations`. */
 export function computeDistanceMatrix(
   data: PhyloseqData,
   params: Pick<BetaParams, 'distanceMetric' | 'normalization'>
 ): DistanceMatrix {
-  // For Aitchison, apply CLR first; for Bray-Curtis rarefaction is recommended
-  let matrix: Float64Array;
-  if (params.distanceMetric === 'aitchison') {
-    matrix = clrTransform(data);
-  } else if (params.normalization === 'rarefaction') {
-    matrix = rarefy(data);
-  } else if (params.normalization === 'relative') {
-    matrix = normalizeRelative(data);
-  } else {
-    matrix = data.otuMatrix;
-  }
+  const matrix = applyNormalization(data, params.normalization);
 
   const n = data.nSamples;
   const dist = new Float64Array(n * n);
@@ -338,10 +324,49 @@ export function computeDistanceMatrix(
 // ─── PCoA ─────────────────────────────────────────────────────────────────────
 
 /**
- * Classical PCoA (metric MDS) via double-centering and power iteration.
- * D → A (squared distances) → double-centered B → eigen decomposition.
+ * PCoA of what metadata columns leave unexplained (partial PCoA, as
+ * `dbrda(dist ~ 1 + Condition(covariates))` in vegan). Samples without a value
+ * for every covariate are left out.
  */
+export function computeAdjustedPCoA(dist: DistanceMatrix, sampleData: SampleMetadata[], covariates: string[], nAxes = 3): PCoAResult {
+  const samples = Array.from({ length: dist.n }, (_, i) => i).filter(i => covariates.every(c => !isMissing(sampleData[i]?.[c])));
+  const n = samples.length;
+  const names = covariates.join(', ');
+  if (n < 3) throw new Error(`only ${n} samples have a value for ${names}, which the PCoA is adjusted for.`);
+  const basis: Float64Array[] = [new Float64Array(n).fill(1 / Math.sqrt(n))];
+  for (const column of covariateColumns(samples.map(i => sampleData[i]), covariates)) {
+    const r = residual(column, basis);
+    if (r) basis.push(r.unit);
+    if (n - basis.length < 3) throw new Error(`${names} ${covariates.length > 1 ? 'have' : 'has'} too many different values for ${n} samples, so nothing would be left for the adjusted PCoA.`);
+  }
+  const values = new Float64Array(n * n);
+  samples.forEach((s, i) => samples.forEach((t, j) => { values[i * n + j] = dist.values[s * dist.n + t]; }));
+  const { removed, ...result } = pcoaOf({ sampleNames: samples.map(i => dist.sampleNames[i]), values, n }, nAxes, basis.slice(1));
+  return { ...result, adjusted: { covariates, removed, samples } };
+}
+
+/** Classical PCoA (metric MDS). */
 export function computePCoA(distMatrix: DistanceMatrix, nAxes = 3): PCoAResult {
+  const { removed: _, ...result } = pcoaOf(distMatrix, nAxes, []);
+  return result;
+}
+
+/** Remove orthonormal, centered columns from both sides of a symmetric matrix: (I − QQᵀ) B (I − QQᵀ). */
+function projectOut(B: Float64Array, n: number, basis: Float64Array[]): void {
+  for (const q of basis) {
+    const Bq = new Float64Array(n);
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) Bq[i] += B[i * n + j] * q[j];
+    const qBq = dot(q, Bq);
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) B[i * n + j] += q[i] * q[j] * qBq - q[i] * Bq[j] - Bq[i] * q[j];
+  }
+}
+
+/**
+ * PCoA via double-centering and power iteration.
+ * D → A (squared distances) → double-centered B → eigen decomposition.
+ * The columns of `conditioned` are removed from B first.
+ */
+function pcoaOf(distMatrix: DistanceMatrix, nAxes: number, conditioned: Float64Array[]): PCoAResult & { removed: number } {
   const n = distMatrix.n;
 
   // Step 1: Double-center the squared distance matrix
@@ -375,8 +400,12 @@ export function computePCoA(distMatrix: DistanceMatrix, nAxes = 3): PCoAResult {
     }
   }
 
+  let total = 0;
+  for (let i = 0; i < n; i++) total += B[i * n + i];
+  projectOut(B, n, conditioned);
+
   // Power iteration to find top nAxes eigenpairs
-  const actualAxes = Math.min(nAxes, n - 1);
+  const actualAxes = Math.min(nAxes, n - 1 - conditioned.length);
   const eigenvalues: number[] = [];
   const eigenvectors: Float64Array[] = [];
 
@@ -446,7 +475,7 @@ export function computePCoA(distMatrix: DistanceMatrix, nAxes = 3): PCoAResult {
     }
   }
 
-  return { coordinates, nSamples: n, nAxes: actualAxes, varianceExplained };
+  return { coordinates, nSamples: n, nAxes: actualAxes, varianceExplained, removed: total > 0 ? 1 - trace / total : 0 };
 }
 
 // ─── Taxonomy aggregation ─────────────────────────────────────────────────────

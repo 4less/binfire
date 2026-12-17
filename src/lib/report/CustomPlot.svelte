@@ -69,7 +69,7 @@
     {/if}
     <PlotlyChart data={result.data} layout={result.layout} height={result.height ?? BASE_H} class="w-full" />
     <p class="text-[11px] text-on-surface-variant mt-1 italic">
-      One point per sample{combined ? ` and combined column (${combined.columns.filter(c => !unusable.includes(c)).join(', ')})` : ''}, built from metadata columns, per-sample diversity / QC features and chosen taxa.
+      {#if spec.geom === 'bar'}Number of {combined ? 'values' : 'samples'} per bar{:else if spec.geom === 'col'}{spec.barStat === 'mean' ? 'Mean' : spec.barStat === 'median' ? 'Median' : 'Sum'} of the samples at each position{:else}One point per sample{/if}{combined ? ` and combined column (${combined.columns.filter(c => !unusable.includes(c)).join(', ')})` : ''}, built from metadata columns, per-sample diversity / QC features and chosen taxa.
       {#if nDropped > 0}{nDropped} sample{nDropped === 1 ? '' : 's'} without {plottedTaxa.join(' or ')} left out.{' '}{/if}
       {#if nEmpty > 0}{nEmpty} empty value{nEmpty === 1 ? '' : 's'} left out.{' '}{/if}
       {#if unusable.length > 0}Not a numeric column, so not combined: {unusable.join(', ')}.{' '}{/if}

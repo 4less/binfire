@@ -26,6 +26,7 @@ import {
   computeAlphaDiversity,
   computeDistanceMatrix,
   computePCoA,
+  computeAdjustedPCoA,
   computeBarplotSeries,
   computeTaxaByAbundance,
   rarefy,
@@ -43,7 +44,7 @@ type InMsg =
   | { type: 'setData'; id: number; data: PhyloseqData }
   | { type: 'setSampleData'; id: number; sampleData: SampleMetadata[] }
   | { type: 'distances'; id: number; viewSpec: ViewSpec; distanceMetric: BetaParams['distanceMetric']; normalization: BetaParams['normalization'] }
-  | { type: 'pcoa'; id: number; dist: DistanceMatrix; nAxes: number }
+  | { type: 'pcoa'; id: number; viewSpec: ViewSpec; dist: DistanceMatrix; nAxes: number; covariates: string[] }
   | { type: 'permanova'; id: number; viewSpec: ViewSpec; dist: DistanceMatrix; covariates: string[] }
   | { type: 'simper'; id: number; viewSpec: ViewSpec; betaParams: BetaParams; groupBy: string; groupA: string; groupB: string }
   | { type: 'diff'; id: number; viewSpec: ViewSpec; options: DAOptions }
@@ -119,9 +120,13 @@ self.onmessage = (e: MessageEvent<InMsg>) => {
         } else post({ id: msg.id, result: dist }, [dist.values.buffer]);
         return;
       }
-      case 'pcoa':
-        post({ id: msg.id, result: computePCoA(msg.dist, msg.nAxes) });
+      case 'pcoa': {
+        const { sampleData } = deriveSampleView(dataset, msg.viewSpec);
+        // A column can be gone after the dataset was replaced; the PERMANOVA ignores it as well.
+        const covariates = msg.covariates.filter(c => sampleData.some(r => c in r));
+        post({ id: msg.id, result: covariates.length > 0 ? computeAdjustedPCoA(msg.dist, sampleData, covariates, msg.nAxes) : computePCoA(msg.dist, msg.nAxes) });
         return;
+      }
       case 'permanova': {
         const { sampleData } = deriveSampleView(dataset, msg.viewSpec);
         post({ id: msg.id, result: computeMetadataPermanova(msg.dist, sampleData, { covariates: msg.covariates }) });
@@ -129,10 +134,8 @@ self.onmessage = (e: MessageEvent<InMsg>) => {
       }
       case 'simper': {
         const view = getView(msg.viewSpec);
-        // SIMPER decomposes Bray-Curtis, so use the abundances Bray-Curtis is
-        // computed on for this block (same normalization choice as the distances).
-        const norm = msg.betaParams.normalization;
-        const matrix = norm === 'rarefaction' ? rarefy(view) : norm === 'relative' ? normalizeRelative(view) : view.otuMatrix;
+        // SIMPER decomposes Bray-Curtis: the block passes a normalization valid for it.
+        const matrix = msg.betaParams.normalization === 'rarefaction' ? rarefy(view) : normalizeRelative(view);
         const groups = view.sampleData.map(rec => groupLabel(rec?.[msg.groupBy]));
         post({ id: msg.id, result: computeSimper(matrix, view.nTaxa, view.nSamples, view.taxaNames, groups, msg.groupA, msg.groupB) });
         return;
@@ -178,6 +181,6 @@ self.onmessage = (e: MessageEvent<InMsg>) => {
         return;
     }
   } catch (err) {
-    post({ id: msg.id, error: String(err) });
+    post({ id: msg.id, error: err instanceof Error ? err.message : String(err) });
   }
 };

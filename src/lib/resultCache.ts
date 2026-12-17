@@ -13,7 +13,7 @@
  * shape changes: files saved with another version then recompute on open
  * instead of showing outdated numbers.
  */
-export const STATS_VERSION = 4;
+export const STATS_VERSION = 5;
 
 /** Largest sample count for which the distance heatmap is drawn (and its matrix worth saving). */
 export const HEATMAP_MAX_SAMPLES = 80;

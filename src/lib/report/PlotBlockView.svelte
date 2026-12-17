@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { PlotBlock, AlphaParams, AlphaDiversityResult, BetaParams, SampleQCMetrics, SampleView, DifferentialAbundance, PermanovaResult } from '$lib/types.js';
   import type { AppStore, BlockInput } from '$lib/store.svelte.js';
-  import { deriveSampleView, effectiveNormalization, type BarplotOptions, type BarplotResult } from '$lib/computations.js';
+  import { deriveSampleView, alphaNormalizations, distanceNormalizations, validNormalization, type BarplotOptions, type BarplotResult } from '$lib/computations.js';
   import { compute, STOPPED, type OrdinationResult, type ViewSpec } from '$lib/compute.js';
   import type { ScreenOptions, VariableScreenResult } from '$lib/variableScreen.js';
   import { blockMethods } from './daMethods.js';
@@ -85,37 +85,29 @@
 
   const alphaParams = $derived<AlphaParams>((() => {
     let metrics = params.metrics ?? ['shannon'];
-    let normalization = params.normalization ?? 'none';
-    // Guardrails for relative-abundance input: rarefaction and Chao1 require
-    // raw counts, so fall back rather than computing meaningless values.
+    // Chao1 requires raw counts.
     if (!isRawCounts) {
       metrics = metrics.filter(m => m !== 'chao1');
       if (metrics.length === 0) metrics = ['shannon'];
-      if (normalization === 'rarefaction') normalization = 'none';
     }
-    // CLR degenerates the alpha metrics (compositional distance transform, not
-    // an alpha normalization) — never feed it to computeAlphaDiversity.
-    if (normalization === 'clr') normalization = 'none';
-    return { metrics, groupBy: params.groupBy ?? null, normalization };
+    return { metrics, groupBy: params.groupBy ?? null, normalization: validNormalization(alphaNormalizations(isRawCounts), params.normalization) };
   })());
 
   const betaKey = $derived(JSON.stringify({
     distanceMetric: params.distanceMetric ?? 'braycurtis',
     ordinationMethod: params.ordinationMethod ?? 'pcoa',
     colorBy: params.groupBy ?? null,
-    // Rarefaction needs raw counts; fall back to none for relative-abundance input.
-    normalization: (!isRawCounts && (params.normalization ?? 'none') === 'rarefaction')
-      ? 'none'
-      : (params.normalization ?? 'none'),
+    normalization: validNormalization(distanceNormalizations(params.distanceMetric ?? 'braycurtis', isRawCounts), params.normalization),
     nAxes: params.nAxes ?? 3,
-    covariates: params.covariates ?? []
+    covariates: params.covariates ?? [],
+    adjustPcoa: params.adjustPcoa ?? false
   } satisfies BetaParams));
   const betaParams = $derived(JSON.parse(betaKey) as BetaParams);
   const betaView = $derived(params.betaView ?? 'all');
 
   const screenKey = $derived(JSON.stringify({
     distanceMetric: betaParams.distanceMetric,
-    normalization: effectiveNormalization(betaParams.distanceMetric, betaParams.normalization),
+    normalization: betaParams.normalization,
     covariates: betaParams.covariates ?? [],
     // Taxa are counted at the rank the samples are compared at.
     ranks: [params.rankLevel ?? ''],
@@ -138,7 +130,10 @@
     legendPos: params.legendPos ?? 'bottom',
     trendLine: params.trendLine ?? false,
     facetBy: params.facetBy ?? [],
-    freeY: params.facetFreeY ?? false
+    freeY: params.facetFreeY ?? false,
+    barStat: params.barStat ?? 'sum',
+    barPosition: params.barPosition ?? 'stack',
+    barOrder: params.barOrder ?? 'name'
   } satisfies CustomPlotSpec));
   const customSpec = $derived(JSON.parse(customKey) as CustomPlotSpec);
 
@@ -167,8 +162,9 @@
       // Only what the points depend on: colours, ellipses and the PERMANOVA settings change nothing here.
       case 'beta-diversity': return JSON.stringify(betaView === 'drivers' || betaView === 'simper' ? null : {
         distanceMetric: betaParams.distanceMetric,
-        normalization: effectiveNormalization(betaParams.distanceMetric, betaParams.normalization),
-        nAxes: betaParams.nAxes
+        normalization: betaParams.normalization,
+        nAxes: betaParams.nAxes,
+        ...(betaParams.adjustPcoa ? { covariates: betaParams.covariates } : {})
       });
       case 'variable-screen': return screenKey;
       case 'abundance-plot': return JSON.stringify({ taxa: params.taxon ? [params.taxon] : [] });
@@ -232,7 +228,7 @@
   const permanovaKey = $derived(block.plotType === 'beta-diversity' && shouldRender && (betaView === 'all' || betaView === 'drivers')
     ? JSON.stringify({
       distanceMetric: betaParams.distanceMetric,
-      normalization: effectiveNormalization(betaParams.distanceMetric, betaParams.normalization),
+      normalization: betaParams.normalization,
       covariates: betaParams.covariates
     }) : null);
 
@@ -255,7 +251,9 @@
   function runSimper(groupA: string, groupB: string) {
     const groupBy = betaParams.colorBy;
     if (!groupBy) return Promise.resolve(null);
-    return compute.simper(viewSpec, betaParams, groupBy, groupA, groupB, block.id);
+    // SIMPER splits up Bray-Curtis dissimilarities, whatever distance the PCoA uses.
+    const normalization = validNormalization(distanceNormalizations('braycurtis', isRawCounts), params.normalization);
+    return compute.simper(viewSpec, { ...betaParams, normalization }, groupBy, groupA, groupB, block.id);
   }
 
   // ─── Abundance plot: differential-abundance test via the compute worker ──────
@@ -335,13 +333,14 @@
   const subtitle = $derived((() => {
     const parts: string[] = [];
     if (meta.rank && params.rankLevel) parts.push(params.rankLevel);
+    if (block.plotType === 'sequencing-depth' && params.readsColumn) parts.push(`reads from ${params.readsColumn}`);
     if (meta.chartStyle && params.chartStyle === 'box') parts.push('box plot');
     if (meta.abundance && params.taxon) parts.push(params.taxon);
     if (meta.abundance && params.logScale) parts.push('log10');
     if (meta.groupBy && params.groupBy) parts.push(`grouped by ${params.groupBy}`);
     if ((meta.facet || meta.custom) && facetBy.length) parts.push(`split by ${facetBy.map(k => (k === COMBINED_LABEL && params.combine ? combinedNames(params.combine).label : k)).join(' and ')}`);
-    // Name what is really applied: rarefaction is skipped for data without counts.
-    const normalization = meta.distance || meta.screen ? effectiveNormalization(betaParams.distanceMetric, betaParams.normalization) : alphaParams.normalization;
+    // Name what is really applied, which can differ from the saved choice.
+    const normalization = meta.distance || meta.screen ? betaParams.normalization : alphaParams.normalization;
     if (meta.normalization && normalization !== 'none') parts.push(normalization);
     if ((meta.distance || meta.screen) && params.distanceMetric) parts.push(params.distanceMetric);
     if (block.plotType === 'beta-diversity' && params.betaView && params.betaView !== 'all') parts.push(BETA_VIEW_LABELS[params.betaView]);
@@ -471,7 +470,7 @@
       {:else}
         <ResizablePlot scale={params.plotScale ?? 1} targetScale={block.params.plotScale ?? 1} onScaleChange={onScale}>
           {#if block.plotType === 'sequencing-depth' && loaded.qc}
-            <SequencingDepthPlot qcMetrics={loaded.qc} isRawCounts={loaded.view.isRawCounts} view={loaded.view} {facetBy} {freeY} />
+            <SequencingDepthPlot qcMetrics={loaded.qc} isRawCounts={loaded.view.isRawCounts} readsColumn={params.readsColumn ?? null} view={loaded.view} {facetBy} {freeY} />
           {:else if block.plotType === 'observed-taxa' && loaded.qc}
             <ObservedTaxaPlot qcMetrics={loaded.qc} groupBy={params.groupBy} phyloseqData={loaded.view}
               chartStyle={params.chartStyle ?? 'bar'} sortByGroup={params.sortByGroup ?? false} {facetBy} {freeY} />
