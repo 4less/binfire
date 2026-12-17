@@ -2,8 +2,8 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Design-system color tokens, mirrored from tailwind.config.js so component
-   scoped styles can reference them via var(--md-sys-color-*). */
+/* Design-system colours per theme. Tailwind classes (bg-surface, text-primary, …) use
+   these too, see tailwind.config.js. Charts: src/lib/plots/chartTheme.ts. */
 :root {
   --md-sys-color-primary: #55d7ed;
   --md-sys-color-primary-container: #005f6b;
@@ -26,6 +26,37 @@
   --md-sys-color-outline: #889393;
   --md-sys-color-outline-variant: #3f4949;
   --md-sys-color-error: #ffb4ab;
+  --md-sys-color-on-error: #690005;
+  --md-sys-color-background: #121416;
+  --md-sys-color-on-background: #e2e2e5;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  --md-sys-color-primary: #00788a;
+  --md-sys-color-primary-container: #005e6c;
+  --md-sys-color-on-primary: #ffffff;
+  --md-sys-color-on-primary-container: #00707c;
+  --md-sys-color-secondary: #4a5a62;
+  --md-sys-color-tertiary: #7443c4;
+  --md-sys-color-tertiary-container: #e9ddff;
+  --md-sys-color-surface: #ffffff;
+  --md-sys-color-surface-dim: #eef1f2;
+  --md-sys-color-surface-bright: #ffffff;
+  --md-sys-color-surface-container-lowest: #e9edef;
+  --md-sys-color-surface-container-low: #f7f9fa;
+  --md-sys-color-surface-container: #ffffff;
+  --md-sys-color-surface-container-high: #f0f3f4;
+  --md-sys-color-surface-container-highest: #e2e6e7;
+  --md-sys-color-surface-variant: #e2e6e7;
+  --md-sys-color-on-surface: #1b1f21;
+  --md-sys-color-on-surface-variant: #465155;
+  --md-sys-color-outline: #70797b;
+  --md-sys-color-outline-variant: #b9c3c6;
+  --md-sys-color-error: #ba1a1a;
+  --md-sys-color-on-error: #ffffff;
+  --md-sys-color-background: #ffffff;
+  --md-sys-color-on-background: #1b1f21;
 }
 
 @layer base {
@@ -38,9 +69,28 @@
   }
 }
 
+/* ─── Report spacing ───────────────────────────────────────────────────────────
+   Set by the "Spacing" control in the sidebar (data-spacing on the app shell). */
+:root {
+  --block-gap: 1.25rem;   /* between blocks */
+  --block-pad: 1rem;      /* card edge to content */
+  --section-gap: 1.25rem; /* between charts and tables of one block */
+  --text-gap: 0.625rem;   /* below headings, between parameter fields */
+  --field-pad: 0.5rem;    /* inside parameter inputs */
+}
+[data-spacing='tight'] { --block-gap: 0.625rem; --block-pad: 0.75rem; --section-gap: 0.75rem; --text-gap: 0.4rem; --field-pad: 0.35rem 0.5rem; }
+[data-spacing='roomy'] { --block-gap: 2.25rem; --block-pad: 1.5rem; --section-gap: 2rem; --text-gap: 1rem; --field-pad: 0.625rem; }
+
+.report-canvas .module-card { padding: var(--block-pad); }
+.report-canvas .block-subtitle { margin-bottom: var(--text-gap); }
+.report-canvas .space-y-8 > :not([hidden]) ~ :not([hidden]),
+.report-canvas .space-y-6 > :not([hidden]) ~ :not([hidden]) { margin-top: var(--section-gap); }
+.report-canvas .params-panel { padding: var(--block-pad); margin-bottom: var(--text-gap); row-gap: var(--text-gap); }
+.report-canvas .params-panel .select-field { padding: var(--field-pad); }
+
 @layer components {
   .glass-panel {
-    background: rgba(30, 32, 34, 0.6);
+    background: color-mix(in srgb, var(--md-sys-color-surface-container) 85%, transparent);
     backdrop-filter: blur(12px);
     -webkit-backdrop-filter: blur(12px);
   }
@@ -54,10 +104,10 @@
     width: 4px;
   }
   .custom-scrollbar::-webkit-scrollbar-track {
-    background: #121416;
+    background: var(--md-sys-color-surface);
   }
   .custom-scrollbar::-webkit-scrollbar-thumb {
-    background: #3f4949;
+    background: var(--md-sys-color-outline-variant);
     border-radius: 10px;
   }
 
@@ -116,15 +166,9 @@
 /* ─── PDF export / print layout ────────────────────────────────────────────────
    `html.printing` is set by exportReportPdf() just before window.print(), so the
    charts can be re-measured at the page width first. The same rules are what
-   makes the PDF: app chrome and editing controls go, the report stays. */
+   makes the PDF: app chrome and editing controls go, the report stays. Paper size
+   and margins (@page), --pdf-width, --pdf-zoom and data-pdf-layout come from there. */
 .print-only { display: none; }
-
-@page {
-  size: A4;
-  margin: 12mm;
-  /* Paint the page margins too, so the dark report has no white frame. */
-  background: #121416;
-}
 
 html.printing,
 html.printing body {
@@ -147,12 +191,14 @@ html.printing .compute-overlay,
 html.printing .modebar-container,
 html.printing .report-canvas button:not(.cell-btn),
 html.printing .report-canvas input,
+html.printing .tv-search,
+html.printing .report-canvas details:not([open]),
 html.printing .report-canvas tr.filter-row {
   display: none !important;
 }
 html.printing .print-only { display: block; }
 
-/* Report column = printable width of an A4 page (210mm − 2 × 12mm) */
+/* Report column = printable width of the page; text size is a zoom of the whole column */
 html.printing .report-main {
   margin: 0 !important;
   padding: 0 !important;
@@ -160,18 +206,24 @@ html.printing .report-main {
   background: transparent !important;
 }
 html.printing .report-main > div {
-  width: 186mm;
+  zoom: var(--pdf-zoom);
+  width: calc(var(--pdf-width) / var(--pdf-zoom));
   max-width: none;
   margin: 0;
 }
-html.printing .app-shell { min-height: 0 !important; }
+/* Not a flex box: Firefox ignores forced page breaks inside one */
+html.printing .app-shell { display: block !important; min-height: 0 !important; }
 
 /* Flatten cards and un-clip scrolling tables so nothing is cut off */
 html.printing .module-card {
   box-shadow: none !important;
-  background: var(--md-sys-color-surface-container) !important;
-  padding: 5mm;
+  border: 0 !important;
+  background: none !important;
+  padding: 0 !important;
 }
+html.printing .block-row[data-kind='text'] > div { padding-left: 0; }
+/* Blocks without a result are left out */
+html.printing .block-row:has([data-not-ready]) { display: none !important; }
 html.printing .tv-wrap,
 html.printing .dt-wrap,
 html.printing .table-wrap,
@@ -181,10 +233,26 @@ html.printing .overflow-x-auto {
 }
 html.printing .tv-table thead th { position: static !important; }
 html.printing .tv-more { display: none !important; }
+/* Narrower cells, so wide tables need less shrinking */
+html.printing .tv-table th, html.printing .tv-table td { padding-left: 0.3rem; padding-right: 0.3rem; }
+html.printing .report-canvas select { appearance: none; background: none; border: 0; padding: 0; font-weight: 600; }
 html.printing .cell-btn { text-decoration: none; cursor: default; }
 
 /* Page breaks: keep charts, table rows and headings whole */
-html.printing .block-row { margin-bottom: 5mm; }
+html.printing .block-row { margin-bottom: var(--block-gap); }
+html.printing .block-row[data-kind='text'] { break-after: avoid; page-break-after: avoid; }
+
+/* One block per page: a plot brings the text above it along */
+html.printing[data-pdf-layout='pages'] .block-row[data-kind='plot'],
+html.printing[data-pdf-layout='pages'] .block-row[data-kind='plot'] + .add-zone + .block-row[data-kind='text'] { break-before: page; }
+html.printing[data-pdf-layout='pages'] .add-zone:first-child + .block-row,
+html.printing[data-pdf-layout='pages'] .block-row[data-kind='text'] + .add-zone + .block-row { break-before: auto; }
+
+/* Two columns: a plot without a neighbour takes the whole row */
+html.printing[data-pdf-layout='columns'] .report-canvas { display: flex; flex-wrap: wrap; column-gap: var(--block-gap); }
+html.printing[data-pdf-layout='columns'] .block-row { flex: 1 1 calc(50% - var(--block-gap)); min-width: 0; }
+html.printing[data-pdf-layout='columns'] .block-row[data-wide] { flex-basis: 100%; }
+html.printing[data-pdf-layout='columns'] .block-row:not([data-wide]) .module-card { height: 100%; }
 html.printing .module-card,
 html.printing .js-plotly-plot,
 html.printing tr {
@@ -206,6 +274,14 @@ html.printing .module-card .space-y-6 > div {
 @media screen {
   /* While the dialog is opening the page is briefly in print layout on screen. */
   html.printing { overflow: hidden; }
+  html.printing::after {
+    content: 'Laying out pages…';
+    position: fixed; inset: 0; z-index: 100;
+    display: grid; place-items: center;
+    font: 600 1rem Inter, sans-serif;
+    color: var(--md-sys-color-on-surface);
+    background: var(--md-sys-color-surface);
+  }
 }
 
 /* ─── Plotly toolbar (modebar) placement ───────────────────────────────────────

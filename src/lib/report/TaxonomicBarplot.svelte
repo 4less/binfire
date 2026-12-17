@@ -4,14 +4,22 @@
   import { getPlotScaleCtx } from '$lib/plots/ResizablePlot.svelte';
   import { themedLayout, COLORS, CATEGORICAL_PALETTE } from '$lib/plotTheme.js';
   import type { BarplotResult } from '$lib/computations.js';
+  import type { SampleView } from '$lib/types.js';
+  import { groupLabel } from '$lib/metadata.js';
+  import { facetChart, PANEL_HEIGHT, type FacetedChart } from './facets.js';
+  import { facetFieldsOf } from './customPlot.js';
 
   interface Props {
     /** Precomputed series (sample order, group blocks, stacked relative abundances) from the worker. */
     result: BarplotResult;
     groupBy?: string | null;
+    /** Supplies the metadata of the samples. */
+    view: SampleView;
+    /** Variables to split the plot into panels by. */
+    facetBy?: string[];
   }
 
-  let { result, groupBy = null }: Props = $props();
+  let { result, groupBy = null, view, facetBy = [] }: Props = $props();
 
   const OTHER_COLOR = COLORS.outlineVariant;
 
@@ -102,10 +110,57 @@
     annotations: groupOverlay.annotations,
     margin: { l: 70, r: 130, t: groupBy ? MARGIN_T : 10, b: MARGIN_B }
   }));
+
+  const chart = $derived.by<FacetedChart>(() => {
+    const facets = facetFieldsOf(view, facetBy);
+    const whole = { data: plotData, layout };
+    if (facets.length === 0) return whole;
+    const index = new Map(view.sampleNames.map((name, i) => [name, i]));
+    const rows = orderedNames.map((name, position) => {
+      const record = view.sampleData[index.get(name)!];
+      return { ...Object.fromEntries(facets.map(f => [f.key, record?.[f.key] ?? null])), __position: position, __group: groupBy ? groupLabel(record?.[groupBy]) : '' };
+    });
+    const groups = groupBy ? [...new Set(groupBlocks.map(b => b.name))] : [];
+    const colorOf = (g: string) => CATEGORICAL_PALETTE[groups.indexOf(g) % CATEGORICAL_PALETTE.length];
+    const perPx = 1 / (PANEL_HEIGHT * (scaleCtx?.get() ?? 1));
+
+    const out = facetChart(whole, rows, facets, part => {
+      const at = part.map(r => r.__position);
+      // The group strip above each panel; its colours are explained in the legend.
+      const shapes: Partial<Shape>[] = [];
+      let start = 0;
+      part.forEach((r, i) => {
+        if (groups.length === 0 || (i + 1 < part.length && part[i + 1].__group === r.__group)) return;
+        shapes.push({
+          type: 'rect', xref: 'x', yref: 'y domain' as 'y', x0: start - 0.5, x1: i + 0.5, y0: 1 + 3 * perPx, y1: 1 + 10 * perPx,
+          fillcolor: colorOf(r.__group), line: { width: 0 }, layer: 'above'
+        });
+        start = i + 1;
+      });
+      return {
+        data: plotData.map(t => {
+          const { x, y } = t as { x: string[]; y: number[] };
+          return { ...t, x: at.map(i => x[i]), y: at.map(i => y[i]) } as Data;
+        }),
+        shapes,
+        order: at.map(i => orderedNames[i])
+      };
+    }, { ownX: true, titleGap: groups.length ? 11 : 0 });
+
+    if (out.height && groups.length) {
+      out.data = [...out.data, ...groups.map((g, i) => ({
+        type: 'scatter', mode: 'markers', name: g, x: [null], y: [null], showlegend: true, hoverinfo: 'skip',
+        legendgroup: '__strip', legendrank: 2000 + i, ...(i === 0 ? { legendgrouptitle: { text: groupBy } } : {}),
+        marker: { color: colorOf(g), symbol: 'square', size: 10 }
+      } as unknown as Data))];
+    }
+    return out;
+  });
 </script>
 
 {#if plotData.length > 0}
-  <PlotlyChart data={plotData} {layout} height={BASE_HEIGHT} class="w-full" />
+  <PlotlyChart data={chart.data} layout={chart.layout} height={chart.height ?? BASE_HEIGHT} class="w-full" />
+  {#if chart.note}<p class="text-[11px] mt-1 italic" style="color:var(--md-sys-color-on-surface-variant)">{chart.note}</p>{/if}
 {:else}
   <p class="text-sm p-4 text-center italic" style="color:var(--md-sys-color-on-surface-variant)">
     No taxa to display with the current filters.

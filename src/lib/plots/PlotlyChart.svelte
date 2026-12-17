@@ -5,6 +5,10 @@
   import { getPlotScaleCtx } from './ResizablePlot.svelte';
   import { getPlotDisplayCtx, applyLegendPos, modebarConfig, applyStyleToLayout, applyStyleToData } from './plotDisplay.js';
 
+  import { enqueueRender } from './renderQueue.js';
+  import { themeData, themeLayout, trackRender } from './chartTheme.js';
+  import { theme } from '../theme.svelte.js';
+
   interface Props {
     data: Data[];
     layout?: Partial<Layout>;
@@ -19,7 +23,11 @@
   // ResizablePlot (1 when unwrapped). Lets a single bottom handle resize every
   // chart in a block uniformly, including multi-chart plots.
   const scaleCtx = getPlotScaleCtx();
-  const effHeight = $derived(Math.round(height * (scaleCtx?.get() ?? 1)));
+  const effHeight = $derived.by(() => {
+    const h = height * (scaleCtx?.get() ?? 1);
+    const print = theme.print;
+    return Math.round(print ? Math.min(print.maxChartHeight, h * print.chartHeight) : h);
+  });
 
   // Block-level display options (legend / toolbar placement), applied on top of
   // the layout the plot component built.
@@ -27,8 +35,10 @@
   const legendPos = $derived(displayCtx?.get().legendPos);
   const modebarPos = $derived(displayCtx?.get().modebarPos);
   const style = $derived(displayCtx?.get().style);
-  const effData = $derived(applyStyleToData(data, style));
-  const effLayout = $derived(applyStyleToLayout(applyLegendPos(layout, legendPos), data, style));
+  const light = $derived(theme.current === 'light');
+  const fontScale = $derived(theme.print?.chartFont ?? 1);
+  const effData = $derived(themeData(applyStyleToData(data, style), light, fontScale));
+  const effLayout = $derived(themeLayout(applyStyleToLayout(applyLegendPos(layout, legendPos), data, style), light, fontScale, theme.print !== null));
 
   let container: HTMLDivElement;
   let Plotly: typeof import('plotly.js') | null = null;
@@ -43,65 +53,81 @@
     return Plotly;
   }
 
-  async function renderPlot() {
-    if (!container || !data?.length) return;
+  /** What the next drawing has to do: redraw, or only fit the new size. */
+  let needsDraw = false;
+  let destroyed = false;
+  let drawn = $state(false);
+
+  async function paint() {
+    if (destroyed) return;
     const P = await loadPlotly();
-
-    const mergedConfig: Partial<Config> = { ...BASE_CONFIG, ...config, ...modebarConfig(modebarPos) };
-
-    if (plotInitialized) {
+    if (destroyed || !container || !data?.length) return;
+    if (!plotInitialized || needsDraw) {
+      needsDraw = false;
+      const mergedConfig: Partial<Config> = { ...BASE_CONFIG, ...config, ...modebarConfig(modebarPos) };
+      if (!plotInitialized) {
+        plotInitialized = true;
+        await P.newPlot(container, effData, effLayout, mergedConfig);
+        drawn = true;
+        return;
+      }
       await P.react(container, effData, effLayout, mergedConfig);
-    } else {
-      await P.newPlot(container, effData, effLayout, mergedConfig);
-      plotInitialized = true;
+    }
+    // `react` keeps the previous size, so a new size needs an explicit re-measure.
+    const size = (container as unknown as { _fullLayout?: { width: number; height: number } })._fullLayout;
+    if (!destroyed && size && (Math.abs(size.width - container.clientWidth) > 1 || Math.abs(size.height - container.clientHeight) > 1)) {
+      await P.Plots.resize(container);
     }
   }
 
-  onMount(() => {
-    renderPlot();
+  const schedule = () => trackRender(enqueueRender(container, paint));
 
+  onMount(() => {
     // `responsive: true` only reacts to window resizes, so the chart misses
-    // container-only width changes (e.g. collapsing the sidebar). Observe the
-    // container and re-measure whenever its box changes; rAF-coalesced to avoid
-    // the ResizeObserver feedback-loop warning.
+    // container-only width changes (e.g. collapsing the sidebar).
     if (typeof ResizeObserver !== 'undefined') {
-      let raf = 0;
-      resizeObserver = new ResizeObserver(() => {
-        if (raf) cancelAnimationFrame(raf);
-        raf = requestAnimationFrame(() => {
-          if (container && plotInitialized && Plotly) Plotly.Plots.resize(container);
-        });
-      });
+      resizeObserver = new ResizeObserver(() => { if (plotInitialized) schedule(); });
       resizeObserver.observe(container);
     }
   });
 
   onDestroy(() => {
+    destroyed = true;
     resizeObserver?.disconnect();
     if (container && plotInitialized && Plotly) {
       Plotly.purge(container);
     }
   });
 
-  // Re-render when data/layout change
+  // Redraw when data, layout or toolbar change.
   $effect(() => {
-    // Access reactive inputs so this effect reruns when they change
-    const _data = effData;
-    const _layout = effLayout;
-    const _modebar = modebarPos;
-    if (_data && plotInitialized !== undefined) {
-      renderPlot();
-    }
+    void effData; void effLayout; void modebarPos;
+    needsDraw = true;
+    schedule();
   });
 
-  // Resize the Plotly canvas when the container height changes. `react()` keeps
-  // the previous size, so a height change needs an explicit re-measure.
+  // The size follows once the new height is in the page.
   $effect(() => {
-    const _h = effHeight;
-    if (container && plotInitialized && Plotly) {
-      Plotly.Plots.resize(container);
-    }
+    void effHeight;
+    if (plotInitialized) schedule();
   });
 </script>
 
-<div bind:this={container} class="{className} {modebarPos ? `modebar-${modebarPos}` : ''}" style:height="{effHeight}px"></div>
+<div bind:this={container} class="{className} {modebarPos ? `modebar-${modebarPos}` : ''}" data-pending={!drawn || undefined} style:height="{effHeight}px"></div>
+
+<style>
+  /* Only visible when drawing takes noticeably long. */
+  [data-pending] { position: relative; }
+  [data-pending]::before {
+    content: 'Drawing…';
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    font-size: 0.75rem;
+    color: var(--md-sys-color-on-surface-variant);
+    opacity: 0;
+    animation: chart-pending 0.2s 0.2s forwards;
+  }
+  @keyframes chart-pending { to { opacity: 0.8; } }
+</style>

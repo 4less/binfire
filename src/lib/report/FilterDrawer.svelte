@@ -11,9 +11,9 @@
 </script>
 
 <aside class="no-print fixed right-0 top-16 h-[calc(100vh-4rem-2rem)] w-80 z-40 bg-surface-container-low
-              border-l border-cyan-900/10 shadow-[-10px_0_30px_rgba(0,0,0,0.3)] flex flex-col
+              border-l border-outline-variant/30 shadow-[-10px_0_30px_rgba(0,0,0,0.15)] flex flex-col
               overflow-y-auto custom-scrollbar">
-  <div class="p-5 border-b border-white/5 flex items-center justify-between">
+  <div class="p-5 border-b border-outline-variant/20 flex items-center justify-between">
     <div>
       <h2 class="text-tertiary font-bold text-[10px] uppercase tracking-widest mb-0.5">Filters Library</h2>
       <p class="text-on-surface-variant text-[10px]">Reusable across any plot block</p>

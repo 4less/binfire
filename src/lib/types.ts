@@ -16,6 +16,9 @@ export interface PhyloseqData {
   isRawCounts: boolean;
 }
 
+/** The samples of a (filtered) dataset without its abundances: all the page itself needs to draw a block. */
+export type SampleView = Pick<PhyloseqData, 'nTaxa' | 'nSamples' | 'sampleNames' | 'sampleData' | 'isRawCounts'>;
+
 export interface TaxonomyRow {
   Kingdom?: string;
   Phylum?: string;
@@ -168,7 +171,7 @@ export interface PCoAResult {
   coordinates: Float64Array;
   nSamples: number;
   nAxes: number;
-  /** Proportion of variance explained by each axis */
+  /** Each axis' share of the total variation (its eigenvalue over the sum of all, as in ape::pcoa) */
   varianceExplained: number[];
 }
 
@@ -300,6 +303,7 @@ export type PlotType =
   | 'beta-diversity'
   | 'abundance-plot'
   | 'differential-abundance'
+  | 'variable-screen'
   | 'custom'
   | 'data-table';
 
@@ -360,6 +364,9 @@ export interface ValueRecode {
  */
 export type BetaView = 'all' | 'ordination' | 'drivers' | 'simper' | 'ordination3d' | 'scree' | 'heatmap';
 
+/** Scale of taxon abundances used as custom-plot variables. `raw` = the values as loaded. */
+export type TaxonScale = 'relative' | 'clr' | 'raw';
+
 /** Custom-plot aesthetic mapping: each aesthetic → a dataset field key (or null). */
 export interface PlotAes {
   x?: string | null;
@@ -369,6 +376,14 @@ export interface PlotAes {
   shape?: string | null;
   size?: string | null;
   group?: string | null;
+}
+
+/** Several numeric columns stacked into one value column plus one that names the source (tidyr's pivot_longer). */
+export interface ColumnCombination {
+  columns: string[];
+  /** Names shown for the two new variables; empty = derived from the columns. */
+  valueName?: string;
+  labelName?: string;
 }
 
 /** Per-block plot parameters. Only the keys relevant to `plotType` are used. */
@@ -386,6 +401,8 @@ export interface PlotParams {
   daMethods?: DAMethod[];
   /** Differential abundance: skip taxa present in less than this percentage of samples. */
   minPrevalence?: number;
+  /** Variable screen: percentage of samples the selection of independent variables has to keep. */
+  minComplete?: number;
   /** Differential abundance and PERMANOVA: metadata columns to adjust for. */
   covariates?: string[];
   normalization?: NormalizationMethod;
@@ -423,6 +440,18 @@ export interface PlotParams {
   aes?: PlotAes;
   /** Custom plot: Y-axis scale transform. */
   yTrans?: AxisTransform;
+  /** Custom plot: taxa (at `rankLevel`) whose abundance can be mapped to an aesthetic. */
+  taxa?: string[];
+  /** Custom plot: scale of those abundances (default: relative). */
+  taxonScale?: TaxonScale;
+  /** Custom plot, points: straight trend line and Spearman correlation of two numeric variables. */
+  trendLine?: boolean;
+  /** Custom plot: categorical fields to split into panels by, one panel per combination of their values. */
+  facetBy?: string[];
+  /** Give every panel a Y axis range of its own (default: shared). */
+  facetFreeY?: boolean;
+  /** Custom plot: columns combined into one variable, for this plot only. */
+  combine?: ColumnCombination;
   /** Legend placement. Unset = the plot's own default (custom plot: bottom). */
   legendPos?: LegendPos;
   /** Placement of the Plotly toolbar. Unset = top right, shown on hover. */
@@ -499,6 +528,31 @@ export interface BetaParams {
 }
 
 /** Full persisted report configuration (URL-serializable) */
+/** How much space the report leaves in and between blocks. */
+export type ReportSpacing = 'tight' | 'normal' | 'roomy';
+
+/** Page layout of the PDF export. */
+export interface PdfOptions {
+  paper: 'a4' | 'a3' | 'letter';
+  landscape: boolean;
+  /** Margins in mm. */
+  marginX: number;
+  marginY: number;
+  /** Blocks one after another, one per page, or plots side by side. */
+  layout: 'continuous' | 'pages' | 'columns';
+  spacing: ReportSpacing;
+  theme: 'light' | 'dark';
+  /** Sizes in percent of the normal size. */
+  textScale: number;
+  chartTextScale: number;
+  chartHeight: number;
+  /** Report title; null or empty = none. */
+  title: string | null;
+  /** Print sample counts and date at the top. */
+  details: boolean;
+  pageNumbers: boolean;
+}
+
 export interface ReportConfig {
   blocks: ReportBlock[];
   sampleFilters: SampleFilter[];
@@ -507,6 +561,8 @@ export interface ReportConfig {
   recodes?: ValueRecode[];
   /** Column types set by the user, by column name; all other columns are inferred. */
   columnTypes?: Record<string, ColumnType>;
+  spacing?: ReportSpacing;
+  pdf?: PdfOptions;
   version: number;
 }
 

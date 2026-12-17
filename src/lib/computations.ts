@@ -3,8 +3,10 @@
  * All functions operate on raw Float64Array data to avoid allocation overhead.
  */
 
+import { mulberry32 } from './permanova.js';
 import type {
   PhyloseqData,
+  SampleView,
   TaxonomyRow,
   SampleQCMetrics,
   AlphaDiversityResult,
@@ -280,9 +282,19 @@ function euclidean(a: Float64Array, b: Float64Array): number {
   return Math.sqrt(sum);
 }
 
+/**
+ * The normalization a distance is really computed on. Aitchison distances are
+ * defined on CLR values; Bray-Curtis and Jaccard cannot use those, because they
+ * can be negative, and take the values as loaded instead.
+ */
+export function effectiveNormalization(metric: BetaParams['distanceMetric'], normalization: NormalizationMethod): NormalizationMethod {
+  if (metric === 'aitchison') return 'clr';
+  return normalization === 'clr' ? 'none' : normalization;
+}
+
 export function computeDistanceMatrix(
   data: PhyloseqData,
-  params: BetaParams
+  params: Pick<BetaParams, 'distanceMetric' | 'normalization'>
 ): DistanceMatrix {
   // For Aitchison, apply CLR first; for Bray-Curtis rarefaction is recommended
   let matrix: Float64Array;
@@ -306,15 +318,15 @@ export function computeDistanceMatrix(
         ? euclidean
         : brayCurtis;
 
+  const samples = Array.from({ length: n }, (_, s) => {
+    const v = new Float64Array(data.nTaxa);
+    for (let t = 0; t < data.nTaxa; t++) v[t] = matrix[t * n + s];
+    return v;
+  });
+
   for (let i = 0; i < n; i++) {
-    const vecI = new Float64Array(data.nTaxa);
-    for (let t = 0; t < data.nTaxa; t++) vecI[t] = matrix[t * n + i];
-
     for (let j = i + 1; j < n; j++) {
-      const vecJ = new Float64Array(data.nTaxa);
-      for (let t = 0; t < data.nTaxa; t++) vecJ[t] = matrix[t * n + j];
-
-      const d = distFn(vecI, vecJ);
+      const d = distFn(samples[i], samples[j]);
       dist[i * n + j] = d;
       dist[j * n + i] = d;
     }
@@ -369,14 +381,19 @@ export function computePCoA(distMatrix: DistanceMatrix, nAxes = 3): PCoAResult {
   const eigenvectors: Float64Array[] = [];
 
   const Bcopy = new Float64Array(B);
+  // Sum of all eigenvalues: the total variation the axes are a share of.
+  let trace = 0;
+  for (let i = 0; i < n; i++) trace += B[i * n + i];
+  // Seeded, so that the axes do not flip from one run to the next.
+  const rand = mulberry32(20240611);
 
   for (let k = 0; k < actualAxes; k++) {
     // Initialize random vector
     let vec = new Float64Array(n);
-    for (let i = 0; i < n; i++) vec[i] = Math.random() - 0.5;
+    for (let i = 0; i < n; i++) vec[i] = rand() - 0.5;
 
     // Power iteration
-    for (let iter = 0; iter < 200; iter++) {
+    for (let iter = 0; iter < 500; iter++) {
       const newVec = new Float64Array(n);
       for (let i = 0; i < n; i++) {
         for (let j = 0; j < n; j++) {
@@ -388,7 +405,13 @@ export function computePCoA(distMatrix: DistanceMatrix, nAxes = 3): PCoAResult {
       for (let i = 0; i < n; i++) norm += newVec[i] * newVec[i];
       norm = Math.sqrt(norm);
       if (norm < 1e-12) break;
-      for (let i = 0; i < n; i++) vec[i] = newVec[i] / norm;
+      let change = 0;
+      for (let i = 0; i < n; i++) {
+        const v = newVec[i] / norm;
+        change = Math.max(change, Math.abs(v - vec[i]));
+        vec[i] = v;
+      }
+      if (change < 1e-10) break;
     }
 
     // Compute eigenvalue: lambda = v^T B v
@@ -412,12 +435,11 @@ export function computePCoA(distMatrix: DistanceMatrix, nAxes = 3): PCoAResult {
 
   // Compute coordinates: X_ik = sqrt(max(lambda_k, 0)) * v_ik
   const coordinates = new Float64Array(n * actualAxes);
-  const totalPositiveVariance = eigenvalues.reduce((s, v) => s + Math.max(v, 0), 0);
   const varianceExplained: number[] = [];
 
   for (let k = 0; k < actualAxes; k++) {
     const scale = Math.sqrt(Math.max(eigenvalues[k], 0));
-    const varExp = totalPositiveVariance > 0 ? Math.max(eigenvalues[k], 0) / totalPositiveVariance : 0;
+    const varExp = trace > 0 ? Math.max(eigenvalues[k], 0) / trace : 0;
     varianceExplained.push(varExp);
     for (let i = 0; i < n; i++) {
       coordinates[i * actualAxes + k] = scale * eigenvectors[k][i];
@@ -641,6 +663,26 @@ export interface ViewSpec {
   taxonFilter?: SavedFilter | null;
   /** Aggregate surviving taxa to this rank. `null`/undefined = keep OTU level. */
   rankLevel?: RankLevel;
+}
+
+/** What `deriveView` returns apart from the abundances: cheap enough for the UI thread. */
+export function deriveSampleView(data: PhyloseqData, spec: ViewSpec): SampleView {
+  const taxonIdx = spec.taxonFilter ? applyTaxonFilter(data, spec.taxonFilter) : null;
+  const sCols = spec.sampleFilter ? applySampleFilter(data, spec.sampleFilter) : null;
+  const rank = spec.rankLevel ?? null;
+  let nTaxa = taxonIdx?.length ?? data.nTaxa;
+  if (rank) {
+    const names = new Set<string>();
+    for (const t of taxonIdx ?? data.taxonomy.keys()) names.add((data.taxonomy[t]?.[rank] as string | undefined) ?? 'Unknown');
+    nTaxa = names.size;
+  }
+  return {
+    nTaxa,
+    nSamples: sCols?.length ?? data.nSamples,
+    sampleNames: sCols ? sCols.map(s => data.sampleNames[s]) : data.sampleNames,
+    sampleData: sCols ? sCols.map(s => data.sampleData[s]) : data.sampleData,
+    isRawCounts: data.isRawCounts
+  };
 }
 
 const rangeArr = (n: number): number[] => Array.from({ length: n }, (_, i) => i);

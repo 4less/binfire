@@ -34,7 +34,7 @@ export function mulberry32(seed: number): () => number {
   };
 }
 
-function shuffle<T extends { [i: number]: number; length: number }>(arr: T, rand: () => number): void {
+export function shuffle<T extends { [i: number]: number; length: number }>(arr: T, rand: () => number): void {
   for (let i = arr.length - 1; i > 0; i--) {
     const j = Math.floor(rand() * (i + 1));
     const tmp = arr[i];
@@ -44,7 +44,7 @@ function shuffle<T extends { [i: number]: number; length: number }>(arr: T, rand
 }
 
 /** Squared distances restricted to `idx` (m×m, row-major). */
-function squaredSubmatrix(dist: DistanceMatrix, idx: number[]): Float64Array {
+export function squaredSubmatrix(dist: DistanceMatrix, idx: number[]): Float64Array {
   const m = idx.length;
   const n = dist.n;
   const out = new Float64Array(m * m);
@@ -58,7 +58,7 @@ function squaredSubmatrix(dist: DistanceMatrix, idx: number[]): Float64Array {
   return out;
 }
 
-function totalSS(d2: Float64Array, m: number): number {
+export function totalSS(d2: Float64Array, m: number): number {
   let s = 0;
   for (let a = 0; a < m; a++) for (let b = a + 1; b < m; b++) s += d2[a * m + b];
   return s / m;
@@ -66,17 +66,38 @@ function totalSS(d2: Float64Array, m: number): number {
 
 /** Within-group sum of squares for a factor given as integer group codes. */
 function withinSS(d2: Float64Array, m: number, codes: Int32Array, sizes: Float64Array, acc: Float64Array): number {
-  acc.fill(0);
-  for (let a = 0; a < m; a++) {
-    const g = codes[a];
-    const row = a * m;
-    let s = 0;
-    for (let b = a + 1; b < m; b++) if (codes[b] === g) s += d2[row + b];
-    acc[g] += s;
-  }
+  // List the members of each group, so that only pairs within a group are visited.
+  const members = new Int32Array(m);
+  let start = 0;
+  for (let g = 0; g < sizes.length; g++) { acc[g] = start; start += sizes[g]; }
+  for (let a = 0; a < m; a++) members[acc[codes[a]]++] = a;
   let ss = 0;
-  for (let g = 0; g < sizes.length; g++) ss += acc[g] / sizes[g];
+  start = 0;
+  for (let g = 0; g < sizes.length; g++) {
+    const end = start + sizes[g];
+    let s = 0;
+    for (let i = start; i < end; i++) {
+      const row = members[i] * m;
+      for (let j = i + 1; j < end; j++) s += d2[row + members[j]];
+    }
+    ss += s / sizes[g];
+    start = end;
+  }
   return ss;
+}
+
+/**
+ * Permutation p-value. `draw` permutes once and tells whether the result is at
+ * least as extreme as the observed one. With `stopAfter`, sampling ends once that
+ * many extreme results were seen (Besag & Clifford 1991): a clearly
+ * non-significant test then costs few permutations, and p stays valid.
+ */
+function permutationP(permutations: number, stopAfter: number, draw: () => boolean): number {
+  let exceed = 0;
+  for (let k = 1; k <= permutations; k++) {
+    if (draw() && ++exceed >= stopAfter) return exceed / k;
+  }
+  return (exceed + 1) / (permutations + 1);
 }
 
 /** Model sum of squares for a centred numeric covariate. */
@@ -115,7 +136,7 @@ function residualGower(d2: Float64Array, m: number, base: Float64Array[]): { r: 
 }
 
 /** q'Rq for each column q and a symmetric matrix R. Row by row, so each row is read from memory only once. */
-function quadraticForms(r: Float64Array, m: number, columns: Float64Array[]): Float64Array {
+export function quadraticForms(r: Float64Array, m: number, columns: Float64Array[]): Float64Array {
   const out = new Float64Array(columns.length);
   for (let a = 0; a < m; a++) {
     const row = r.subarray(a * m, a * m + m);
@@ -129,8 +150,8 @@ function quadraticForms(r: Float64Array, m: number, columns: Float64Array[]): Fl
   return out;
 }
 
-/** Partial test of the design's variable: sums of squares and the number of permuted F ≥ observed. */
-function partialTest(d2: Float64Array, m: number, design: Design, permutations: number, rand: () => number) {
+/** Partial test of the design's variable after its base columns (residuals of the base model are permuted). */
+export function partialTest(d2: Float64Array, m: number, design: Pick<Design, 'base' | 'tested' | 'dfResidual'>, permutations: number, rand: () => number, stopAfter = Infinity) {
   const { r, trace } = residualGower(d2, m, design.base);
   // Variable first, then covariates: permuted residuals correlate with those again by chance.
   const columns = [...design.tested, ...design.base.slice(1)];
@@ -141,17 +162,16 @@ function partialTest(d2: Float64Array, m: number, design: Design, permutations: 
   const ssModel = sum(quadraticForms(r, m, design.tested));
   const observed = fOf(ssModel, 0);
   const order = Int32Array.from({ length: m }, (_, i) => i);
-  let exceed = 0;
-  for (let k = 0; k < permutations; k++) {
+  const pValue = permutationP(permutations, stopAfter, () => {
     shuffle(order, rand);
     const ss = quadraticForms(r, m, columns.map(q => {
       const out = new Float64Array(m);
       for (let i = 0; i < m; i++) out[i] = q[order[i]];
       return out;
     }));
-    if (fOf(sum(ss.subarray(0, k1)), sum(ss.subarray(k1))) >= observed * (1 - 1e-10)) exceed++;
-  }
-  return { ssModel, ssRes: trace - ssModel, fStat: observed, exceed };
+    return fOf(sum(ss.subarray(0, k1)), sum(ss.subarray(k1))) >= observed * (1 - 1e-10);
+  });
+  return { ssModel, ssRes: trace - ssModel, fStat: observed, pValue };
 }
 
 export interface PermanovaOptions {
@@ -160,6 +180,13 @@ export interface PermanovaOptions {
   /** Upper bound on permutations per variable (default 999). */
   maxPermutations?: number;
   seed?: number;
+  /** Cap on inner-loop operations over all variables; fewer permutations are used beyond it. */
+  budget?: number;
+  /** Fewest permutations the budget may lead to (default 99). */
+  minPermutations?: number;
+  /** Stop permuting a variable after this many results at least as extreme as the observed one. */
+  stopAfter?: number;
+  onProgress?: (done: number, total: number) => void;
 }
 
 /** Rough cap on inner-loop operations, so large datasets stay responsive. */
@@ -245,16 +272,18 @@ export function computeMetadataPermanova(
   const opsPerPermutation = prepared.reduce((s, p) =>
     s + ((p.idx.length * p.idx.length) / 2) * (p.design ? p.design.base.length - 1 + p.design.tested.length : 1), 0);
   const permutations = opsPerPermutation > 0
-    ? Math.max(Math.min(99, maxPerm), Math.min(maxPerm, Math.floor(OP_BUDGET / opsPerPermutation)))
+    ? Math.max(Math.min(opts.minPermutations ?? 99, maxPerm), Math.min(maxPerm, Math.floor((opts.budget ?? OP_BUDGET) / opsPerPermutation)))
     : maxPerm;
 
   const rand = mulberry32(opts.seed ?? 20240611);
+  const stopAfter = opts.stopAfter ?? Infinity;
   const fullD2 = prepared.some(p => p.idx.length === n)
     ? squaredSubmatrix(dist, Array.from({ length: n }, (_, i) => i))
     : null;
 
   const rows: MetadataAssociation[] = [];
-  for (const p of prepared) {
+  for (const [done, p] of prepared.entries()) {
+    opts.onProgress?.(done, prepared.length);
     const m = p.idx.length;
     const d2 = m === n && fullD2 ? fullD2 : squaredSubmatrix(dist, p.idx);
     const ssTotal = totalSS(d2, m);
@@ -262,9 +291,9 @@ export function computeMetadataPermanova(
     if (!(ssTotal > 0)) { skipped.push({ variable: p.variable, reason: 'all distances are zero' }); continue; }
 
     let ssModel: number;
-    let exceed = 0;
+    let pValue: number;
     if (p.design) {
-      const t = partialTest(d2, m, p.design, permutations, rand);
+      const t = partialTest(d2, m, p.design, permutations, rand, stopAfter);
       const { dfResidual } = p.design;
       rows.push({
         variable: p.variable, kind: p.kind, n: m, levels: p.levels, df: p.df,
@@ -272,7 +301,7 @@ export function computeMetadataPermanova(
         // What the variable adds to the adjusted R² of the covariate-only model.
         adjR2: ((t.ssRes + t.ssModel) / (dfResidual + p.df) - t.ssRes / dfResidual) / (ssTotal / (m - 1)),
         fStat: t.fStat,
-        pValue: (t.exceed + 1) / (permutations + 1),
+        pValue: t.pValue,
         qValue: 1
       });
       continue;
@@ -283,10 +312,10 @@ export function computeMetadataPermanova(
       ssModel = ssTotal - withinSS(d2, m, codes, sizes, acc);
       const perm = Int32Array.from(codes);
       const tol = Math.abs(ssModel) * 1e-10;
-      for (let k = 0; k < permutations; k++) {
+      pValue = permutationP(permutations, stopAfter, () => {
         shuffle(perm, rand);
-        if (ssTotal - withinSS(d2, m, perm, sizes, acc) >= ssModel - tol) exceed++;
-      }
+        return ssTotal - withinSS(d2, m, perm, sizes, acc) >= ssModel - tol;
+      });
     } else {
       const x = p.x!;
       let sxx = 0;
@@ -294,10 +323,10 @@ export function computeMetadataPermanova(
       ssModel = covariateSS(d2, m, x, sxx);
       const perm = Float64Array.from(x);
       const tol = Math.abs(ssModel) * 1e-10;
-      for (let k = 0; k < permutations; k++) {
+      pValue = permutationP(permutations, stopAfter, () => {
         shuffle(perm, rand);
-        if (covariateSS(d2, m, perm, sxx) >= ssModel - tol) exceed++;
-      }
+        return covariateSS(d2, m, perm, sxx) >= ssModel - tol;
+      });
     }
 
     const ssRes = ssTotal - ssModel;
@@ -311,7 +340,7 @@ export function computeMetadataPermanova(
       r2: ssModel / ssTotal,
       adjR2: dfRes > 0 ? 1 - (ssRes / ssTotal) * ((m - 1) / dfRes) : NaN,
       fStat,
-      pValue: (exceed + 1) / (permutations + 1),
+      pValue,
       qValue: 1
     });
   }

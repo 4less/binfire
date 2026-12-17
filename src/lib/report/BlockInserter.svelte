@@ -30,13 +30,13 @@
   });
 </script>
 
-<div class="add-zone group relative flex items-center py-1.5 {alwaysVisible ? 'is-visible' : ''}">
+<div class="add-zone group relative flex items-center {alwaysVisible ? 'is-visible' : ''}">
   <div class="line flex-1 h-px bg-outline-variant transition-opacity duration-200"></div>
 
   <div class="relative mx-3 flex-shrink-0" bind:this={menuEl}>
     <button
       onclick={(e) => { e.stopPropagation(); showMenu = !showMenu; }}
-      class="add-btn w-6 h-6 rounded-full border border-outline-variant flex items-center justify-center
+      class="add-btn w-5 h-5 rounded-full border border-outline-variant flex items-center justify-center
              text-on-surface-variant hover:!opacity-100 hover:border-primary hover:text-primary
              hover:bg-surface-container-high transition-all duration-200 text-sm font-bold leading-none"
       title="Add block here"
@@ -78,6 +78,12 @@
   .hover\:border-primary:hover { border-color: var(--md-sys-color-primary); }
   .hover\:text-primary:hover { color: var(--md-sys-color-primary); }
   .add-menu { top: 100%; }
+
+  /* The button may be taller than the gap: it then overlaps the block edges while hovered. */
+  .add-zone { height: var(--block-gap); }
+  .add-zone.is-visible { height: 2.25rem; }
+  .add-zone:not(:hover):not(:focus-within) .add-btn { pointer-events: none; }
+  .add-zone.is-visible .add-btn { pointer-events: auto !important; }
 
   /* Reveal on hover, unless alwaysVisible */
   .line { opacity: 0; }

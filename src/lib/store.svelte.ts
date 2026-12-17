@@ -21,7 +21,9 @@ import type {
   DifferentialAbundanceRun,
   ValueRecode,
   ColumnType,
-  DAOptions
+  DAOptions,
+  ReportSpacing,
+  PdfOptions
 } from './types.js';
 import { applyRecodes, recodeSourceValues } from './recode.js';
 import { applyColumnTypes, type ColumnInfo } from './columnTypes.js';
@@ -30,6 +32,7 @@ import { collapseToLeafTaxa } from './computations.js';
 import { compute } from './compute.js';
 import { HEATMAP_MAX_SAMPLES } from './resultCache.js';
 import { blockMethods, DEFAULT_DA_METHODS } from './report/daMethods.js';
+import { DEFAULT_PDF_OPTIONS } from './report/exportPdf.js';
 import { packBundle, unpackBundle, type BundleStats } from './report/bundle.js';
 
 /** The full computation input for a plot block (params + resolved filters). */
@@ -62,6 +65,8 @@ function defaultPlotParams(plotType: PlotType): PlotParams {
       return { ...base, rankLevel: null, taxon: null, showViolin: false, logScale: false, excludeAbsent: false, diffAbundance: true };
     case 'differential-abundance':
       return { ...base, ranks: [], topN: 20, daMethods: [...DEFAULT_DA_METHODS], minPrevalence: 10, covariates: [] };
+    case 'variable-screen':
+      return { ...base, rankLevel: 'Genus', normalization: 'rarefaction', distanceMetric: 'braycurtis', covariates: [], daMethods: ['clr-rank'], minPrevalence: 10, minComplete: 70 };
     case 'custom':
       return { ...base, geom: 'point', aes: { x: null, y: null, color: null, fill: null, shape: null, size: null, group: null }, yTrans: 'linear', legendPos: 'bottom' };
     case 'data-table':
@@ -80,7 +85,8 @@ export class AppStore {
 
   // ─── Data ─────────────────────────────────────────────────────────────────
   /** The dataset every plot reads: the loaded data with value recodes and column types applied. */
-  phyloseqData = $state<PhyloseqData | null>(null);
+  // Raw: only ever replaced as a whole. Deep reactivity would make every value read slow.
+  phyloseqData = $state.raw<PhyloseqData | null>(null);
   /** The dataset as loaded, before recodes (what a saved .binfire stores). */
   private rawData: PhyloseqData | null = null;
   fileName = $state<string | null>(null);
@@ -96,6 +102,11 @@ export class AppStore {
   /** Type in use for every metadata column of the working dataset. */
   columnInfo = $state<ColumnInfo[]>([]);
 
+  /** Space in and between blocks; saved with the report. */
+  spacing = $state<ReportSpacing>('normal');
+  /** Page layout of the PDF export; saved with the report. */
+  pdf = $state<PdfOptions>({ ...DEFAULT_PDF_OPTIONS });
+
   // ─── Apply mode (per block) ──────────────────────────────────────────────────
   /** Committed input snapshot per plot block (JSON), used when its autoApply is off. */
   appliedInputs = $state<Record<string, string>>({});
@@ -104,7 +115,7 @@ export class AppStore {
   /** Currently-running compute jobs, surfaced by the global activity indicator. */
   tasks = $state<RunningTask[]>([]);
   /** Last completed differential-abundance run per block (runtime only; not serialized). */
-  daResults = $state<Record<string, DifferentialAbundanceRun>>({});
+  daResults = $state.raw<Record<string, DifferentialAbundanceRun>>({});
   /** Monotonic run token per block so a superseded run discards its (late) result. */
   private daRunToken: Record<string, number> = {};
 
@@ -148,9 +159,8 @@ export class AppStore {
     // tables visible but flagged as outdated, and discard runs still in flight.
     this.daResults = Object.fromEntries(Object.entries(this.daResults).map(([id, run]) => [id, { ...run, inputKey: '' }]));
     for (const id of Object.keys(this.daRunToken)) this.daRunToken[id]++;
-    // Cache the dataset in the compute worker for off-main-thread beta diversity.
-    // Snapshot to a plain object so it survives structured-clone postMessage.
-    compute.setData($state.snapshot(this.phyloseqData) as PhyloseqData);
+    // The compute workers keep their own copy; blocks only ask them for results.
+    compute.setData(this.phyloseqData);
     if (this.blocks.length === 0) this.blocks = this.defaultBlocks();
     this.status = 'ready';
     this.statusMessage = `Loaded ${data.nSamples} samples × ${data.nTaxa} taxa`;
@@ -183,7 +193,7 @@ export class AppStore {
   static readonly HEAVY_SAMPLE_COUNT = 200;
   static readonly HEAVY_TAXA_COUNT = 8000;
   /** Plot types whose compute is expensive regardless of dataset size. */
-  static readonly HEAVY_PLOT_TYPES: PlotType[] = ['beta-diversity', 'taxonomic-barplot'];
+  static readonly HEAVY_PLOT_TYPES: PlotType[] = ['beta-diversity', 'taxonomic-barplot', 'variable-screen'];
 
   /** Whether the current dataset is large enough to defer auto-render by default. */
   get isLargeDataset(): boolean {
@@ -231,6 +241,12 @@ export class AppStore {
   /** True while any compute job for this block is in flight. */
   blockIsRunning(id: string): boolean {
     return this.tasks.some(t => t.blockId === id);
+  }
+
+  /** Whether the choices a differential-abundance run needs are made. */
+  canRunDifferentialAbundance(block: PlotBlock): boolean {
+    const p = block.params;
+    return !!p.groupBy && (p.ranks?.length ?? 0) > 0 && blockMethods(p.daMethods).length > 0;
   }
 
   /** The completed run for a block, or null if it hasn't been run yet. */
@@ -370,6 +386,21 @@ export class AppStore {
     this.blocks.splice(at, 0, block);
     this.renumber();
     // New plot blocks default to auto-apply (live), so no baseline snapshot needed.
+  }
+
+  /**
+   * Insert a copy right after a block and return its id. The copy shows the same
+   * settings and results, and is independent from then on.
+   */
+  duplicateBlock(id: string): string | null {
+    const idx = this.blocks.findIndex(b => b.id === id);
+    if (idx < 0) return null;
+    const copy = { ...($state.snapshot(this.blocks[idx]) as ReportBlock), id: uid() };
+    // Before the block appears, so that it renders with these right away.
+    if (this.appliedInputs[id] !== undefined) this.appliedInputs = { ...this.appliedInputs, [copy.id]: this.appliedInputs[id] };
+    if (this.daResults[id]) this.daResults = { ...this.daResults, [copy.id]: this.daResults[id] };
+    this.insertBlock(copy, idx + 1);
+    return copy.id;
   }
 
   removeBlock(id: string) {
@@ -631,6 +662,8 @@ export class AppStore {
       if (config.taxonFilters) this.taxonFilters = config.taxonFilters;
       if (config.recodes) this.recodes = config.recodes;
       if (config.columnTypes) this.columnTypes = config.columnTypes;
+      if (config.spacing) this.spacing = config.spacing;
+      if (config.pdf) this.pdf = { ...DEFAULT_PDF_OPTIONS, ...config.pdf };
       this.refreshMetadata();
     } catch {
       // Ignore malformed config
@@ -647,6 +680,8 @@ export class AppStore {
       taxonFilters: this.taxonFilters,
       recodes: this.recodes,
       columnTypes: this.columnTypes,
+      spacing: this.spacing,
+      pdf: this.pdf,
       version: 2
     };
   }
@@ -691,6 +726,8 @@ export class AppStore {
     this.taxonFilters = config.taxonFilters ?? [];
     this.recodes = config.recodes ?? [];
     this.columnTypes = config.columnTypes ?? {};
+    this.spacing = config.spacing ?? 'normal';
+    this.pdf = { ...DEFAULT_PDF_OPTIONS, ...config.pdf };
     this.appliedInputs = {};
     this.daResults = {};
     this.setData(data, fileName ?? 'shared-bundle');

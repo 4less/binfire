@@ -1,21 +1,24 @@
 <script lang="ts">
-  import type { PhyloseqData } from '$lib/types.js';
+  import type { SampleView } from '$lib/types.js';
+  import type { SampleFeatures } from '$lib/sampleFeatures.js';
   import { buildFeatureTable, type FeatureField, type FeatureRow } from './customPlot.js';
   import TableView, { type TableColumn } from './TableView.svelte';
 
   interface Props {
     /** Filtered, self-contained view for this block. */
-    data: PhyloseqData;
+    data: SampleView;
+    /** Computed diversity / QC features of the same samples. */
+    features: SampleFeatures;
     /** Field keys to show (in order); undefined/empty = all. Sample is always shown. */
     columns?: string[];
     /** Base name for the exported CSV. */
     fileName?: string | null;
   }
 
-  let { data, columns, fileName = null }: Props = $props();
+  let { data, features, columns, fileName = null }: Props = $props();
 
   /** The full per-sample feature table for this view (metadata + computed metrics). */
-  const table = $derived(buildFeatureTable(data));
+  const table = $derived(buildFeatureTable(data, features));
 
   /** Columns to render: the Sample column, then the selected fields (or all), in order. */
   const cols = $derived<TableColumn<FeatureRow>[]>((() => {

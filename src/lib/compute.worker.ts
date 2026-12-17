@@ -9,14 +9,21 @@
  * Derived views (filter + rank-aggregate) are cached by spec, so several
  * requests sharing the same view (e.g. a barplot and its taxon picker) only
  * pay the matrix copy once.
+ *
+ * Two of these run side by side, see `Lane` in compute.ts.
  */
-import type { DAOptions, PhyloseqData, BetaParams, SavedFilter, RankLevel, PermanovaResult, SampleMetadata } from './types.js';
+import type { DAOptions, PhyloseqData, AlphaParams, TaxonScale, BetaParams, SavedFilter, RankLevel, DistanceMatrix, SampleMetadata } from './types.js';
 import { computeMetadataPermanova } from './permanova.js';
 import { computeSimper } from './simper.js';
 import { computeDifferentialAbundance } from './diffAbundance.js';
 import { groupLabel } from './metadata.js';
+import { computeVariableScreen, type ScreenOptions } from './variableScreen.js';
+import { computeSampleFeatures, computeTaxonValues } from './sampleFeatures.js';
 import {
   deriveView,
+  deriveSampleView,
+  computeSampleQC,
+  computeAlphaDiversity,
   computeDistanceMatrix,
   computePCoA,
   computeBarplotSeries,
@@ -35,11 +42,18 @@ interface ViewSpec {
 type InMsg =
   | { type: 'setData'; id: number; data: PhyloseqData }
   | { type: 'setSampleData'; id: number; sampleData: SampleMetadata[] }
-  | { type: 'beta'; id: number; viewSpec: ViewSpec; betaParams: BetaParams }
+  | { type: 'distances'; id: number; viewSpec: ViewSpec; distanceMetric: BetaParams['distanceMetric']; normalization: BetaParams['normalization'] }
+  | { type: 'pcoa'; id: number; dist: DistanceMatrix; nAxes: number }
+  | { type: 'permanova'; id: number; viewSpec: ViewSpec; dist: DistanceMatrix; covariates: string[] }
   | { type: 'simper'; id: number; viewSpec: ViewSpec; betaParams: BetaParams; groupBy: string; groupA: string; groupB: string }
   | { type: 'diff'; id: number; viewSpec: ViewSpec; options: DAOptions }
+  | { type: 'screen'; id: number; viewSpec: ViewSpec; dist: DistanceMatrix; options: ScreenOptions }
   | { type: 'barplot'; id: number; viewSpec: ViewSpec; options: BarplotOptions }
-  | { type: 'taxaList'; id: number; viewSpec: ViewSpec };
+  | { type: 'taxaList'; id: number; viewSpec: ViewSpec }
+  | { type: 'qc'; id: number; viewSpec: ViewSpec }
+  | { type: 'alpha'; id: number; viewSpec: ViewSpec; params: AlphaParams }
+  | { type: 'features'; id: number; viewSpec: ViewSpec }
+  | { type: 'taxa'; id: number; viewSpec: ViewSpec; taxa: string[]; scale: TaxonScale };
 
 let dataset: PhyloseqData | null = null;
 
@@ -65,14 +79,6 @@ function getView(spec: ViewSpec): PhyloseqData {
   return view;
 }
 
-/**
- * PERMANOVA results keyed by view + distance settings. Colour-by changes re-run
- * the beta request but leave the distances untouched, so this avoids repeating
- * the permutations.
- */
-const permanovaCache = new Map<string, PermanovaResult>();
-const PERMANOVA_CACHE_MAX = 12;
-
 const post = (msg: Record<string, unknown>, transfer: Transferable[] = []) =>
   (self as unknown as Worker).postMessage(msg, transfer);
 
@@ -82,7 +88,6 @@ self.onmessage = (e: MessageEvent<InMsg>) => {
   if (msg.type === 'setData') {
     dataset = msg.data;
     viewCache.clear();
-    permanovaCache.clear();
     post({ id: msg.id, ok: true });
     return;
   }
@@ -91,7 +96,6 @@ self.onmessage = (e: MessageEvent<InMsg>) => {
   if (msg.type === 'setSampleData') {
     if (dataset) dataset = { ...dataset, sampleData: msg.sampleData };
     viewCache.clear();
-    permanovaCache.clear();
     post({ id: msg.id, ok: true });
     return;
   }
@@ -103,31 +107,24 @@ self.onmessage = (e: MessageEvent<InMsg>) => {
 
   try {
     switch (msg.type) {
-      case 'beta': {
+      case 'distances': {
         const view = getView(msg.viewSpec);
         if (view.nSamples < 3) { post({ id: msg.id, result: null }); return; }
-        const dist = computeDistanceMatrix(view, msg.betaParams);
-        const pcoa = computePCoA(dist, msg.betaParams.nAxes);
-        const permKey = JSON.stringify([msg.viewSpec, msg.betaParams.distanceMetric, msg.betaParams.normalization, msg.betaParams.covariates]);
-        let permanova = permanovaCache.get(permKey);
-        if (!permanova) {
-          permanova = computeMetadataPermanova(dist, view.sampleData, { covariates: msg.betaParams.covariates });
-          permanovaCache.set(permKey, permanova);
-          if (permanovaCache.size > PERMANOVA_CACHE_MAX) {
-            const oldest = permanovaCache.keys().next().value;
-            if (oldest !== undefined) permanovaCache.delete(oldest);
-          }
-        }
-        const result = {
-          sampleNames: view.sampleNames,
-          n: dist.n,
-          distanceValues: dist.values,
-          coordinates: pcoa.coordinates,
-          nAxes: pcoa.nAxes,
-          varianceExplained: pcoa.varianceExplained,
-          permanova
-        };
-        post({ id: msg.id, result }, [dist.values.buffer, pcoa.coordinates.buffer]);
+        const dist = computeDistanceMatrix(view, msg);
+        if (typeof SharedArrayBuffer !== 'undefined' && globalThis.crossOriginIsolated) {
+          // The other workers then read this matrix instead of copying it.
+          const values = new Float64Array(new SharedArrayBuffer(dist.values.byteLength));
+          values.set(dist.values);
+          post({ id: msg.id, result: { ...dist, values } });
+        } else post({ id: msg.id, result: dist }, [dist.values.buffer]);
+        return;
+      }
+      case 'pcoa':
+        post({ id: msg.id, result: computePCoA(msg.dist, msg.nAxes) });
+        return;
+      case 'permanova': {
+        const { sampleData } = deriveSampleView(dataset, msg.viewSpec);
+        post({ id: msg.id, result: computeMetadataPermanova(msg.dist, sampleData, { covariates: msg.covariates }) });
         return;
       }
       case 'simper': {
@@ -145,6 +142,18 @@ self.onmessage = (e: MessageEvent<InMsg>) => {
         post({ id: msg.id, result: computeDifferentialAbundance(view, msg.options) });
         return;
       }
+      case 'screen': {
+        let last = 0;
+        const report = (progress: string) => {
+          if (performance.now() - last < 150) return;
+          last = performance.now();
+          post({ id: msg.id, progress });
+        };
+        const { sampleData } = deriveSampleView(dataset, msg.viewSpec);
+        const atRank = (rank: string) => getView({ ...msg.viewSpec, rankLevel: rank || null });
+        post({ id: msg.id, result: computeVariableScreen(msg.dist, sampleData, atRank, msg.options, report) });
+        return;
+      }
       case 'barplot': {
         const view = getView(msg.viewSpec);
         post({ id: msg.id, result: computeBarplotSeries(view, msg.options) });
@@ -155,6 +164,18 @@ self.onmessage = (e: MessageEvent<InMsg>) => {
         post({ id: msg.id, result: computeTaxaByAbundance(view) });
         return;
       }
+      case 'qc':
+        post({ id: msg.id, result: computeSampleQC(getView(msg.viewSpec)) });
+        return;
+      case 'alpha':
+        post({ id: msg.id, result: computeAlphaDiversity(getView(msg.viewSpec), msg.params) });
+        return;
+      case 'features':
+        post({ id: msg.id, result: computeSampleFeatures(getView(msg.viewSpec)) });
+        return;
+      case 'taxa':
+        post({ id: msg.id, result: computeTaxonValues(getView(msg.viewSpec), msg.taxa, msg.scale) });
+        return;
     }
   } catch (err) {
     post({ id: msg.id, error: String(err) });

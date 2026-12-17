@@ -2,11 +2,13 @@
   import { groupLabel, isMissing } from '../metadata.js';
   import { isNumericColumn } from '../columnTypes.js';
   import PlotlyChart from './PlotlyChart.svelte';
-  import type { PhyloseqData, DifferentialAbundance } from '../types.js';
-  import { buildCustomTraces, type FeatureTable, type FeatureField, type FeatureRow, type CustomPlotSpec } from '$lib/report/customPlot.js';
+  import type { SampleView, DifferentialAbundance } from '../types.js';
+  import { buildCustomTraces, facetFieldsOf, eachYAxis, type FeatureTable, type FeatureField, type FeatureRow, type CustomPlotSpec } from '$lib/report/customPlot.js';
 
   interface Props {
-    data: PhyloseqData;
+    data: SampleView;
+    /** The taxon's abundance in each sample of `data`; null when the view does not contain it. */
+    values: Float64Array | null;
     /** Metadata column to group / colour by, or null for a single group. */
     groupBy?: string | null;
     /** Taxon name (at the view's rank) to plot. */
@@ -20,17 +22,23 @@
     /** Differential-abundance result (CLR + Wilcoxon / Kruskal-Wallis / Spearman, BH-FDR). */
     da?: DifferentialAbundance | null;
     daComputing?: boolean;
+    /** Variables to split the plot into panels by. */
+    facetBy?: string[];
+    /** Give every panel its own Y range. */
+    freeY?: boolean;
   }
 
   let {
     data,
+    values,
     groupBy = null,
     taxon = null,
     showViolin = false,
     logScale = false,
     excludeAbsent = false,
     da = null,
-    daComputing = false
+    daComputing = false,
+    facetBy = [], freeY = false
   }: Props = $props();
 
   const fmtP = (p: number) => (p < 0.001 ? p.toExponential(1) : p.toFixed(3));
@@ -46,14 +54,8 @@
   /** Numeric variable: plotted on the x axis and tested by correlation, not split into groups. */
   const numericGroup = $derived(!!groupBy && isNumericColumn(data.sampleData, groupBy));
 
-  const taxonIdx = $derived(taxon ? data.taxaNames.indexOf(taxon) : -1);
-
   /** Raw per-sample abundance for the selected taxon (parallel to sampleNames). */
-  const rawValues = $derived((() => {
-    if (taxonIdx < 0) return [] as number[];
-    const { nSamples } = data;
-    return Array.from({ length: nSamples }, (_, j) => data.otuMatrix[taxonIdx * nSamples + j]);
-  })());
+  const rawValues = $derived(values ? Array.from(values) : []);
 
   /**
    * Differential-abundance summary: an overall test line plus a per-group table
@@ -149,20 +151,21 @@
   const table = $derived.by<FeatureTable>(() => {
     const fields: FeatureField[] = [];
     if (groupBy) fields.push({ key: groupBy, label: groupBy, type: numericGroup ? 'numeric' : 'categorical' });
+    const facets = facetFieldsOf(data, facetBy).filter(f => f.key !== groupBy);
+    fields.push(...facets);
     fields.push({ key: 'abundance', label: 'Abundance', type: 'numeric' });
     const rows: FeatureRow[] = [];
-    if (taxonIdx >= 0) {
-      for (let j = 0; j < rawValues.length; j++) {
-        const y = plotted(rawValues[j]);
-        if (y === null) continue;
-        const row: FeatureRow = { __sample: data.sampleNames[j], abundance: y };
-        if (groupBy) {
-          const value = data.sampleData[j]?.[groupBy];
-          if (numericGroup && isMissing(value)) continue;
-          row[groupBy] = numericGroup ? value : groupLabel(value);
-        }
-        rows.push(row);
+    for (let j = 0; j < rawValues.length; j++) {
+      const y = plotted(rawValues[j]);
+      if (y === null) continue;
+      const row: FeatureRow = { __sample: data.sampleNames[j], abundance: y };
+      if (groupBy) {
+        const value = data.sampleData[j]?.[groupBy];
+        if (numericGroup && isMissing(value)) continue;
+        row[groupBy] = numericGroup ? value : groupLabel(value);
       }
+      for (const f of facets) row[f.key] = data.sampleData[j]?.[f.key] ?? null;
+      rows.push(row);
     }
     return { fields, rows };
   });
@@ -173,16 +176,17 @@
   const plotResult = $derived.by(() => {
     const spec: CustomPlotSpec = numericGroup ? {
       geom: 'point', x: groupBy, y: 'abundance',
-      color: null, fill: null, shape: null, size: null, group: null
+      color: null, fill: null, shape: null, size: null, group: null, facetBy, freeY
     } : {
       geom: showViolin ? 'violin' : 'boxplot', x: null, y: 'abundance',
       color: groupBy ?? null, fill: null, shape: null, size: null, group: null,
-      legendPos: 'right'
+      legendPos: 'right', facetBy, freeY
     };
     const res = buildCustomTraces(table, spec);
-    const ya = ((res.layout.yaxis ??= {}) as Record<string, unknown>);
-    ya.title = { text: logScale ? 'Abundance (log10)' : 'Abundance' };
-    if (logScale) ya.type = 'log';
+    eachYAxis(res.layout, (ya, titled) => {
+      if (titled) ya.title = { text: logScale ? 'Abundance (log10)' : 'Abundance' };
+      if (logScale) ya.type = 'log';
+    });
     return res;
   });
 
@@ -190,16 +194,19 @@
     const parts: string[] = [];
     if (logScale && !excludeAbsent) parts.push(`Absent samples plotted at a pseudocount of ${pseudocount.toPrecision(3)} (½ the minimum detected abundance).`);
     if (excludeAbsent) parts.push('Samples where the taxon is absent are excluded.');
+    if (plotResult.height && da) parts.push('The test above covers all samples together, not each panel.');
     return parts.join(' ');
   })());
 </script>
 
 {#if !taxon}
   <p class="text-on-surface-variant text-sm p-6 text-center italic">Select a taxon to plot its abundance.</p>
-{:else if taxonIdx < 0}
+{:else if !values}
   <p class="text-on-surface-variant text-sm p-6 text-center italic">
     "{taxon}" is not present at this rank level or after filtering.
   </p>
+{:else if plotResult.warning}
+  <p class="text-on-surface-variant text-sm p-6 text-center italic">{plotResult.warning}</p>
 {:else if plotResult.data.length === 0}
   <p class="text-on-surface-variant text-sm p-6 text-center italic">No samples to display for this taxon.</p>
 {:else}
@@ -273,7 +280,7 @@
         </div>
       {/if}
     {/if}
-    <PlotlyChart data={plotResult.data} layout={plotResult.layout} height={300} class="w-full" />
+    <PlotlyChart data={plotResult.data} layout={plotResult.layout} height={plotResult.height ?? 300} class="w-full" />
     {#if caption}
       <p class="text-[11px] text-on-surface-variant mt-2 italic">{caption}</p>
     {/if}

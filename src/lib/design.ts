@@ -39,14 +39,14 @@ export function covariateColumns(
   });
 }
 
-const dot = (a: Float64Array, b: Float64Array) => {
+export const dot = (a: Float64Array, b: Float64Array) => {
   let s = 0;
   for (let i = 0; i < a.length; i++) s += a[i] * b[i];
   return s;
 };
 
 /** What is left of `column` after projecting out `basis`, or null when nothing is. */
-function residual(column: Float64Array, basis: Float64Array[]): { unit: Float64Array; norm: number } | null {
+export function residual(column: Float64Array, basis: Float64Array[]): { unit: Float64Array; norm: number } | null {
   const r = Float64Array.from(column);
   // Twice, so rounding errors of the first pass are removed as well.
   for (let pass = 0; pass < 2; pass++) {

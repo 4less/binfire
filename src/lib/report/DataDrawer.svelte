@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SearchSelect from './SearchSelect.svelte';
   import type { AppStore } from '$lib/store.svelte.js';
   import type { ColumnType } from '$lib/types.js';
   import { recodeTarget } from '$lib/recode.js';
@@ -23,9 +24,9 @@
 </script>
 
 <aside class="no-print fixed right-0 top-16 h-[calc(100vh-4rem-2rem)] w-96 z-40 bg-surface-container-low
-              border-l border-cyan-900/10 shadow-[-10px_0_30px_rgba(0,0,0,0.3)] flex flex-col
+              border-l border-outline-variant/30 shadow-[-10px_0_30px_rgba(0,0,0,0.15)] flex flex-col
               overflow-y-auto custom-scrollbar">
-  <div class="p-5 border-b border-white/5 flex items-center justify-between">
+  <div class="p-5 border-b border-outline-variant/20 flex items-center justify-between">
     <div>
       <h2 class="text-tertiary font-bold text-[10px] uppercase tracking-widest mb-0.5">Edit Data</h2>
       <p class="text-on-surface-variant text-[10px]">Changes apply to every plot, filter and test</p>
@@ -87,12 +88,8 @@
       {@const mapped = values.filter(v => r.map[v.value]).length}
       <div class="recode-card">
         <div class="flex items-center gap-2">
-          <select class="select-field flex-1" aria-label="Column"
-            value={r.column}
-            onchange={(e) => store.updateRecode(r.id, { column: (e.target as HTMLSelectElement).value })}>
-            <option value="">Choose a column…</option>
-            {#each store.recodeColumns(r.id) as c}<option value={c}>{c}</option>{/each}
-          </select>
+          <SearchSelect options={store.recodeColumns(r.id)} value={r.column} clearable placeholder="Choose a column…"
+            noun="columns" ariaLabel="Column" onChange={(column) => store.updateRecode(r.id, { column })} />
           <button onclick={() => store.removeRecode(r.id)} class="text-on-surface-variant hover:text-error"
             title="Remove this mapping" aria-label="Remove mapping">
             <span class="material-symbols-outlined text-sm">delete</span>

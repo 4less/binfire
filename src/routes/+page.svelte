@@ -6,6 +6,10 @@
   import FilterDrawer from '$lib/report/FilterDrawer.svelte';
   import DataDrawer from '$lib/report/DataDrawer.svelte';
   import SaveDialog from '$lib/report/SaveDialog.svelte';
+  import PdfDialog from '$lib/report/PdfDialog.svelte';
+  import PdfProgress from '$lib/report/PdfProgress.svelte';
+  import { pdfJob, pdfBlocks, type PdfBlocks } from '$lib/report/pdfJob.svelte.js';
+  import { theme } from '$lib/theme.svelte.js';
   import { exportReportPdf } from '$lib/report/exportPdf.js';
   import { PLOT_META, BETA_VIEW_LABELS } from '$lib/report/blockMeta.js';
   import type { WebR } from 'webr';
@@ -151,15 +155,24 @@
   // ─── Export PDF ───────────────────────────────────────────────────────────────
   const reportBaseName = $derived((store.fileName ?? 'report').replace(/\.[^.]+$/, ''));
   let exportingPdf = $state(false);
+  /** Set while the PDF dialog is open: the blocks without results at that moment. */
+  let pdfDialog = $state.raw<PdfBlocks | null>(null);
   /** Stamped into the PDF header; refreshed on each export. */
   let exportDate = $state('');
+  /** Export now, or first compute what is missing and let the user save it when done. */
+  async function startPdf(computeMissing: boolean) {
+    const { unloaded, busy } = pdfBlocks(store);
+    const wanted = [...busy, ...(computeMissing ? unloaded : [])];
+    if (wanted.length > 0) await pdfJob.run(store, wanted);
+    else await exportPdf();
+  }
   async function exportPdf() {
     if (exportingPdf) return;
     exportingPdf = true;
     exportDate = new Date().toISOString().slice(0, 10);
     try {
       await tick();
-      await exportReportPdf(`${reportBaseName}-report`);
+      await exportReportPdf(`${reportBaseName}-report`, $state.snapshot(store.pdf), store.pdf.title ?? '');
     } finally {
       exportingPdf = false;
     }
@@ -219,10 +232,10 @@
 </script>
 
 <!-- ─── Layout Shell ──────────────────────────────────────────────────────── -->
-<div class="app-shell min-h-screen bg-surface flex flex-col">
+<div class="app-shell min-h-screen bg-surface flex flex-col" data-spacing={theme.print ? store.pdf.spacing : store.spacing}>
 
 <!-- TOP NAVIGATION BAR -->
-<header class="no-print fixed top-0 w-full z-50 h-16 bg-surface flex justify-between items-center px-8 border-b border-cyan-900/20 shadow-[0_24px_40px_-4px_rgba(226,226,229,0.04)]">
+<header class="no-print fixed top-0 w-full z-50 h-16 bg-surface flex justify-between items-center px-8 border-b border-outline-variant/30">
   <div class="flex items-center gap-8">
     <span class="text-xl font-bold tracking-tighter text-primary font-headline">
       bin<span class="text-tertiary">fire</span>
@@ -281,8 +294,8 @@
         title="Save a .binfire file (dataset + report) to share with collaborators — they open it directly, no re-upload or WebR needed">
         <span class="material-symbols-outlined text-sm">download</span>Save
       </button>
-      <button onclick={exportPdf} disabled={exportingPdf} class="btn-secondary flex items-center gap-2 text-xs py-1.5"
-        title="Export the report as a PDF — opens the print dialog; choose “Save as PDF” as the destination">
+      <button onclick={() => (pdfDialog = pdfBlocks(store))} disabled={exportingPdf || pdfJob.status === 'computing'} class="btn-secondary flex items-center gap-2 text-xs py-1.5"
+        title="Export the report as a PDF — choose paper, margins, layout and text sizes">
         <span class="material-symbols-outlined text-sm">picture_as_pdf</span>Export PDF
       </button>
       <button onclick={() => store.reset()} class="btn-ghost text-xs">
@@ -299,6 +312,10 @@
         </div>
       {/if}
     </div>
+    <button onclick={() => theme.toggle()} class="w-8 h-8 rounded-full flex items-center justify-center text-on-surface-variant hover:text-primary hover:bg-primary/10 transition-colors"
+      title={theme.screen === 'dark' ? 'Light mode' : 'Dark mode'} aria-label={theme.screen === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}>
+      <span class="material-symbols-outlined" style="font-size:20px">{theme.screen === 'dark' ? 'light_mode' : 'dark_mode'}</span>
+    </button>
     <div class="w-8 h-8 rounded-full bg-surface-container-high border border-outline-variant flex items-center justify-center text-on-surface-variant text-xs font-mono">
       BF
     </div>
@@ -370,6 +387,15 @@
         <span class="material-symbols-outlined text-sm">filter_alt</span>
         Manage Filters
       </button>
+      <div class="flex items-center justify-between gap-2 mt-3 text-[11px] text-on-surface-variant" role="group" aria-label="Report spacing">
+        <span title="Space in and between blocks; saved with the report">Spacing</span>
+        <div class="flex rounded border border-outline-variant/30 overflow-hidden">
+          {#each ['tight', 'normal', 'roomy'] as const as s}
+            <button type="button" onclick={() => (store.spacing = s)} aria-pressed={store.spacing === s}
+              class="px-2 py-1 capitalize transition-colors {store.spacing === s ? 'bg-primary/15 text-primary font-semibold' : 'hover:text-primary'}">{s}</button>
+          {/each}
+        </div>
+      </div>
     </div>
   {/if}
 
@@ -390,26 +416,31 @@
   <DataDrawer {store} onClose={() => (dataDrawerOpen = false)} />
 {/if}
 
+{#if pdfDialog}
+  <PdfDialog options={store.pdf} blocks={pdfDialog} onChange={(o) => (store.pdf = o)}
+    onExport={startPdf} onClose={() => (pdfDialog = null)} />
+{/if}
+<PdfProgress onPrint={exportPdf} />
+
 {#if saveStats}
   <SaveDialog fileName={`${reportBaseName}.binfire`} stats={saveStats} onSave={downloadBundle} onClose={() => (saveStats = null)} />
 {/if}
 
 <!-- MAIN CONTENT AREA -->
-<main class="report-main {sidebarOpen ? 'ml-60' : 'ml-0'} {dataDrawerOpen && store.hasData ? 'mr-96' : drawerOpen && store.hasData ? 'mr-80' : 'mr-0'} pt-20 px-8 pb-14 min-h-screen bg-surface-dim transition-all duration-300">
+<main class="report-main {sidebarOpen ? 'ml-60' : 'ml-0'} {dataDrawerOpen && store.hasData ? 'mr-96' : drawerOpen && store.hasData ? 'mr-80' : 'mr-0'} pt-20 px-8 {store.hasData ? 'pb-[max(50vh,32rem)]' : 'pb-14'} min-h-screen bg-surface-dim transition-all duration-300">
   <div class="max-w-5xl mx-auto">
 
-    <header class="flex justify-between items-end mb-8">
-      <div>
-        <span class="text-[9px] font-mono text-tertiary uppercase tracking-[0.2em] mb-2 block">Metagenomics · Taxonomic Analysis</span>
+    <header class="flex justify-between items-end {store.hasData ? 'mb-4' : 'mb-8'}">
+      <div class={theme.print && !theme.print.title && !theme.print.details ? 'hidden' : ''}>
+        <span class="no-print text-[9px] font-mono text-tertiary uppercase tracking-[0.2em] mb-2 block">Metagenomics · Taxonomic Analysis</span>
         <h1 class="text-4xl font-headline font-bold text-on-surface leading-none tracking-tight">
-          {store.hasData ? 'Report Builder' : 'Report Builder'}
+          {theme.print ? theme.print.title : 'Report Builder'}
         </h1>
-        {#if store.hasData && store.phyloseqData}
+        {#if store.hasData && store.phyloseqData && (theme.print?.details ?? true)}
           <p class="text-on-surface-variant text-sm mt-2">
             {store.phyloseqData.nSamples} samples · {store.phyloseqData.nTaxa} taxa ·
-            {store.phyloseqData.isRawCounts ? 'raw counts' : 'normalized values'}
+            {store.phyloseqData.isRawCounts ? 'raw counts' : 'normalized values'}{theme.print ? ` · ${exportDate}` : ''}
           </p>
-          <p class="print-only text-on-surface-variant text-[11px] font-mono mt-1">{store.fileName} · exported {exportDate}</p>
         {/if}
       </div>
     </header>
@@ -514,7 +545,7 @@
 </main>
 
 <!-- BOTTOM STATUS BAR -->
-<footer class="no-print fixed bottom-0 w-full h-8 z-50 bg-surface border-t border-cyan-900/10 flex items-center justify-between px-6 font-mono text-[10px]">
+<footer class="no-print fixed bottom-0 w-full h-8 z-50 bg-surface border-t border-outline-variant/30 flex items-center justify-between px-6 font-mono text-[10px]">
   <div class="flex items-center gap-6">
     <div class="flex items-center gap-2">
       <span class="text-on-surface-variant/50">STATUS:</span>

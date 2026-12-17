@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SearchSelect from './SearchSelect.svelte';
   import type { SavedFilter, FilterCondition } from '$lib/types.js';
 
   interface Props {
@@ -63,11 +64,16 @@
 
   {#each filter.conditions as cond, i}
     <div class="flex items-center gap-1.5">
-      <select class="select-field !py-1 flex-1 text-xs"
-        value={cond.field}
-        onchange={(e) => updateCondition(i, { field: (e.target as HTMLSelectElement).value })}>
-        {#each fields as f}<option value={f}>{f}</option>{/each}
-      </select>
+      <div class="flex-1 min-w-0">
+        <SearchSelect options={fields} value={cond.field} onChange={(field) => updateCondition(i, { field })}
+          noun="fields" ariaLabel="Field to filter on" triggerClass="!py-1" />
+      </div>
+      <button onclick={() => removeCondition(i)} title="Remove condition" aria-label="Remove condition"
+        class="text-on-surface-variant hover:text-error flex-shrink-0">
+        <span class="material-symbols-outlined text-sm">close</span>
+      </button>
+    </div>
+    <div class="flex items-center gap-1.5 !mt-1.5">
       <select class="select-field !py-1 !w-auto text-xs"
         value={cond.op}
         onchange={(e) => {
@@ -79,13 +85,9 @@
       <input
         value={valueToString(cond.value)}
         oninput={(e) => updateCondition(i, { value: parseValue(cond.op, (e.target as HTMLInputElement).value) })}
-        class="select-field !py-1 flex-1 text-xs"
+        class="select-field !py-1 flex-1 min-w-0 text-xs"
         placeholder={cond.op === 'in' || cond.op === 'nin' ? 'a, b, c' : 'value'}
       />
-      <button onclick={() => removeCondition(i)} title="Remove condition" aria-label="Remove condition"
-        class="text-on-surface-variant hover:text-error flex-shrink-0">
-        <span class="material-symbols-outlined text-sm">close</span>
-      </button>
     </div>
   {/each}
 

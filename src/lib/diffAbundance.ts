@@ -15,7 +15,7 @@ import { buildDesign, covariateColumns, variableColumns, type Design } from './d
 import { averageRanks, benjaminiHochberg, chiSquareSurvival, fSurvival, kruskalWallis, mannWhitneyU, spearman } from './stats.js';
 
 /** Below this many samples the p-value approximation of a correlation is unreliable. */
-const MIN_TREND_SAMPLES = 10;
+export const MIN_TREND_SAMPLES = 10;
 /** Presence/absence needs at least this many samples with, and without, the taxon. */
 const MIN_PRESENCE_CASES = 5;
 
@@ -31,7 +31,7 @@ function median(values: ArrayLike<number>): number {
  * Centered log-ratio per sample. Zeros are replaced by half the smallest non-zero
  * value in the table, then each sample is logged and centred on its mean log.
  */
-function clr(data: PhyloseqData): Float64Array {
+export function clr(data: PhyloseqData): Float64Array {
   const { nTaxa, nSamples, otuMatrix } = data;
   let min = Infinity;
   for (const v of otuMatrix) if (v > 0 && v < min) min = v;
@@ -46,7 +46,7 @@ function clr(data: PhyloseqData): Float64Array {
 }
 
 /** Percent of each sample's total. */
-function relative(data: PhyloseqData): Float64Array {
+export function relative(data: PhyloseqData): Float64Array {
   const { nTaxa, nSamples, otuMatrix } = data;
   const total = new Float64Array(nSamples);
   for (let t = 0; t < nTaxa; t++) for (let s = 0; s < nSamples; s++) total[s] += otuMatrix[t * nSamples + s];
@@ -54,7 +54,7 @@ function relative(data: PhyloseqData): Float64Array {
 }
 
 /** log2 of one taxon's relative abundances, zeros replaced by half its smallest non-zero value. */
-function log2Abundance(y: Float64Array): Float64Array {
+export function log2Abundance(y: Float64Array): Float64Array {
   let min = Infinity;
   for (const v of y) if (v > 0 && v < min) min = v;
   return y.map(v => Math.log2(v > 0 ? v : min / 2));
@@ -78,7 +78,7 @@ const dot = (a: Float64Array, b: ArrayLike<number>) => {
 };
 
 /** Linear model: F test of the variable after the covariates. */
-function linearModel(y: Float64Array, d: Design): Fit {
+export function linearModel(y: Float64Array, d: Design): Fit {
   let mean = 0;
   for (const v of y) mean += v / y.length;
   const c = y.map(v => v - mean);
@@ -164,7 +164,7 @@ function solveSymmetric(h: Float64Array, g: Float64Array, k: number): Float64Arr
 }
 
 /** Logistic regression of presence: likelihood-ratio test of the variable after the covariates. */
-function logisticModel(y: Float64Array, d: Design): Fit | null {
+export function logisticModel(y: Float64Array, d: Design): Fit | null {
   let present = 0;
   for (const v of y) present += v;
   if (present < MIN_PRESENCE_CASES || y.length - present < MIN_PRESENCE_CASES) return null;
@@ -193,7 +193,7 @@ interface Outcome {
 /** Tests every taxon on a fixed set of samples; null where the method cannot test the taxon. */
 type Tester = (values: Float64Array) => Outcome | null;
 
-const ranksOf = (x: ArrayLike<number>) => Float64Array.from(averageRanks(x).ranks);
+export const ranksOf = (x: ArrayLike<number>) => Float64Array.from(averageRanks(x).ranks);
 
 /** Set up a method for one set of samples, or explain why it cannot run there. */
 function makeTester(

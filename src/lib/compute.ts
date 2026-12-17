@@ -1,51 +1,76 @@
 /**
- * Main-thread handle to the compute worker — a small promise-based RPC.
+ * Main-thread handle to the compute workers — a small promise-based RPC.
  *
- * The dataset is sent to the worker once per upload and cached there, so each
+ * The dataset is sent to the workers once per upload and cached there, so each
  * beta request only ships the (small) spec and gets typed-array results back.
  */
-import type { DAOptions, SampleMetadata, PhyloseqData, BetaParams, SavedFilter, RankLevel, DistanceMatrix, PCoAResult, DifferentialAbundance, PermanovaResult, SimperResult } from './types.js';
-import type { BarplotResult, BarplotOptions } from './computations.js';
+import type { AlphaDiversityResult, AlphaParams, SampleQCMetrics, TaxonScale, DAOptions, SampleMetadata, PhyloseqData, BetaParams, SavedFilter, RankLevel, DistanceMatrix, PCoAResult, DifferentialAbundance, PermanovaResult, SimperResult } from './types.js';
+import { effectiveNormalization, type BarplotResult, type BarplotOptions } from './computations.js';
+import type { SampleFeatures, TaxonValues } from './sampleFeatures.js';
+import type { ScreenOptions, VariableScreenResult } from './variableScreen.js';
 import { ResultCache, HEATMAP_MAX_SAMPLES, type CacheEntry } from './resultCache.js';
 
-interface ViewSpec {
+export interface ViewSpec {
   sampleFilter: SavedFilter | null;
   taxonFilter: SavedFilter | null;
   rankLevel: RankLevel;
 }
 
-interface BetaWorkerResult {
-  sampleNames: string[];
-  n: number;
-  distanceValues: Float64Array;
-  coordinates: Float64Array;
-  nAxes: number;
-  varianceExplained: number[];
-  permanova: PermanovaResult;
-}
-
-export interface BetaResult {
+export interface OrdinationResult {
+  /** Without its values when there are too many samples for the heatmap, the only view that shows them. */
   distanceMatrix: DistanceMatrix;
   pcoaResult: PCoAResult;
-  /** Per-metadata-variable PERMANOVA on the same distance matrix. */
-  permanova: PermanovaResult;
 }
 
+/**
+ * Three workers: `slow` runs the statistics that can take many seconds (PERMANOVA,
+ * SIMPER, differential abundance) and `ordination` distances and PCoA, so that
+ * plots never wait for statistics they do not show.
+ */
+type Lane = 'fast' | 'ordination' | 'slow';
+
+/** Distance matrices kept for reuse; each has samples × samples values. */
+const DISTANCES_MAX = 3;
+
+/** Results that depend on metadata only through the sample filter survive a metadata change. */
+const METADATA_FREE = new Set(['ordination', 'qc', 'alpha', 'taxa']);
+
+/** Message of the error a stopped screen ends with. */
+export const STOPPED = 'stopped';
+
+/** A running variable screen and the blocks waiting for it. */
+interface ScreenJob {
+  owners: Map<string, (progress: string) => void>;
+  stop: () => void;
+}
+
+type DistanceParams = Pick<BetaParams, 'distanceMetric' | 'normalization'>;
+
+const permanovaRequest = (viewSpec: ViewSpec, p: DistanceParams & { covariates?: string[] }): unknown[] =>
+  ['permanova', viewSpec, p.distanceMetric, effectiveNormalization(p.distanceMetric, p.normalization), p.covariates ?? []];
+
 class ComputeService {
-  private worker: Worker | null = null;
+  private workers: Partial<Record<Lane, Worker>> = {};
   private seq = 0;
   private pending = new Map<number, (value: unknown) => void>();
   private dataReady: Promise<void> | null = null;
   /** Results the report currently shows; saved with the session on request. */
   private cache = new ResultCache();
-  /** Cacheable requests still running. */
-  private running = 0;
+  /** Cacheable requests still running, so that an identical one waits for the same result. */
+  private inFlight = new Map<string, Promise<unknown>>();
+  /** Number of unanswered requests per block. */
+  private busy = new Map<string, number>();
+  /** The dataset as sent to the workers. */
+  private data: PhyloseqData | null = null;
+  private screens = new Map<string, ScreenJob>();
+  private distances = new Map<string, Promise<DistanceMatrix | null>>();
 
-  private ensureWorker(): Worker | null {
+  private ensureWorker(lane: Lane): Worker | null {
     if (typeof Worker === 'undefined') return null; // SSR / unsupported
-    if (!this.worker) {
-      this.worker = new Worker(new URL('./compute.worker.ts', import.meta.url), { type: 'module' });
-      this.worker.onmessage = (e: MessageEvent<{ id: number }>) => {
+    let worker = this.workers[lane];
+    if (!worker) {
+      worker = this.workers[lane] = new Worker(new URL('./compute.worker.ts', import.meta.url), { type: 'module' });
+      worker.onmessage = (e: MessageEvent<{ id: number }>) => {
         const { id, ...rest } = e.data;
         const resolve = this.pending.get(id);
         if (resolve) {
@@ -54,16 +79,16 @@ class ComputeService {
         }
       };
     }
-    return this.worker;
+    return worker;
   }
 
-  private call<T>(payload: Record<string, unknown>, transfer: Transferable[] = []): Promise<T> {
-    const worker = this.ensureWorker();
+  private call<T>(lane: Lane, payload: Record<string, unknown>): Promise<T> {
+    const worker = this.ensureWorker(lane);
     const id = ++this.seq;
     if (!worker) return Promise.resolve({} as T);
     return new Promise<T>((resolve) => {
       this.pending.set(id, resolve as (v: unknown) => void);
-      worker.postMessage({ ...payload, id }, transfer);
+      worker.postMessage({ ...payload, id });
     });
   }
 
@@ -82,71 +107,109 @@ class ComputeService {
       this.cache.set({ owner, slot, key, value: hit.value });
       return hit.value as T;
     }
-    this.running++;
+    this.busy.set(owner, (this.busy.get(owner) ?? 0) + 1);
     try {
-      const value = await run();
-      if (this.cache.epoch === epoch) this.cache.set({ owner, slot, key, value });
-      return value;
+      return await this.share(owner, slot, key, epoch, run);
     } finally {
-      this.running--;
+      this.busy.set(owner, this.busy.get(owner)! - 1);
     }
   }
 
-  /** Same as `cached` for statistics computed on the main thread. */
-  cachedSync<T>(owner: string, slot: string, request: unknown[], run: () => T): T {
-    const key = JSON.stringify([slot, ...request]);
-    const hit = this.cache.find(key);
-    const value = hit ? (hit.value as T) : run();
-    this.cache.set({ owner, slot, key, value });
+  /** Run a request, or wait for an identical one that is already running. */
+  private async share<T>(owner: string, slot: string, key: string, epoch: number, run: () => Promise<T>): Promise<T> {
+    const flight = `${epoch}|${key}`;
+    let promise = this.inFlight.get(flight) as Promise<T> | undefined;
+    if (!promise) {
+      promise = run().finally(() => this.inFlight.delete(flight));
+      this.inFlight.set(flight, promise);
+    }
+    const value = await promise;
+    if (this.cache.epoch === epoch) this.cache.set({ owner, slot, key, value });
     return value;
+  }
+
+  /** Ask a worker, once it has the dataset. */
+  private async ask<T>(lane: Lane, payload: Record<string, unknown>): Promise<T> {
+    if (this.dataReady) await this.dataReady;
+    const res = await this.call<{ result: T; error?: string }>(lane, payload);
+    if (res.error) throw new Error(res.error);
+    return res.result;
+  }
+
+  private fast<T>(payload: Record<string, unknown>): Promise<T> {
+    return this.ask('fast', payload);
   }
 
   /** True while statistics that could be saved are still being computed. */
   get isBusy(): boolean {
-    return this.running > 0;
+    return this.inFlight.size > 0;
+  }
+
+  /** True while a block waits for a result. */
+  isBusyFor(owner: string): boolean {
+    return (this.busy.get(owner) ?? 0) > 0;
   }
 
   /** Results of the given blocks, ready to save. */
   exportResults(owners: Set<string>): CacheEntry[] {
-    return this.cache.list().filter(e => owners.has(e.owner)).map(e => {
-      const beta = e.slot === 'beta' ? (e.value as BetaResult | null) : null;
-      if (!beta || beta.distanceMatrix.n <= HEATMAP_MAX_SAMPLES) return e;
-      // Only the heatmap reads the n × n matrix, and it is not drawn for this many samples.
-      return { ...e, value: { ...beta, distanceMatrix: { ...beta.distanceMatrix, values: new Float64Array(0) } } };
-    });
+    return this.cache.list().filter(e => owners.has(e.owner));
   }
 
   /** Restore saved results. Call after `setData`, which clears the cache. */
   importResults(entries: CacheEntry[]): void {
-    for (const e of entries) this.cache.set(e);
+    for (const e of entries) {
+      if (e.slot !== 'beta') { this.cache.set(e); continue; }
+      // Files from before PCoA and PERMANOVA were separate. Their axis percentages were relative
+      // to the first three axes only, so the PCoA is computed again and only the tests are kept.
+      const [, viewSpec, p] = JSON.parse(e.key) as [string, ViewSpec, BetaParams];
+      const value = (e.value as { permanova: PermanovaResult } | null)?.permanova;
+      if (value) this.cache.set({ owner: e.owner, slot: 'permanova', key: JSON.stringify(permanovaRequest(viewSpec, p)), value });
+    }
   }
 
   /** Drop the results of one block, or of all blocks. */
   forgetResults(owner?: string): void {
-    if (owner === undefined) this.cache.clear();
-    else this.cache.drop(owner);
+    if (owner === undefined) { this.cache.clear(); this.stopAllScreens(); }
+    else { this.cache.drop(owner); this.stopScreen(owner); }
   }
 
-  /** Send the dataset to the worker (copied via structured clone). Call once per upload. */
+  /** Send a message that all workers need. */
+  private broadcast(payload: Record<string, unknown>): Promise<void> {
+    return Promise.all([this.call('fast', payload), this.call('ordination', payload), this.call('slow', payload)]).then(() => undefined);
+  }
+
+  /** Send the dataset to the workers. Call once per upload. */
   setData(data: PhyloseqData): void {
     this.cache.clear();
-    this.dataReady = this.call<{ ok: boolean }>({ type: 'setData', data }).then(() => undefined);
+    this.distances.clear();
+    this.stopAllScreens();
+    let otuMatrix = data.otuMatrix;
+    // Where the browser allows it, all workers read one copy of the matrix.
+    if (typeof SharedArrayBuffer !== 'undefined' && globalThis.crossOriginIsolated) {
+      otuMatrix = new Float64Array(new SharedArrayBuffer(data.otuMatrix.byteLength));
+      otuMatrix.set(data.otuMatrix);
+    }
+    this.data = { ...data, otuMatrix };
+    this.dataReady = this.broadcast({ type: 'setData', data: this.data });
   }
 
   /** Replace only the sample metadata (after a value recode) — avoids re-sending the matrix. */
   setSampleData(sampleData: SampleMetadata[]): void {
-    this.cache.clear();
+    this.cache.clear(e => METADATA_FREE.has(e.slot) && (JSON.parse(e.key)[1] as ViewSpec).sampleFilter === null);
+    for (const key of [...this.distances.keys()]) {
+      if ((JSON.parse(key)[0] as ViewSpec).sampleFilter !== null) this.distances.delete(key);
+    }
+    this.stopAllScreens();
+    if (this.data) this.data = { ...this.data, sampleData };
     const ready = this.dataReady ?? Promise.resolve();
-    this.dataReady = ready
-      .then(() => this.call<{ ok: boolean }>({ type: 'setSampleData', sampleData }))
-      .then(() => undefined);
+    this.dataReady = ready.then(() => this.broadcast({ type: 'setSampleData', sampleData }));
   }
 
   /** Run the differential-abundance methods off the main thread; one result per method. */
   diff(viewSpec: ViewSpec, options: DAOptions, owner?: string): Promise<DifferentialAbundance[] | null> {
     return this.cached(owner, 'diff', ['diff', viewSpec, options], async () => {
       if (this.dataReady) await this.dataReady;
-      const res = await this.call<{ result: DifferentialAbundance[] | null; error?: string }>({
+      const res = await this.call<{ result: DifferentialAbundance[] | null; error?: string }>('slow', {
         type: 'diff',
         viewSpec,
         options
@@ -156,6 +219,53 @@ class ComputeService {
     });
   }
 
+  /**
+   * Screen all metadata variables. This can take minutes, so each run gets a
+   * worker of its own: nothing else waits for it, and it can be stopped.
+   * Rejects with {@link STOPPED} when that happens.
+   */
+  screen(viewSpec: ViewSpec, options: ScreenOptions, owner: string, onProgress: (progress: string) => void): Promise<VariableScreenResult | null> {
+    const request = ['screen', viewSpec, options];
+    const key = JSON.stringify(request);
+    this.stopScreen(owner, key);
+    this.screens.get(key)?.owners.set(owner, onProgress);
+    return this.cached(owner, 'screen', request, () => new Promise((resolve, reject) => {
+      let worker: Worker | null = null;
+      let ended = false;
+      const end = () => { ended = true; worker?.terminate(); if (this.screens.get(key) === job) this.screens.delete(key); };
+      const fail = (e: unknown) => { end(); reject(e instanceof Error ? e : new Error(String(e))); };
+      const job: ScreenJob = { owners: new Map([[owner, onProgress]]), stop: () => { end(); reject(new Error(STOPPED)); } };
+      this.screens.set(key, job);
+      onProgress('Computing distances');
+      this.getDistances(viewSpec, options).then(dist => {
+        if (ended) return;
+        if (!dist || dist.n < 5) { end(); resolve(null); return; }
+        worker = new Worker(new URL('./compute.worker.ts', import.meta.url), { type: 'module' });
+        worker.onmessage = (e: MessageEvent<{ id: number; progress?: string; error?: string; result?: VariableScreenResult | null }>) => {
+          if (e.data.id !== 2) return;
+          if (e.data.progress !== undefined) { for (const report of job.owners.values()) report(e.data.progress); return; }
+          end();
+          if (e.data.error) reject(new Error(e.data.error));
+          else resolve(e.data.result ?? null);
+        };
+        worker.onerror = e => fail(e.message || 'the worker failed');
+        worker.postMessage({ type: 'setData', id: 1, data: this.data });
+        worker.postMessage({ type: 'screen', id: 2, viewSpec, dist, options });
+      }).catch(fail);
+    }));
+  }
+
+  /** A block no longer needs its screen (other than `except`); stops it unless another block waits for it. */
+  stopScreen(owner: string, except?: string): void {
+    for (const [key, job] of [...this.screens]) {
+      if (key !== except && job.owners.delete(owner) && job.owners.size === 0) job.stop();
+    }
+  }
+
+  private stopAllScreens(): void {
+    for (const job of [...this.screens.values()]) job.stop();
+  }
+
   /** SIMPER: taxa contributions to the Bray-Curtis dissimilarity between two groups. */
   simper(viewSpec: ViewSpec, betaParams: BetaParams, groupBy: string, groupA: string, groupB: string, owner?: string): Promise<SimperResult | null> {
     // Every pair viewed under the current settings is kept; pairs of earlier settings are dropped.
@@ -163,7 +273,7 @@ class ComputeService {
     if (owner) this.cache.drop(owner, e => e.slot.startsWith('simper') && JSON.parse(e.key)[1] !== context);
     return this.cached(owner, `simper${JSON.stringify([groupA, groupB])}`, ['simper', context, groupA, groupB], async () => {
       if (this.dataReady) await this.dataReady;
-      const res = await this.call<{ result: SimperResult | null; error?: string }>({
+      const res = await this.call<{ result: SimperResult | null; error?: string }>('slow', {
         type: 'simper', viewSpec, betaParams, groupBy, groupA, groupB
       });
       if (res.error) throw new Error(res.error);
@@ -173,56 +283,69 @@ class ComputeService {
 
   /** Build the taxonomic-barplot series off the main thread. */
   barplot(viewSpec: ViewSpec, options: BarplotOptions, owner?: string): Promise<BarplotResult | null> {
-    return this.cached(owner, 'barplot', ['barplot', viewSpec, options], async () => {
-      if (this.dataReady) await this.dataReady;
-      const res = await this.call<{ result: BarplotResult | null; error?: string }>({
-        type: 'barplot',
-        viewSpec,
-        options
-      });
-      if (res.error) throw new Error(res.error);
-      return res.result;
-    });
+    return this.cached(owner, 'barplot', ['barplot', viewSpec, options], () => this.fast({ type: 'barplot', viewSpec, options }));
+  }
+
+  /** Read depth and richness per sample. */
+  qc(viewSpec: ViewSpec, owner?: string): Promise<SampleQCMetrics[]> {
+    return this.cached(owner, 'qc', ['qc', viewSpec], () => this.fast({ type: 'qc', viewSpec }));
+  }
+
+  /** Alpha diversity per sample. */
+  alpha(viewSpec: ViewSpec, params: AlphaParams, owner?: string): Promise<AlphaDiversityResult[]> {
+    // Grouping only affects drawing, so it is not part of the request key.
+    return this.cached(owner, 'alpha', ['alpha', viewSpec, params.metrics, params.normalization], () => this.fast({ type: 'alpha', viewSpec, params }));
+  }
+
+  /** Computed diversity / QC features per sample, for custom plots and data tables. */
+  features(viewSpec: ViewSpec, owner?: string): Promise<SampleFeatures> {
+    return this.cached(owner, 'features', ['features', viewSpec], () => this.fast({ type: 'features', viewSpec }));
+  }
+
+  /** Abundances of single taxa per sample. */
+  taxa(viewSpec: ViewSpec, taxa: string[], scale: TaxonScale, owner?: string): Promise<TaxonValues[]> {
+    if (taxa.length === 0) return Promise.resolve([]);
+    return this.cached(owner, 'taxa', ['taxa', viewSpec, taxa, scale], () => this.fast({ type: 'taxa', viewSpec, taxa, scale }));
   }
 
   /** Taxa names ordered by total abundance (for the taxon / focus pickers). */
   async taxaList(viewSpec: ViewSpec): Promise<string[]> {
-    if (this.dataReady) await this.dataReady;
-    const res = await this.call<{ result: string[] | null; error?: string }>({
-      type: 'taxaList',
-      viewSpec
-    });
-    if (res.error) throw new Error(res.error);
-    return res.result ?? [];
+    return (await this.fast<string[] | null>({ type: 'taxaList', viewSpec })) ?? [];
   }
 
-  /** Compute distance matrix + PCoA off the main thread. Resolves null if < 3 samples. */
-  beta(viewSpec: ViewSpec, betaParams: BetaParams, owner?: string): Promise<BetaResult | null> {
-    // The colour-by variable only affects drawing, so it is not part of the request key.
-    const { colorBy: _, ...statParams } = betaParams;
-    return this.cached(owner, 'beta', ['beta', viewSpec, statParams], () => this.runBeta(viewSpec, betaParams));
+  /** Distances between samples, shared by everything that is computed from them. Null for fewer than 3 samples. */
+  private getDistances(viewSpec: ViewSpec, p: DistanceParams): Promise<DistanceMatrix | null> {
+    const normalization = effectiveNormalization(p.distanceMetric, p.normalization);
+    const key = JSON.stringify([viewSpec, p.distanceMetric, normalization]);
+    let promise = this.distances.get(key);
+    this.distances.delete(key);
+    if (!promise) {
+      promise = this.ask<DistanceMatrix | null>('ordination', { type: 'distances', viewSpec, distanceMetric: p.distanceMetric, normalization });
+      promise.catch(() => this.distances.delete(key));
+    }
+    this.distances.set(key, promise);
+    if (this.distances.size > DISTANCES_MAX) this.distances.delete(this.distances.keys().next().value!);
+    return promise;
   }
 
-  private async runBeta(viewSpec: ViewSpec, betaParams: BetaParams): Promise<BetaResult | null> {
-    if (this.dataReady) await this.dataReady;
-    const res = await this.call<{ result: BetaWorkerResult | null; error?: string }>({
-      type: 'beta',
-      viewSpec,
-      betaParams
+  /** PCoA of the samples. Resolves null if < 3 samples. */
+  ordination(viewSpec: ViewSpec, p: DistanceParams & { nAxes: number }, owner?: string): Promise<OrdinationResult | null> {
+    const request = ['ordination', viewSpec, p.distanceMetric, effectiveNormalization(p.distanceMetric, p.normalization), p.nAxes];
+    return this.cached(owner, 'ordination', request, async () => {
+      const dist = await this.getDistances(viewSpec, p);
+      if (!dist) return null;
+      const pcoaResult = await this.ask<PCoAResult>('ordination', { type: 'pcoa', dist, nAxes: p.nAxes });
+      const values = dist.n <= HEATMAP_MAX_SAMPLES ? dist.values.slice() : new Float64Array(0);
+      return { distanceMatrix: { ...dist, values }, pcoaResult };
     });
-    if (res.error) throw new Error(res.error);
-    if (!res.result) return null;
-    const r = res.result;
-    return {
-      distanceMatrix: { sampleNames: r.sampleNames, values: r.distanceValues, n: r.n },
-      pcoaResult: {
-        coordinates: r.coordinates,
-        nSamples: r.n,
-        nAxes: r.nAxes,
-        varianceExplained: r.varianceExplained
-      },
-      permanova: r.permanova
-    };
+  }
+
+  /** PERMANOVA of every metadata variable. Resolves null if < 3 samples. */
+  permanova(viewSpec: ViewSpec, p: DistanceParams & { covariates?: string[] }, owner?: string): Promise<PermanovaResult | null> {
+    return this.cached(owner, 'permanova', permanovaRequest(viewSpec, p), async () => {
+      const dist = await this.getDistances(viewSpec, p);
+      return dist && this.ask<PermanovaResult>('slow', { type: 'permanova', viewSpec, dist, covariates: p.covariates ?? [] });
+    });
   }
 }
 

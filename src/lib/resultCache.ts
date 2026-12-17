@@ -28,19 +28,26 @@ export interface CacheEntry {
   value: unknown;
 }
 
+/** Results kept after the block that asked for them moved on, so going back to earlier settings is instant. */
+const RECENT_MAX = 40;
+
 export class ResultCache {
   private entries = new Map<string, CacheEntry>();
+  private recent = new Map<string, CacheEntry>();
   /** Bumped when the dataset changes, so late results of the old one are discarded. */
   epoch = 0;
 
   /** Returns the entry (its value may be null), or undefined when nothing matches. */
   find(key: string): CacheEntry | undefined {
     for (const e of this.entries.values()) if (e.key === key) return e;
-    return undefined;
+    return this.recent.get(key);
   }
 
   set(entry: CacheEntry): void {
     this.entries.set(`${entry.owner}|${entry.slot}`, entry);
+    this.recent.delete(entry.key);
+    this.recent.set(entry.key, entry);
+    if (this.recent.size > RECENT_MAX) this.recent.delete(this.recent.keys().next().value!);
   }
 
   /** Drop a block's slots that match, e.g. SIMPER pairs of earlier settings. */
@@ -48,9 +55,11 @@ export class ResultCache {
     for (const [id, e] of this.entries) if (e.owner === owner && match(e)) this.entries.delete(id);
   }
 
-  clear(): void {
+  /** Forget everything, except results matching `keep`: those remain available to the next request. */
+  clear(keep: (e: CacheEntry) => boolean = () => false): void {
     this.epoch++;
     this.entries.clear();
+    for (const [key, e] of this.recent) if (!keep(e)) this.recent.delete(key);
   }
 
   list(): CacheEntry[] {

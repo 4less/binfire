@@ -106,6 +106,7 @@ export function applyStyleToLayout(layout: Partial<Layout>, data: Data[], style:
   const axisKeys = new Set(Object.keys(out).filter(k => /^[xy]axis\d*$/.test(k)));
   axisKeys.add('xaxis');
   axisKeys.add('yaxis');
+  const panels = axisKeys.has('xaxis2');
 
   for (const key of axisKeys) {
     const ax = { ...(out[key] as Obj) };
@@ -129,7 +130,9 @@ export function applyStyleToLayout(layout: Partial<Layout>, data: Data[], style:
       }
       if (st.xTickAngle !== undefined || st.fontSize || st.labelMax) ax.automargin = true;
     }
-    const titleText = key === 'xaxis' ? st.xTitle : key === 'yaxis' ? st.yTitle : undefined;
+    // In a plot split into panels, the titles at the edge of the grid are replaced.
+    const primary = panels ? isObj(ax.title) && !!ax.title.text : key === 'xaxis' || key === 'yaxis';
+    const titleText = primary ? (isX ? st.xTitle : st.yTitle) : undefined;
     if (titleText) {
       const title = isObj(ax.title) ? ax.title : {};
       ax.title = { ...title, text: titleText };

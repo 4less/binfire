@@ -1,15 +1,19 @@
 <script lang="ts">
   import PlotlyChart from './PlotlyChart.svelte';
-  import type { AlphaDiversityResult, AlphaParams, PhyloseqData } from '../types.js';
-  import { buildCustomTraces, type FeatureTable, type FeatureField, type FeatureRow, type CustomPlotSpec } from '$lib/report/customPlot.js';
+  import type { AlphaDiversityResult, AlphaParams, SampleView } from '../types.js';
+  import { buildCustomTraces, facetFieldsOf, eachYAxis, type FeatureTable, type FeatureField, type FeatureRow, type CustomPlotSpec } from '$lib/report/customPlot.js';
 
   interface Props {
     results: AlphaDiversityResult[];
     params: AlphaParams;
-    phyloseqData: PhyloseqData;
+    phyloseqData: SampleView;
+    /** Variables to split the plots into panels by. */
+    facetBy?: string[];
+    /** Give every panel its own Y range. */
+    freeY?: boolean;
   }
 
-  let { results, params, phyloseqData }: Props = $props();
+  let { results, params, phyloseqData, facetBy = [], freeY = false }: Props = $props();
 
   type MetricKey = 'shannon' | 'simpson' | 'observed' | 'chao1';
 
@@ -46,6 +50,8 @@
     const groupBy = params.groupBy;
     const fields: FeatureField[] = [];
     if (groupBy) fields.push({ key: groupBy, label: groupBy, type: 'categorical' });
+    const facets = facetFieldsOf(phyloseqData, facetBy).filter(f => f.key !== groupBy);
+    fields.push(...facets);
     fields.push(
       { key: 'shannon', label: "Shannon H'", type: 'numeric' },
       { key: 'simpson', label: 'Simpson 1-D', type: 'numeric' },
@@ -58,6 +64,7 @@
         shannon: r.shannon, simpson: r.simpson, observed: r.observed, chao1: r.chao1
       };
       if (groupBy) row[groupBy] = phyloseqData?.sampleData[i]?.[groupBy]?.toString() ?? null;
+      for (const f of facets) row[f.key] = phyloseqData.sampleData[i]?.[f.key] ?? null;
       return row;
     });
     return { fields, rows };
@@ -68,12 +75,13 @@
     const spec: CustomPlotSpec = {
       geom: 'boxplot', x: null, y: metric,
       color: params.groupBy ?? null, fill: null, shape: null, size: null, group: null,
-      legendPos: 'right'
+      legendPos: 'right', facetBy, freeY
     };
     const res = buildCustomTraces(table, spec);
     // Restore the metric's unit in the axis title (engine uses the plain label).
-    const ya = ((res.layout.yaxis ??= {}) as { title?: { text?: string } });
-    ya.title = { ...ya.title, text: `${metricMeta[metric].label} (${metricMeta[metric].unit})` };
+    eachYAxis(res.layout, (ya, titled) => {
+      if (titled) ya.title = { ...(ya.title as object), text: `${metricMeta[metric].label} (${metricMeta[metric].unit})` };
+    });
     return res;
   }
 
@@ -82,7 +90,7 @@
   const scatter = $derived.by(() => buildCustomTraces(table, {
     geom: 'point', x: 'shannon', y: 'simpson',
     color: params.groupBy ?? 'observed', fill: null, shape: null, size: null, group: null,
-    legendPos: 'right'
+    legendPos: 'right', facetBy, freeY
   }));
 </script>
 
@@ -97,7 +105,11 @@
           <p class="text-[11px] text-on-surface-variant mt-1 italic">{metricMeta[metric].description}</p>
         </div>
       </div>
-      <PlotlyChart data={res.data} layout={res.layout} height={220} class="w-full" />
+      {#if res.warning}
+        <p class="text-[11px] text-on-surface-variant italic">{res.warning}</p>
+      {:else}
+        <PlotlyChart data={res.data} layout={res.layout} height={res.height ?? 220} class="w-full" />
+      {/if}
     </div>
   {/each}
 
@@ -109,7 +121,7 @@
         Samples with high Shannon but low Simpson have high richness but are dominated by few taxa.
         {params.groupBy ? `Color-coded by ${params.groupBy}.` : 'Color intensity encodes observed richness.'}
       </p>
-      <PlotlyChart data={scatter.data} layout={scatter.layout} height={260} class="w-full" />
+      {#if !scatter.warning}<PlotlyChart data={scatter.data} layout={scatter.layout} height={scatter.height ?? 260} class="w-full" />{/if}
     </div>
   {/if}
 </div>

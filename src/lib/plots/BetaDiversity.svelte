@@ -4,15 +4,20 @@
   import PlotlyChart from './PlotlyChart.svelte';
   import TableView, { type TableColumn } from '../report/TableView.svelte';
   import { MISSING_LABEL } from '../metadata.js';
+  import { effectiveNormalization } from '../computations.js';
+  import { facetChart } from '../report/facets.js';
+  import { facetFieldsOf } from '../report/customPlot.js';
   import { HEATMAP_MAX_SAMPLES } from '../resultCache.js';
   import { themedLayout, COLORS, CATEGORICAL_PALETTE } from '../plotTheme.js';
-  import type { PCoAResult, DistanceMatrix, BetaParams, PhyloseqData, BetaView, PermanovaResult, MetadataAssociation, SimperResult, SimperRow } from '../types.js';
+  import type { PCoAResult, DistanceMatrix, BetaParams, SampleView, BetaView, PermanovaResult, MetadataAssociation, SimperResult, SimperRow } from '../types.js';
 
   interface Props {
-    pcoaResult: PCoAResult;
-    distanceMatrix: DistanceMatrix;
+    /** Null in the views that show tables only. */
+    ordination: { pcoaResult: PCoAResult; distanceMatrix: DistanceMatrix } | null;
+    permanovaBusy?: boolean;
+    permanovaError?: string | null;
     params: BetaParams;
-    phyloseqData: PhyloseqData;
+    phyloseqData: SampleView;
     /** Which sub-plot(s) to render. 'all' stacks every view (default). */
     betaView?: BetaView;
     /** Per-metadata-variable PERMANOVA on the same distances (the "drivers" view). */
@@ -23,9 +28,16 @@
     ellipses?: boolean;
     /** Run SIMPER for two groups of the colour-by variable (computed off the main thread). */
     simper?: (groupA: string, groupB: string) => Promise<SimperResult | null>;
+    /** Variables to split the 2D ordination into panels by. */
+    facetBy?: string[];
   }
 
-  let { pcoaResult, distanceMatrix, params, phyloseqData, betaView = 'all', permanova = null, onColorBy, ellipses = false, simper }: Props = $props();
+  let { ordination, permanovaBusy = false, permanovaError = null, params, phyloseqData, betaView = 'all', permanova = null, onColorBy, ellipses = false, simper, facetBy = [] }: Props = $props();
+
+  const pcoaResult = $derived<PCoAResult>(ordination?.pcoaResult ?? { coordinates: new Float64Array(0), nSamples: 0, nAxes: 0, varianceExplained: [] });
+  const distanceMatrix = $derived<DistanceMatrix>(ordination?.distanceMatrix ?? { sampleNames: [], values: new Float64Array(0), n: 0 });
+  const distanceName = $derived({ braycurtis: 'Bray-Curtis', jaccard: 'Jaccard', aitchison: 'Aitchison' }[params.distanceMetric]);
+  const normalization = $derived(effectiveNormalization(params.distanceMetric, params.normalization));
 
   // ─── Metadata drivers (PERMANOVA) ─────────────────────────────────────────
   const driverRows = $derived(permanova?.rows ?? []);
@@ -33,7 +45,7 @@
   const driverColumns = $derived<TableColumn<MetadataAssociation>[]>([
     {
       key: 'variable', label: 'Variable', type: 'text', value: r => r.variable, truncate: true,
-      ...(onColorBy ? { onClick: (r: MetadataAssociation) => onColorBy?.(r.variable), clickTitle: (r: MetadataAssociation) => `Colour ordination by ${r.variable}` } : {})
+      ...(onColorBy ? { onClick: (r: MetadataAssociation) => onColorBy?.(r.variable), clickTitle: (r: MetadataAssociation) => `Colour the PCoA by ${r.variable}` } : {})
     },
     {
       key: 'kind', label: 'Type', type: 'text', value: r => (r.kind === 'numeric' ? 'numeric' : 'categorical'),
@@ -92,9 +104,9 @@
 
   $effect(() => {
     const a = pairA, b = pairB, run = simper;
-    // Re-run whenever the block recomputes (rank, filters, normalization…): the
-    // distance matrix is replaced on every such change.
-    void distanceMatrix;
+    // Re-run whenever the samples, the rank or the normalization change.
+    void phyloseqData;
+    void params.normalization;
     if (!simperWanted || !run || !a || !b) { simperResult = null; return; }
     let cancelled = false;
     simperBusy = true;
@@ -195,25 +207,31 @@
   })());
 
   // ─── PCoA scatter (Axis 1 vs 2) ──────────────────────────────────────────
-  const pcoaTraces: Data[] = $derived((() => {
-    if (!pcoaResult || pcoaResult.nSamples === 0) return [];
-    const n = pcoaResult.nSamples;
+  /** Groups of the colour-by variable in order of appearance, which fixes their colours. */
+  const colorGroups = $derived(params.colorBy
+    ? [...new Set(distanceMatrix.sampleNames.map((_, i) => groupLabel(phyloseqData.sampleData[i]?.[params.colorBy!])))]
+    : []);
+
+  /** The ordination of some samples, given by their positions. */
+  function pcoaTracesOf(samples: number[]): Data[] {
+    if (samples.length === 0) return [];
+    const n = samples.length;
     const k = pcoaResult.nAxes;
-    const names = distanceMatrix.sampleNames;
+    const names = samples.map(s => distanceMatrix.sampleNames[s]);
 
     // Extract coordinates
     const x = new Array(n).fill(0);
     const y = new Array(n).fill(0);
     for (let i = 0; i < n; i++) {
-      x[i] = pcoaResult.coordinates[i * k + 0];
-      y[i] = k > 1 ? pcoaResult.coordinates[i * k + 1] : 0;
+      x[i] = pcoaResult.coordinates[samples[i] * k + 0];
+      y[i] = k > 1 ? pcoaResult.coordinates[samples[i] * k + 1] : 0;
     }
 
     const colorBy = params.colorBy;
     if (colorBy && phyloseqData) {
       const groups = new Map<string, { x: number[]; y: number[]; names: string[] }>();
       for (let i = 0; i < n; i++) {
-        const group = groupLabel(phyloseqData.sampleData[i]?.[colorBy]);
+        const group = groupLabel(phyloseqData.sampleData[samples[i]]?.[colorBy]);
         if (!groups.has(group)) groups.set(group, { x: [], y: [], names: [] });
         const g = groups.get(group)!;
         g.x.push(x[i]);
@@ -221,7 +239,8 @@
         g.names.push(names[i]);
       }
       const entries = Array.from(groups.entries());
-      const points: Data[] = entries.map(([group, d], i) => ({
+      const colorOf = (group: string) => CATEGORICAL_PALETTE[colorGroups.indexOf(group) % CATEGORICAL_PALETTE.length];
+      const points: Data[] = entries.map(([group, d]) => ({
         type: 'scatter' as const,
         mode: 'markers' as const,
         name: group,
@@ -230,7 +249,7 @@
         y: d.y,
         text: d.names,
         marker: {
-          color: CATEGORICAL_PALETTE[i % CATEGORICAL_PALETTE.length],
+          color: colorOf(group),
           size: 11,
           opacity: 0.85,
           line: { color: COLORS.surfaceContainerHigh, width: 1 }
@@ -241,10 +260,10 @@
       // Ellipses go underneath the points and share the group's legend entry, so
       // hiding a group in the legend hides its ellipse too.
       const outlines: Data[] = [];
-      entries.forEach(([group, d], i) => {
+      entries.forEach(([group, d]) => {
         const e = ellipseOutline(d.x, d.y);
         if (!e) return;
-        const color = CATEGORICAL_PALETTE[i % CATEGORICAL_PALETTE.length];
+        const color = colorOf(group);
         outlines.push({
           type: 'scatter' as const,
           mode: 'lines' as const,
@@ -277,7 +296,7 @@
       },
       hovertemplate: '<b>%{text}</b><br>PCo1: %{x:.4f}<br>PCo2: %{y:.4f}<extra></extra>'
     }];
-  })());
+  }
 
   const ve = $derived(pcoaResult?.varianceExplained ?? []);
 
@@ -307,6 +326,14 @@
     showlegend: params.colorBy !== null,
     margin: { l: 70, r: 20, t: 10, b: 60 }
   }));
+
+  const pcoaChart = $derived.by(() => {
+    const facets = facetFieldsOf(phyloseqData, facetBy);
+    const rows = Array.from({ length: pcoaResult?.nSamples ?? 0 }, (_, i) => ({
+      ...Object.fromEntries(facets.map(f => [f.key, phyloseqData.sampleData[i]?.[f.key] ?? null])), __index: i
+    }));
+    return facetChart({ data: pcoaTracesOf(rows.map(r => r.__index)), layout: pcoaLayout }, rows, facets, part => ({ data: pcoaTracesOf(part.map(r => r.__index)) }));
+  });
 
   // ─── PCoA 3D (Axis 1, 2, 3) ───────────────────────────────────────────────
   const pcoa3DTraces: Data[] = $derived((() => {
@@ -523,24 +550,33 @@
   <!-- PCoA 2D -->
   {#if show('ordination')}
     <div>
-      <h4 class="text-xs font-bold uppercase tracking-widest text-on-surface-variant mb-1">PCoA Ordination (Axes 1 & 2)</h4>
+      <h4 class="text-xs font-bold uppercase tracking-widest text-on-surface-variant mb-1">PCoA (axes 1 and 2)</h4>
       <p class="text-[11px] text-on-surface-variant mb-3 italic">
-        Principal Coordinates Analysis using {params.distanceMetric === 'braycurtis' ? 'Bray-Curtis' : params.distanceMetric === 'jaccard' ? 'Jaccard' : 'Aitchison (CLR-Euclidean)'} distance.
+        Principal coordinates analysis (PCoA) of {distanceName} distances{params.distanceMetric === 'aitchison' ? ', which gives the same result as a PCA of the CLR-transformed abundances' : ' (not a PCA)'}.
         Samples clustering together are more similar in community composition.
         {params.colorBy ? `Points colored by ${params.colorBy}.` : 'Upload sample metadata to color by groups.'}
         {#if ellipses && params.colorBy}Ellipses mark the 95% region of each group (groups of fewer than 3 samples get none); the frame stays fitted to the points.{/if}
       </p>
-      <PlotlyChart data={pcoaTraces} layout={pcoaLayout} height={340} class="w-full" />
+      <PlotlyChart data={pcoaChart.data} layout={pcoaChart.layout} height={pcoaChart.height ?? 340} class="w-full" />
+      {#if pcoaChart.note || pcoaChart.height}
+        <p class="text-[11px] text-on-surface-variant mt-1 italic">{pcoaChart.note ?? 'One PCoA of all samples; each panel shows its own part of it.'}</p>
+      {/if}
     </div>
   {/if}
 
   <!-- Metadata drivers: per-variable PERMANOVA -->
+  {#if show('drivers') && !permanova && (permanovaBusy || permanovaError)}
+    <p class="text-[11px] text-on-surface-variant italic flex items-center gap-2" data-testid="permanova-wait">
+      {#if permanovaError}PERMANOVA failed: {permanovaError}
+      {:else}<span class="material-symbols-outlined animate-spin text-tertiary" style="font-size:14px">progress_activity</span>Testing metadata variables (PERMANOVA)…{/if}
+    </p>
+  {/if}
   {#if show('drivers') && permanova && (betaView === 'drivers' || driverRows.length > 0 || permanova.skipped.length > 0)}
     <div>
       <h4 class="text-xs font-bold uppercase tracking-widest text-on-surface-variant mb-1">Metadata Drivers (PERMANOVA)</h4>
       <p class="text-[11px] text-on-surface-variant mb-3 italic">
         Share of the between-sample distance variation (R²) explained by each metadata variable, tested one at a time
-        with {permanova.permutations} permutations{permanova.covariates?.length ? `, adjusted for ${permanova.covariates.join(', ')}` : ''}. Click a column to sort{onColorBy ? ', or a variable to colour the ordination by it' : ''}.
+        with {permanova.permutations} permutations{permanova.covariates?.length ? `, adjusted for ${permanova.covariates.join(', ')}` : ''}. Click a column to sort{onColorBy ? ', or a variable to colour the PCoA by it' : ''}.
       </p>
       <TableView columns={driverColumns} rows={driverRows} rowKey={(r) => r.variable}
         sort={{ key: 'adjR2', dir: -1 }} pageSize={15} searchable searchPlaceholder="Search variables…"
@@ -548,7 +584,7 @@
         emphasize={(r) => r.qValue < 0.05} highlight={(r) => params.colorBy === r.variable}
         emptyText="No variable matches the current filters." />
       <p class="text-[10px] text-on-surface-variant mt-2 italic leading-snug">
-        Distances: {params.distanceMetric === 'aitchison' ? 'Aitchison (Euclidean on CLR values)' : `${params.distanceMetric === 'jaccard' ? 'Jaccard' : 'Bray-Curtis'}, normalization: ${params.normalization}`}.
+        Distances: {params.distanceMetric === 'aitchison' ? 'Aitchison (Euclidean on CLR values)' : `${params.distanceMetric === 'jaccard' ? 'Jaccard' : 'Bray-Curtis'}, normalization: ${normalization}`}.
         {#if permanova.covariates?.length}
           Each variable is fitted after {permanova.covariates.join(', ')} (equivalent to <code>adonis2(dist ~ {permanova.covariates.join(' + ')} + variable)</code>),
           so R² is what it explains on top of them. An adjustment variable is itself tested after the remaining ones. Only samples with all values are used.

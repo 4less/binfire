@@ -1,10 +1,11 @@
 <script lang="ts">
-  import type { PlotBlock, NormalizationMethod, RankLevel, Geom, PlotAes, AxisTransform, LegendPos, ModebarPos, BetaView, PlotStyle } from '$lib/types.js';
+  import type { PlotBlock, NormalizationMethod, RankLevel, Geom, PlotAes, AxisTransform, LegendPos, ModebarPos, BetaView, PlotStyle, TaxonScale } from '$lib/types.js';
   import { PALETTES } from '$lib/plotTheme.js';
   import type { AppStore } from '$lib/store.svelte.js';
   import { PLOT_META, NORMALIZATION_LABELS, DISTANCE_LABELS, ALPHA_METRIC_LABELS, ALPHA_NORMALIZATION_EFFECTS, BETA_VIEW_LABELS } from './blockMeta.js';
-  import { featureFields, GEOM_AES, GEOM_LABELS, type FieldType } from './customPlot.js';
+  import { featureFields, combinedFields, combinedNames, COMBINED_VALUE, COMBINED_LABEL, taxonFields, taxonOf, taxonKey, GEOM_AES, GEOM_LABELS, type FieldType } from './customPlot.js';
   import TaxonMultiSelect from './TaxonMultiSelect.svelte';
+  import SearchSelect from './SearchSelect.svelte';
   import { DA_METHODS, DA_METHOD_KEYS, blockMethods } from './daMethods.js';
   import type { DAMethod } from '$lib/types.js';
 
@@ -87,8 +88,47 @@
   }
   function fieldsFor(a: AesKey) {
     const allow = allowedTypes(a);
-    return allow ? customFields.filter(f => allow.includes(f.type)) : customFields;
+    return allow ? plotFields.filter(f => allow.includes(f.type)) : plotFields;
   }
+
+  // Taxa become mappable variables once picked.
+  const taxonScale = $derived<TaxonScale>(p.taxonScale ?? 'relative');
+  const plotFields = $derived([...combinedFields(p.combine), ...customFields, ...taxonFields(p.taxa ?? [], taxonScale)]);
+  const facetOptions = $derived(plotFields.filter(f => f.type === 'categorical'));
+  const isNumeric = (key: string | null | undefined) => plotFields.find(f => f.key === key)?.type === 'numeric';
+
+  /** Change the picked taxa: unmap those that went, and put a new one on a free Y. */
+  function setTaxa(taxa: string[], changes: { rankLevel?: RankLevel } = {}) {
+    const next = Object.fromEntries(Object.entries(aes).map(([a, key]) => {
+      const taxon = taxonOf(key);
+      return [a, taxon !== null && !taxa.includes(taxon) ? null : key];
+    })) as PlotAes;
+    const added = taxa.find(t => !(p.taxa ?? []).includes(t));
+    if (added && !next.y && GEOM_AES[geom].includes('y')) next.y = taxonKey(added);
+    set({ taxa, aes: next, ...changes });
+  }
+  /** Numeric columns that can be combined into one variable. */
+  const combinable = $derived(customFields.filter(f => f.type === 'numeric'));
+  const combineNames = $derived(p.combine ? combinedNames({ columns: p.combine.columns }) : null);
+
+  /** Change the combined columns; a new combination goes where its values and names are usually wanted. */
+  function setCombined(columns: string[]) {
+    const had = combinedFields(p.combine).length > 0;
+    const combine = columns.length ? { ...p.combine, columns } : undefined;
+    const has = combinedFields(combine).length > 0;
+    const next: PlotAes = { ...aes };
+    let facetBy = p.facetBy;
+    if (has && !had) {
+      const axis = geom === 'density' ? 'x' : 'y';
+      if (!next[axis] || columns.includes(next[axis]!)) next[axis] = COMBINED_VALUE;
+      if (!next.color) next.color = COMBINED_LABEL;
+    } else if (had && !has) {
+      for (const a of Object.keys(next) as AesKey[]) if (next[a] === COMBINED_VALUE || next[a] === COMBINED_LABEL) next[a] = null;
+      facetBy = facetBy?.filter(k => k !== COMBINED_LABEL);
+    }
+    set({ combine, aes: next, facetBy });
+  }
+
   /** Beta-diversity sub-view of this block (irrelevant for other plot types). */
   const betaView = $derived(p.betaView ?? 'all');
   /** Colour-by only matters where points are drawn: not for the scree plot, heatmap or PERMANOVA table. */
@@ -98,7 +138,7 @@
   type Tab = 'data' | 'text' | 'legend' | 'filters';
   let tab = $state<Tab>('data');
   /** Appearance tabs only make sense for blocks that draw charts. */
-  const hasLookTabs = $derived(!meta.da && !meta.dataTable && !(meta.distance && (betaView === 'drivers' || betaView === 'simper')));
+  const hasLookTabs = $derived(!meta.da && !meta.dataTable && !meta.screen && !(meta.distance && (betaView === 'drivers' || betaView === 'simper')));
   // A tab can disappear (e.g. switching a beta block to the table view): fall back to Data.
   $effect(() => { if (!hasLookTabs && (tab === 'text' || tab === 'legend')) tab = 'data'; });
   const tabs = $derived<{ key: Tab; label: string; icon: string; count?: number }[]>([
@@ -143,7 +183,103 @@
   }
 </script>
 
-<div class="params-panel grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4 p-4 mb-4
+{#snippet adjustFor()}
+    <div class="field">
+      <span class="label">{meta.da || meta.screen ? 'Adjust for' : 'Adjust PERMANOVA for'}</span>
+      <TaxonMultiSelect noun="variables" options={store.metadataColumns.filter(c => !meta.da || c !== p.groupBy)}
+        selected={(p.covariates ?? []).filter(c => !meta.da || c !== p.groupBy)} onChange={(v) => set({ covariates: v })}
+        placeholder="Nothing (unadjusted)" />
+      <p class="hint">
+        Accounts for other variables, e.g. age, BMI or batch. Numeric ones count as a steady trend. Samples without a value for them are left out.
+        {meta.da ? '' : 'With many samples this takes longer.'}
+      </p>
+    </div>
+{/snippet}
+
+{#snippet rankLevel()}
+    <div class="field">
+      <label for="rank-{block.id}">Rank level</label>
+      <select id="rank-{block.id}" class="select-field"
+        value={p.rankLevel ?? ''}
+        onchange={(e) => set({ rankLevel: ((e.target as HTMLSelectElement).value || null) as RankLevel })}>
+        <option value="">OTU / ASV (no aggregation)</option>
+        {#each store.taxonomyRanks as rank}<option value={rank}>{rank}</option>{/each}
+      </select>
+    </div>
+{/snippet}
+
+{#snippet normalizationPicker()}
+    <div class="field">
+      <label for="norm-{block.id}">Normalization</label>
+      <select id="norm-{block.id}" class="select-field"
+        value={normValue}
+        onchange={(e) => set({ normalization: (e.target as HTMLSelectElement).value as NormalizationMethod })}>
+        {#each normEntries as [key, label]}<option value={key}>{label}</option>{/each}
+      </select>
+    </div>
+    {#if (meta.distance || meta.screen) && p.distanceMetric === 'aitchison'}
+      <p class="hint sm:col-span-2">Aitchison distances always use CLR values, whatever is chosen here.</p>
+    {:else if (meta.distance || meta.screen) && normValue === 'clr'}
+      <p class="hint sm:col-span-2">CLR values can be negative, which {DISTANCE_LABELS[p.distanceMetric ?? 'braycurtis']} cannot handle, so the values are used as loaded. For CLR, choose the Aitchison distance.</p>
+    {/if}
+    {#if isAlpha && ALPHA_NORMALIZATION_EFFECTS[normValue]}
+      <p class="hint sm:col-span-2">{ALPHA_NORMALIZATION_EFFECTS[normValue]}</p>
+    {/if}
+{/snippet}
+
+{#snippet distancePicker()}
+    <div class="field">
+      <label for="dist-{block.id}">Distance metric</label>
+      <select id="dist-{block.id}" class="select-field"
+        value={p.distanceMetric ?? 'braycurtis'}
+        onchange={(e) => set({ distanceMetric: (e.target as HTMLSelectElement).value as 'braycurtis' | 'jaccard' | 'aitchison' })}>
+        {#each Object.entries(DISTANCE_LABELS) as [key, label]}<option value={key}>{label}</option>{/each}
+      </select>
+    </div>
+{/snippet}
+
+{#snippet rankChips()}
+      <div class="rank-grid">
+        {#each rankChoices as choice}
+          {@const checked = (p.ranks ?? []).includes(choice.value)}
+          <label class="rank-chip {checked ? 'on' : ''}" for="rk-{block.id}-{choice.value || 'otu'}">
+            <input id="rk-{block.id}-{choice.value || 'otu'}" type="checkbox" {checked}
+              onchange={() => toggleRank(choice.value)} />
+            {choice.label}
+          </label>
+        {/each}
+      </div>
+{/snippet}
+
+{#snippet prevalence()}
+    <div class="field">
+      <label for="prev-{block.id}">Minimum prevalence (% of samples)</label>
+      <input id="prev-{block.id}" type="number" min="0" max="100" class="select-field"
+        value={p.minPrevalence ?? 0}
+        onchange={(e) => set({ minPrevalence: Math.min(100, Math.max(0, Number(e.currentTarget.value) || 0)) })} />
+      <p class="hint">Skips taxa found in fewer samples. 10% is common; rare taxa add tests but little information.</p>
+    </div>
+{/snippet}
+
+{#snippet facetPicker()}
+      <div class="field sm:col-span-2" data-testid="facet-by">
+        <span class="label">Split into panels by</span>
+        <TaxonMultiSelect noun="variables" options={facetOptions.map(f => f.key)}
+          labels={Object.fromEntries(facetOptions.map(f => [f.key, f.label]))}
+          selected={(p.facetBy ?? []).filter(k => facetOptions.some(f => f.key === k))} onChange={(v) => set({ facetBy: v })}
+          placeholder="Nothing (one plot)" />
+        <p class="hint">One panel per value, or per combination of values with several variables. Categorical columns only; a column of number codes can be set to Categorical in Edit Data.{meta.distance ? ' Splits the 2D PCoA; the other views stay whole.' : ''}</p>
+        {#if (p.facetBy ?? []).some(k => facetOptions.some(f => f.key === k)) && !meta.distance && block.plotType !== 'taxonomic-barplot'}
+          <label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant mt-2" for="freey-{block.id}">
+            <input id="freey-{block.id}" type="checkbox" checked={p.facetFreeY ?? false}
+              onchange={(e) => set({ facetFreeY: e.currentTarget.checked || undefined })} />
+            Own Y axis scale for each panel
+          </label>
+        {/if}
+      </div>
+{/snippet}
+
+<div class="params-panel grid grid-cols-1 sm:grid-cols-2 gap-x-6
             bg-surface-container-low rounded-lg border border-outline-variant/20">
 
   <!-- Apply mode for this block (DA module is run-on-submit; no live apply) -->
@@ -181,16 +317,7 @@
   {#if meta.da}
     <div class="field sm:col-span-2">
       <span class="label">Ranks to test</span>
-      <div class="rank-grid">
-        {#each rankChoices as choice}
-          {@const checked = (p.ranks ?? []).includes(choice.value)}
-          <label class="rank-chip {checked ? 'on' : ''}" for="rk-{block.id}-{choice.value || 'otu'}">
-            <input id="rk-{block.id}-{choice.value || 'otu'}" type="checkbox" {checked}
-              onchange={() => toggleRank(choice.value)} />
-            {choice.label}
-          </label>
-        {/each}
-      </div>
+      {@render rankChips()}
       <p class="hint">Each selected rank is aggregated and tested independently. Pick a “Group / color by” above and submit the run — the table updates when it returns.</p>
     </div>
 
@@ -203,13 +330,7 @@
       <p class="hint">With several methods, the table counts how many find each taxon significant.</p>
     </div>
 
-    <div class="field">
-      <label for="prev-{block.id}">Minimum prevalence (% of samples)</label>
-      <input id="prev-{block.id}" type="number" min="0" max="100" class="select-field"
-        value={p.minPrevalence ?? 0}
-        onchange={(e) => set({ minPrevalence: Math.min(100, Math.max(0, Number(e.currentTarget.value) || 0)) })} />
-      <p class="hint">Skips taxa found in fewer samples. 10% is common; rare taxa add tests but little information.</p>
-    </div>
+    {@render prevalence()}
 
     <div class="field">
       <label for="rows-{block.id}">Rows in summary table</label>
@@ -217,6 +338,10 @@
         value={p.topN ?? 20}
         oninput={(e) => set({ topN: Math.max(5, Number((e.target as HTMLInputElement).value) || 20) })} />
     </div>
+  {/if}
+
+  {#if meta.facet && facetOptions.length > 0 && (!meta.distance || betaView === 'all' || betaView === 'ordination')}
+    {@render facetPicker()}
   {/if}
 
   {#if meta.custom}
@@ -232,17 +357,75 @@
     {#if customFields.length === 0}
       <p class="hint sm:col-span-2">No dataset loaded — aesthetics become available once data is imported.</p>
     {:else}
+      <div class="field">
+        <label for="taxrank-{block.id}">Taxa: rank level</label>
+        <select id="taxrank-{block.id}" class="select-field"
+          value={p.rankLevel ?? ''}
+          onchange={(e) => setTaxa([], { rankLevel: ((e.target as HTMLSelectElement).value || null) as RankLevel })}>
+          <option value="">OTU / ASV (no aggregation)</option>
+          {#each store.taxonomyRanks as rank}<option value={rank}>{rank}</option>{/each}
+        </select>
+      </div>
+      <div class="field">
+        <label for="taxscale-{block.id}">Taxa: abundance as</label>
+        <select id="taxscale-{block.id}" class="select-field"
+          value={taxonScale}
+          onchange={(e) => set({ taxonScale: (e.target as HTMLSelectElement).value as TaxonScale })}>
+          <option value="relative">Relative abundance (%)</option>
+          <option value="clr">CLR (as in Differential Abundance)</option>
+          <option value="raw">{isRawCounts ? 'Read counts' : 'Values as loaded'}</option>
+        </select>
+      </div>
+      <div class="field sm:col-span-2">
+        <span class="label">Taxa to plot</span>
+        <TaxonMultiSelect options={focusOptions} selected={p.taxa ?? []} onChange={(v) => setTaxa(v)}
+          placeholder="Search for taxa to use as variables…" />
+        <p class="hint">Picked taxa appear in the lists below, e.g. a taxon on Y against a numeric metadata column on X.</p>
+      </div>
+      {#if p.taxa?.length}
+        <div class="checkbox-row sm:col-span-2 flex items-center">
+          <label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant" for="absent-{block.id}">
+            <input id="absent-{block.id}" type="checkbox"
+              checked={p.excludeAbsent ?? false}
+              onchange={(e) => set({ excludeAbsent: (e.target as HTMLInputElement).checked })} />
+            Exclude samples where the plotted taxon is absent
+          </label>
+        </div>
+      {/if}
+
+      <div class="field sm:col-span-2" data-testid="combine">
+        <span class="label">Combine columns into one variable</span>
+        <TaxonMultiSelect noun="columns" options={combinable.map(f => f.key)}
+          labels={Object.fromEntries(combinable.map(f => [f.key, f.label]))}
+          selected={p.combine?.columns ?? []} onChange={setCombined}
+          placeholder="Nothing combined" />
+        <p class="hint">
+          {#if p.combine?.columns.length === 1}Pick at least one more column.
+          {:else}Stacks numeric columns in the same unit, e.g. CAL600 and CAL1800, for this plot only. Their values and their names become two variables in the lists below.{/if}
+        </p>
+      </div>
+      {#if p.combine && p.combine.columns.length > 1}
+        <div class="field">
+          <label for="cvalue-{block.id}">Name of the values</label>
+          <input id="cvalue-{block.id}" type="text" class="select-field" placeholder={combineNames?.value} value={p.combine.valueName ?? ''}
+            onchange={(e) => set({ combine: { ...p.combine!, valueName: (e.target as HTMLInputElement).value.trim() || undefined } })} />
+        </div>
+        <div class="field">
+          <label for="cname-{block.id}">Name of the column names</label>
+          <input id="cname-{block.id}" type="text" class="select-field" placeholder={combineNames?.label} value={p.combine.labelName ?? ''}
+            onchange={(e) => set({ combine: { ...p.combine!, labelName: (e.target as HTMLInputElement).value.trim() || undefined } })} />
+        </div>
+      {/if}
+
       {#each GEOM_AES[geom] as a}
         <div class="field">
           <label for="aes-{a}-{block.id}">{AES_LABELS[a]}</label>
-          <select id="aes-{a}-{block.id}" class="select-field"
-            value={aes[a] ?? ''}
-            onchange={(e) => setAes(a, (e.target as HTMLSelectElement).value || null)}>
-            <option value="">None</option>
-            {#each fieldsFor(a) as f}<option value={f.key}>{f.label}</option>{/each}
-          </select>
+          <SearchSelect id="aes-{a}-{block.id}" value={aes[a]} onChange={(v) => setAes(a, v || null)}
+            options={fieldsFor(a).map(f => ({ value: f.key, label: f.label }))} clearable placeholder="None" />
         </div>
       {/each}
+
+      {@render facetPicker()}
 
       {#if GEOM_AES[geom].includes('y')}
         <div class="field">
@@ -269,6 +452,17 @@
         </select>
       </div>
 
+      {#if geom === 'point'}
+        <div class="checkbox-row sm:col-span-2 flex items-center">
+          <label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant" for="trend-{block.id}">
+            <input id="trend-{block.id}" type="checkbox"
+              checked={p.trendLine ?? false}
+              disabled={!isNumeric(aes.x) || !isNumeric(aes.y)}
+              onchange={(e) => set({ trendLine: (e.target as HTMLInputElement).checked })} />
+            Trend line and Spearman correlation{isNumeric(aes.x) && isNumeric(aes.y) ? '' : ' (needs numeric X and Y)'}
+          </label>
+        </div>
+      {/if}
     {/if}
   {/if}
 
@@ -302,63 +496,25 @@
   {#if meta.groupBy && usesGroup}
     <div class="field">
       <label for="grp-{block.id}">Group / color by</label>
-      <select id="grp-{block.id}" class="select-field"
-        value={p.groupBy ?? ''}
-        onchange={(e) => set({ groupBy: (e.target as HTMLSelectElement).value || null })}>
-        <option value="">None (all samples)</option>
-        {#each store.metadataColumns as col}<option value={col}>{col}</option>{/each}
-      </select>
+      <SearchSelect id="grp-{block.id}" value={p.groupBy} onChange={(v) => set({ groupBy: v || null })}
+        options={store.metadataColumns} clearable placeholder="None (all samples)" />
     </div>
   {/if}
 
   {#if meta.da || (meta.distance && (betaView === 'all' || betaView === 'drivers'))}
-    <div class="field">
-      <span class="label">{meta.da ? 'Adjust for' : 'Adjust PERMANOVA for'}</span>
-      <TaxonMultiSelect noun="variables" options={store.metadataColumns.filter(c => !meta.da || c !== p.groupBy)}
-        selected={(p.covariates ?? []).filter(c => !meta.da || c !== p.groupBy)} onChange={(v) => set({ covariates: v })}
-        placeholder="Nothing (unadjusted)" />
-      <p class="hint">
-        Accounts for other variables, e.g. age, BMI or batch. Numeric ones count as a steady trend. Samples without a value for them are left out.
-        {meta.da ? '' : 'With many samples this takes longer.'}
-      </p>
-    </div>
+    {@render adjustFor()}
   {/if}
 
-  {#if meta.rank}
-    <div class="field">
-      <label for="rank-{block.id}">Rank level</label>
-      <select id="rank-{block.id}" class="select-field"
-        value={p.rankLevel ?? ''}
-        onchange={(e) => set({ rankLevel: ((e.target as HTMLSelectElement).value || null) as RankLevel })}>
-        <option value="">OTU / ASV (no aggregation)</option>
-        {#each store.taxonomyRanks as rank}<option value={rank}>{rank}</option>{/each}
-      </select>
-    </div>
+  {#if meta.rank && !meta.screen}
+    {@render rankLevel()}
   {/if}
 
-  {#if meta.normalization}
-    <div class="field">
-      <label for="norm-{block.id}">Normalization</label>
-      <select id="norm-{block.id}" class="select-field"
-        value={normValue}
-        onchange={(e) => set({ normalization: (e.target as HTMLSelectElement).value as NormalizationMethod })}>
-        {#each normEntries as [key, label]}<option value={key}>{label}</option>{/each}
-      </select>
-    </div>
-    {#if isAlpha && ALPHA_NORMALIZATION_EFFECTS[normValue]}
-      <p class="hint sm:col-span-2">{ALPHA_NORMALIZATION_EFFECTS[normValue]}</p>
-    {/if}
+  {#if meta.normalization && !meta.screen}
+    {@render normalizationPicker()}
   {/if}
 
   {#if meta.distance}
-    <div class="field">
-      <label for="dist-{block.id}">Distance metric</label>
-      <select id="dist-{block.id}" class="select-field"
-        value={p.distanceMetric ?? 'braycurtis'}
-        onchange={(e) => set({ distanceMetric: (e.target as HTMLSelectElement).value as 'braycurtis' | 'jaccard' | 'aitchison' })}>
-        {#each Object.entries(DISTANCE_LABELS) as [key, label]}<option value={key}>{label}</option>{/each}
-      </select>
-    </div>
+    {@render distancePicker()}
 
     <div class="field">
       <label for="betaview-{block.id}">View</label>
@@ -393,6 +549,33 @@
         </button>
       </div>
     {/if}
+  {/if}
+
+  {#if meta.screen}
+    {@render rankLevel()}
+    {@render distancePicker()}
+
+    <details class="part sm:col-span-2">
+      <summary>More settings</summary>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-6">
+        {@render adjustFor()}
+        {@render normalizationPicker()}
+        <div class="field">
+          <label for="method-{block.id}">Test for single taxa</label>
+          <select id="method-{block.id}" class="select-field" value={blockMethods(p.daMethods)[0] ?? 'clr-rank'}
+            onchange={(e) => set({ daMethods: [e.currentTarget.value as DAMethod] })}>
+            {#each DA_METHOD_KEYS as m}<option value={m}>{DA_METHODS[m].label}</option>{/each}
+          </select>
+        </div>
+        {@render prevalence()}
+        <div class="field">
+          <label for="complete-{block.id}">Independent variables: samples to keep (%)</label>
+          <input id="complete-{block.id}" type="number" min="10" max="100" class="select-field" value={p.minComplete ?? 70}
+            onchange={(e) => set({ minComplete: Math.min(100, Math.max(10, Number(e.currentTarget.value) || 70)) })} />
+          <p class="hint">This step only uses samples without gaps. Variables that would cost too many samples are left out and listed.</p>
+        </div>
+      </div>
+    </details>
   {/if}
 
   {#if meta.topN}
@@ -481,7 +664,7 @@
     </div>
   {/if}
 
-  {#if (meta.metrics || meta.normalization) && !isRawCounts}
+  {#if (meta.metrics || meta.normalization) && !meta.screen && !isRawCounts}
     <p class="hint sm:col-span-2">
       Relative-abundance data detected — rarefaction and Chao1 are unavailable (both require raw counts).
       Shannon and Simpson are computed from proportions.
@@ -673,6 +856,8 @@
 </div>
 
 <style>
+  .part { margin-top: 0.75rem; font-size: 0.75rem; color: var(--md-sys-color-on-surface-variant); }
+  .part summary { font-size: 0.8125rem; font-weight: 700; color: var(--md-sys-color-on-surface); cursor: pointer; }
   .field { display: flex; flex-direction: column; gap: 0.35rem; }
   .field label, .field .label {
     font-size: 0.625rem;

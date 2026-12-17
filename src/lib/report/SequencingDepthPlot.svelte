@@ -2,15 +2,23 @@
   import type { Data } from 'plotly.js';
   import PlotlyChart from '$lib/plots/PlotlyChart.svelte';
   import { themedLayout, COLORS } from '$lib/plotTheme.js';
-  import type { SampleQCMetrics } from '$lib/types.js';
+  import type { SampleQCMetrics, SampleView } from '$lib/types.js';
+  import { facetChart } from './facets.js';
+  import { facetFieldsOf } from './customPlot.js';
 
   interface Props {
     qcMetrics: SampleQCMetrics[];
     /** Sequencing depth is only meaningful for raw counts. */
     isRawCounts: boolean;
+    /** Source view: supplies the values of the variables in `facetBy`. */
+    view: SampleView;
+    /** Variables to split the plot into panels by. */
+    facetBy?: string[];
+    /** Give every panel its own Y range. */
+    freeY?: boolean;
   }
 
-  let { qcMetrics, isRawCounts }: Props = $props();
+  let { qcMetrics, isRawCounts, view, facetBy = [], freeY = false }: Props = $props();
 
   const sorted = $derived([...qcMetrics].sort((a, b) => b.totalReads - a.totalReads));
   const median = $derived(sorted[Math.floor(sorted.length / 2)]?.totalReads ?? 0);
@@ -25,7 +33,7 @@
     return { min, max, cv, nLow: reads.filter(r => r < median * 0.5).length };
   })());
 
-  const data: Data[] = $derived([{
+  const barsOf = (sorted: SampleQCMetrics[]): Data[] => [{
     type: 'bar',
     x: sorted.map(m => m.sampleName),
     y: sorted.map(m => m.totalReads),
@@ -36,11 +44,12 @@
     },
     hovertemplate: '<b>%{x}</b><br>Reads: %{y:,.0f}<extra></extra>',
     name: 'Total Reads'
-  }]);
+  }];
 
   const layout = $derived(themedLayout({
     xaxis: { title: { text: 'Sample' }, tickangle: -45, automargin: true, tickfont: { color: COLORS.onSurfaceVariant, size: 10 } },
     yaxis: { title: { text: 'Total Reads' } },
+    showlegend: false,
     shapes: median > 0 ? [{
       type: 'line' as const, x0: -0.5, x1: sorted.length - 0.5, y0: median, y1: median,
       line: { color: COLORS.tertiary, width: 1.5, dash: 'dot' as const }
@@ -53,6 +62,21 @@
     }] : [],
     margin: { l: 70, r: 20, t: 10, b: 90 }
   }));
+
+  const chart = $derived.by(() => {
+    const facets = facetFieldsOf(view, facetBy);
+    const index = new Map(view.sampleNames.map((name, i) => [name, i]));
+    const byName = new Map(sorted.map(m => [m.sampleName, m]));
+    const rows = sorted.map(m => ({
+      ...Object.fromEntries(facets.map(f => [f.key, view.sampleData[index.get(m.sampleName)!]?.[f.key] ?? null])), __sample: m.sampleName
+    }));
+    return facetChart({ data: barsOf(sorted), layout }, rows, facets, part => ({
+      data: barsOf(part.map(r => byName.get(r.__sample)!)),
+      shapes: median > 0 ? [{
+        type: 'line', xref: 'x domain' as 'x', x0: 0, x1: 1, y0: median, y1: median, line: { color: COLORS.tertiary, width: 1.5, dash: 'dot' }
+      }] : []
+    }), { ownX: true, freeY });
+  });
 </script>
 
 {#if !isRawCounts}
@@ -90,9 +114,10 @@
     {/if}
 
     <div>
-      <PlotlyChart {data} {layout} height={280} class="w-full" />
+      <PlotlyChart data={chart.data} layout={chart.layout} height={chart.height ?? 280} class="w-full" />
       <p class="text-[11px] text-on-surface-variant mt-2 italic">
-        Dashed line = median. Samples below 50% of median are flagged in <span class="text-error">error color</span>.
+        Dashed line = median{chart.height ? ' of all samples' : ''}. Samples below 50% of median are flagged in <span class="text-error">error color</span>.
+        {chart.note ?? ''}
       </p>
     </div>
   </div>

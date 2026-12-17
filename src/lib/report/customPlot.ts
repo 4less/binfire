@@ -9,10 +9,12 @@
  * (observed taxa, alpha diversity, …) can be re-expressed on top of it.
  */
 import type { Data, Layout } from 'plotly.js';
-import type { PhyloseqData, Geom, AxisTransform, LegendPos } from '$lib/types.js';
+import type { ColumnCombination, SampleView, Geom, AxisTransform, LegendPos, TaxonScale } from '$lib/types.js';
 import { groupLabel } from '$lib/metadata.js';
 import { themedLayout, COLORS, CATEGORICAL_PALETTE } from '$lib/plotTheme.js';
-import { computeSampleQC, computeAlphaDiversity } from '$lib/computations.js';
+import type { SampleFeatures, TaxonValues } from '$lib/sampleFeatures.js';
+import { spearman } from '$lib/stats.js';
+import { arrangePanels, drawsPoints, splitFacets, tooManyPanels, MAX_PANELS } from './facets.js';
 
 export type FieldType = 'numeric' | 'categorical';
 
@@ -44,6 +46,12 @@ export interface CustomPlotSpec {
   yTrans?: AxisTransform;
   /** Legend placement (defaults to bottom). */
   legendPos?: LegendPos;
+  /** Points: draw a straight trend line and report the Spearman correlation. */
+  trendLine?: boolean;
+  /** Categorical fields to split into panels by. */
+  facetBy?: string[];
+  /** Every panel has its own Y range. */
+  freeY?: boolean;
 }
 
 /** The aesthetic-mapping keys (a field can be bound to each of these). */
@@ -89,7 +97,7 @@ const COMPUTED_FIELDS: FeatureField[] = [
  * computed diversity / QC features. Cheap — no per-sample metric computation —
  * so the params panel can list mappable fields without building the full table.
  */
-export function featureFields(view: PhyloseqData): FeatureField[] {
+export function featureFields(view: Pick<SampleView, 'sampleData'>): FeatureField[] {
   const meta = view.sampleData;
   const metaKeys = meta.length ? Object.keys(meta[0]).filter(k => k !== 'sample_id') : [];
 
@@ -111,41 +119,126 @@ export function featureFields(view: PhyloseqData): FeatureField[] {
   return [...metaFields, ...COMPUTED_FIELDS.filter(f => !taken.has(f.key))];
 }
 
+/** The chosen variables that can split a plot into panels: categorical metadata columns. */
+export function facetFieldsOf(view: Pick<SampleView, 'sampleData'>, facetBy: string[]): FeatureField[] {
+  if (facetBy.length === 0) return [];
+  const fields = featureFields(view);
+  return facetBy.flatMap(k => fields.filter(f => f.key === k && f.type === 'categorical'));
+}
+
+/** Change every Y axis of a chart, whether or not it is split into panels. */
+export function eachYAxis(layout: Partial<Layout>, change: (axis: Record<string, unknown>, titled: boolean) => void): void {
+  layout.yaxis ??= {};
+  for (const [key, axis] of Object.entries(layout)) {
+    if (/^yaxis\d*$/.test(key)) change(axis as Record<string, unknown>, key === 'yaxis' || !!(axis as { title?: { text?: string } }).title?.text);
+  }
+}
+
 /**
  * Build the per-sample feature table for a (filtered) view: every metadata
  * column plus the computed diversity / QC features. Metadata columns win on a
  * name clash, so a computed field is only added when its key is free.
  */
-export function buildFeatureTable(view: PhyloseqData): FeatureTable {
+export function buildFeatureTable(view: SampleView, features: SampleFeatures): FeatureTable {
   const fields = featureFields(view);
   const meta = view.sampleData;
   const metaKeys = meta.length ? Object.keys(meta[0]).filter(k => k !== 'sample_id') : [];
 
-  const qc = computeSampleQC(view);
-  const alpha = computeAlphaDiversity(view, { metrics: ['shannon'], groupBy: null, normalization: 'none' });
-  const qcBy = new Map(qc.map(m => [m.sampleName, m]));
-  const alphaBy = new Map(alpha.map(a => [a.sampleName, a]));
+  const taken = new Set(metaKeys);
+  const computed = Object.entries(features).filter(([key]) => !taken.has(key));
 
   const rows: FeatureRow[] = view.sampleNames.map((name, i) => {
-    const m = qcBy.get(name);
-    const a = alphaBy.get(name);
     const row: FeatureRow = { __sample: name };
     for (const key of metaKeys) {
       const v = meta[i]?.[key];
       row[key] = v == null ? null : v;
     }
-    row.totalReads = m?.totalReads ?? null;
-    row.observedTaxa = m?.nObservedTaxa ?? null;
-    row.meanReadsPerTaxon = m?.meanReadPerTaxon ?? null;
-    row.dominance = m?.dominance ?? null;
-    row.shannon = a?.shannon ?? null;
-    row.simpson = a?.simpson ?? null;
-    row.evenness = a?.evenness ?? null;
-    row.chao1 = a?.chao1 ?? null;
+    for (const [key, values] of computed) row[key] = values[i] ?? null;
     return row;
   });
 
   return { fields, rows };
+}
+
+// ─── Taxon abundances as variables ────────────────────────────────────────────
+
+const TAXON_PREFIX = 'taxon:';
+/** Field key of a taxon's abundance. */
+export const taxonKey = (taxon: string): string => TAXON_PREFIX + taxon;
+/** The taxon a field key stands for, or null for any other field. */
+export const taxonOf = (key: string | null | undefined): string | null =>
+  key?.startsWith(TAXON_PREFIX) ? key.slice(TAXON_PREFIX.length) : null;
+
+const TAXON_UNITS: Record<TaxonScale, string> = { relative: ' (%)', clr: ' (CLR)', raw: '' };
+
+/** One numeric field per chosen taxon. */
+export function taxonFields(taxa: string[], scale: TaxonScale): FeatureField[] {
+  return taxa.map(t => ({ key: taxonKey(t), label: t + TAXON_UNITS[scale], type: 'numeric' as const }));
+}
+
+/**
+ * Add the abundance of the chosen taxa to a feature table. `taxa` holds values for
+ * the samples of the table, in the same order. A taxon without values stays empty.
+ */
+export function addTaxa(table: FeatureTable, taxa: TaxonValues[], scale: TaxonScale): FeatureTable {
+  if (taxa.length === 0) return table;
+  return {
+    fields: [...table.fields, ...taxonFields(taxa.map(t => t.taxon), scale)],
+    rows: table.rows.map((row, s) => {
+      const out = { ...row };
+      for (const t of taxa) out[taxonKey(t.taxon)] = t.values ? t.values[s] : null;
+      return out;
+    })
+  };
+}
+
+/**
+ * Leave out samples in which any of `taxa` is absent. Read from the abundances as
+ * loaded, because an absent taxon is not zero on the CLR scale. `table` and `taxa`
+ * hold the same samples in the same order.
+ */
+export function dropAbsent(table: FeatureTable, taxa: TaxonValues[]): FeatureTable {
+  return { ...table, rows: table.rows.filter((_, s) => taxa.every(t => !t.loaded || t.loaded[s] > 0)) };
+}
+
+// ─── Combined columns (pivot_longer) ──────────────────────────────────────────
+
+/** Field keys of the combined values and of the column each value came from. */
+export const COMBINED_VALUE = 'combined:value';
+export const COMBINED_LABEL = 'combined:label';
+
+/** Names for the two new variables when the user gave none: CAL600 + CAL1800 → CAL_VALUE, CAL_NAME. */
+export function combinedNames(c: ColumnCombination): { value: string; label: string } {
+  let prefix = c.columns[0] ?? '';
+  for (const col of c.columns) while (!col.startsWith(prefix)) prefix = prefix.slice(0, -1);
+  prefix = prefix.replace(/[\W_\d]+$/, '');
+  const base = prefix.length >= 2 ? prefix : 'COMBINED';
+  return { value: c.valueName?.trim() || `${base}_VALUE`, label: c.labelName?.trim() || `${base}_NAME` };
+}
+
+/** The two variables a combination adds; none with fewer than two columns. */
+export function combinedFields(c: ColumnCombination | undefined): FeatureField[] {
+  if (!c || c.columns.length < 2) return [];
+  const names = combinedNames(c);
+  return [
+    { key: COMBINED_VALUE, label: names.value, type: 'numeric' },
+    { key: COMBINED_LABEL, label: names.label, type: 'categorical' }
+  ];
+}
+
+/** Whether a plot draws a combined variable. Otherwise its samples must not be repeated. */
+export const usesCombined = (spec: CustomPlotSpec): boolean =>
+  [...GEOM_AES[spec.geom].map(a => spec[a]), ...(spec.facetBy ?? [])].some(k => k === COMBINED_VALUE || k === COMBINED_LABEL);
+
+/** One row per sample and combined column, leaving out empty values. */
+export function combineColumns(table: FeatureTable, c: ColumnCombination): FeatureTable {
+  const columns = c.columns.flatMap(k => table.fields.filter(f => f.key === k && f.type === 'numeric'));
+  return {
+    fields: [...table.fields, ...combinedFields(c)],
+    rows: columns.flatMap(col => table.rows
+      .filter(r => asNum(r[col.key]) != null)
+      .map(r => ({ ...r, [COMBINED_VALUE]: asNum(r[col.key]), [COMBINED_LABEL]: col.label })))
+  };
 }
 
 const labelOf = (fields: FeatureField[], key: string | null): string =>
@@ -181,6 +274,23 @@ export interface CustomPlotResult {
   layout: Partial<Layout>;
   /** Non-fatal guidance (e.g. missing required field) shown in place of a chart. */
   warning: string | null;
+  /** Remarks on how values are drawn, shown below the chart. */
+  notes?: string[];
+  /** Spearman correlation of X and Y: over all samples, then per colour group. */
+  correlations?: Correlation[];
+  /** Height that suits the number of panels; unset for a single plot. */
+  height?: number;
+}
+
+export interface Correlation {
+  /** Panel it belongs to, when the plot is split. */
+  panel?: string;
+  /** Colour group; null = all samples. */
+  group: string | null;
+  n: number;
+  rho: number;
+  /** Null with fewer than 10 samples, where the approximation is unreliable. */
+  pValue: number | null;
 }
 
 function empty(warning: string): CustomPlotResult {
@@ -189,28 +299,80 @@ function empty(warning: string): CustomPlotResult {
 
 /** Turn a feature table + aesthetic mapping into Plotly traces + layout. */
 export function buildCustomTraces(table: FeatureTable, spec: CustomPlotSpec): CustomPlotResult {
-  const { fields, rows } = table;
+  const { fields } = table;
+  let { rows } = table;
+  const notes: string[] = [];
+
+  // Absent taxa have no place on a log axis: draw them at half the smallest
+  // detected abundance, as the Abundance Plot does. CLR values are logs already.
+  if (spec.yTrans === 'log' && spec.y && taxonOf(spec.y) !== null && spec.geom !== 'density') {
+    const key = spec.y;
+    const values = rows.map(r => asNum(r[key])).filter((v): v is number => v != null);
+    if (values.some(v => v < 0)) {
+      spec = { ...spec, yTrans: 'linear' };
+      notes.push('CLR values are already logarithmic, so the Y axis stays linear.');
+    } else {
+      const floor = values.reduce((m, v) => (v > 0 && v < m ? v : m), Infinity) / 2;
+      const absent = values.filter(v => v === 0).length;
+      if (absent > 0 && Number.isFinite(floor)) {
+        rows = rows.map(r => (r[key] === 0 ? { ...r, [key]: floor } : r));
+        notes.push(`${absent} sample${absent === 1 ? '' : 's'} without the taxon drawn at ${floor.toPrecision(2)} (half the smallest detected abundance).`);
+      }
+    }
+  }
+
   const xLabel = labelOf(fields, spec.x);
   const yLabel = labelOf(fields, spec.y);
 
-  let res: CustomPlotResult;
-  switch (spec.geom) {
-    case 'point':
-      res = (!spec.x || !spec.y) ? empty('Map fields to both the X and Y aesthetics.') : buildPoint(fields, rows, spec, xLabel, yLabel);
-      break;
-    case 'line':
-      res = (!spec.x || !spec.y) ? empty('Map fields to both the X and Y aesthetics.') : buildLine(rows, spec, xLabel, yLabel);
-      break;
-    case 'boxplot':
-    case 'violin':
-      res = !spec.y ? empty('Map a numeric field to the Y aesthetic.') : buildBoxViolin(rows, spec, xLabel, yLabel);
-      break;
-    case 'density':
-      res = !spec.x ? empty('Map a numeric field to the X aesthetic.') : buildDensity(fields, rows, spec, xLabel);
-      break;
+  /** The plot of some rows; colours, shapes and sizes are assigned from all of them. */
+  const build = (sub: FeatureRow[]): CustomPlotResult => {
+    switch (spec.geom) {
+      case 'point':
+        return (!spec.x || !spec.y) ? empty('Map fields to both the X and Y aesthetics.') : buildPoint(fields, sub, rows, spec, xLabel, yLabel);
+      case 'line':
+        return (!spec.x || !spec.y) ? empty('Map fields to both the X and Y aesthetics.') : buildLine(fields, sub, rows, spec, xLabel, yLabel);
+      case 'boxplot':
+      case 'violin':
+        return !spec.y ? empty('Map a numeric field to the Y aesthetic.') : buildBoxViolin(sub, rows, spec, xLabel, yLabel);
+      case 'density':
+        return !spec.x ? empty('Map a numeric field to the X aesthetic.') : buildDensity(fields, sub, rows, spec, xLabel);
+    }
+  };
+
+  const whole = applyLayoutOptions(build(rows), spec);
+  // A variable that a metadata edit removed or made numeric no longer splits.
+  const facetFields = (spec.facetBy ?? []).flatMap(k => fields.filter(f => f.key === k && f.type === 'categorical'));
+  if (whole.warning || facetFields.length === 0) return { ...whole, notes };
+
+  const facets = splitFacets(rows, facetFields);
+  if (facets.length > MAX_PANELS) {
+    return empty(tooManyPanels(facetFields, facets.length));
   }
-  return applyLayoutOptions(res, spec);
+  const built = facets.map(f => {
+    const part = build(f.rows);
+    return { label: f.label, short: f.short, data: part.data.filter(drawsPoints), correlations: part.correlations ?? [] };
+  });
+  const panels = built.filter(p => p.data.length > 0);
+  const left = built.filter(p => p.data.length === 0);
+  if (left.length) notes.push(`Left out for lack of values: ${left.map(p => p.label).join('; ')}.`);
+  if (panels.length === 0) return empty('No panel has enough values to plot.');
+
+  return {
+    ...arrangePanels(whole, panels.map(p => {
+      const all = p.correlations.find(c => c.group === null);
+      return { label: p.label, short: p.short, data: p.data, detail: all && describeCorrelation(all, '') };
+    }), { freeY: spec.freeY }),
+    warning: null,
+    notes,
+    correlations: whole.correlations && panels.flatMap(p => p.correlations.map(c => ({ ...c, panel: p.label })))
+  };
 }
+
+const fmtP = (p: number) => (p < 0.001 ? p.toExponential(1) : p.toFixed(3));
+
+export const describeCorrelation = (c: Correlation, noP = 'too few samples for a p-value'): string =>
+  [`ρ = ${c.rho >= 0 ? '+' : '−'}${Math.abs(c.rho).toFixed(2)}`, c.pValue === null ? noP : `p = ${fmtP(c.pValue)}`, `n = ${c.n}`]
+    .filter(Boolean).join(' · ');
 
 /** Apply the display options that are the same for every geom: Y-axis transform + legend position. */
 function applyLayoutOptions(res: CustomPlotResult, spec: CustomPlotSpec): CustomPlotResult {
@@ -243,19 +405,47 @@ function applyLayoutOptions(res: CustomPlotResult, spec: CustomPlotSpec): Custom
   return res;
 }
 
+// ─── Trend of two numeric variables ───────────────────────────────────────────
+
+/** Below this many samples the p-value approximation of a correlation is unreliable. */
+const MIN_P_SAMPLES = 10;
+
+/**
+ * Least-squares line through the points, as the two ends of a line trace, and
+ * their Spearman correlation. On a log Y axis the line is fitted to log₁₀(y), so
+ * it is straight as drawn. Null when there are under 3 points or no variation.
+ */
+function trendOf(xs: number[], ys: number[], logY: boolean): { x: number[]; y: number[]; rho: number; pValue: number } | null {
+  const n = xs.length;
+  if (n < 3) return null;
+  const v = logY ? ys.map(Math.log10) : ys;
+  const mx = xs.reduce((a, b) => a + b, 0) / n;
+  const my = v.reduce((a, b) => a + b, 0) / n;
+  let sxx = 0, sxy = 0, syy = 0;
+  for (let i = 0; i < n; i++) {
+    sxx += (xs[i] - mx) ** 2;
+    sxy += (xs[i] - mx) * (v[i] - my);
+    syy += (v[i] - my) ** 2;
+  }
+  if (sxx === 0 || syy === 0) return null;
+  const ends = [xs.reduce((a, b) => Math.min(a, b)), xs.reduce((a, b) => Math.max(a, b))];
+  const fit = ends.map(x => my + (sxy / sxx) * (x - mx));
+  return { x: ends, y: logY ? fit.map(f => 10 ** f) : fit, ...spearman(xs, ys) };
+}
+
 // ─── geom_point ────────────────────────────────────────────────────────────────
 
 function buildPoint(
-  fields: FeatureField[], rows: FeatureRow[], spec: CustomPlotSpec, xLabel: string, yLabel: string
+  fields: FeatureField[], rows: FeatureRow[], all: FeatureRow[], spec: CustomPlotSpec, xLabel: string, yLabel: string
 ): CustomPlotResult {
   const { x, y, color: colorAes, shape, size } = spec;
   const colorType = typeOf(fields, colorAes);
-  const shapes = shape ? categories(rows, shape) : [];
+  const shapes = shape ? categories(all, shape) : [];
   const symbolFor = (r: FeatureRow) =>
     shape ? SHAPE_SYMBOLS[shapes.indexOf(asCat(r[shape])) % SHAPE_SYMBOLS.length] : 'circle';
 
   // Map a numeric size field onto a 6–22px marker range.
-  const sizeVals = size ? rows.map(r => asNum(r[size])).filter((v): v is number => v != null) : [];
+  const sizeVals = size ? all.map(r => asNum(r[size])).filter((v): v is number => v != null) : [];
   const sMin = sizeVals.length ? Math.min(...sizeVals) : 0;
   const sMax = sizeVals.length ? Math.max(...sizeVals) : 0;
   const sizeFor = (r: FeatureRow): number => {
@@ -273,7 +463,7 @@ function buildPoint(
 
   let data: Data[];
   if (colorAes && colorType === 'categorical') {
-    const cats = categories(rows, colorAes);
+    const cats = categories(all, colorAes);
     data = cats.map((cat, i) => {
       const sub = rows.filter(r => asCat(r[colorAes]) === cat);
       const c = color(i);
@@ -289,6 +479,7 @@ function buildPoint(
     });
   } else {
     const numericColor = colorAes && colorType === 'numeric';
+    const colorVals = numericColor ? all.map(r => asNum(r[colorAes!])).filter((v): v is number => v != null) : [];
     data = [{
       type: 'scatter', mode: 'markers', name: yLabel,
       x: rows.map(r => axisVal(fields, x!, r)), y: rows.map(r => axisVal(fields, y!, r)),
@@ -298,6 +489,7 @@ function buildPoint(
         ...(numericColor
           ? {
               color: rows.map(r => asNum(r[colorAes!])),
+              ...(colorVals.length ? { cmin: Math.min(...colorVals), cmax: Math.max(...colorVals) } : {}),
               colorscale: [[0, COLORS.tertiaryContainer], [0.5, COLORS.primary], [1, COLORS.onPrimaryContainer]],
               showscale: true,
               colorbar: { title: { text: labelOf(fields, colorAes) }, thickness: 12, outlinewidth: 0 }
@@ -308,6 +500,40 @@ function buildPoint(
     } as Data];
   }
 
+  // One line per colour group (ggplot's geom_smooth), or one for all samples.
+  const correlations: Correlation[] = [];
+  if (spec.trendLine && typeOf(fields, x) === 'numeric' && typeOf(fields, y) === 'numeric') {
+    const logY = spec.yTrans === 'log';
+    const addTrend = (group: string | null, sub: FeatureRow[], lineCol: string | null, legend = group) => {
+      // With combined columns a sample can occur once per column. Its values are not
+      // independent, so each column gets a line and a correlation of its own.
+      if (new Set(sub.map(r => r.__sample)).size < sub.length) {
+        if (!lineCol) return;
+        for (const name of categories(sub, COMBINED_LABEL)) {
+          addTrend(group === null ? name : `${group} · ${name}`, sub.filter(r => asCat(r[COMBINED_LABEL]) === name), lineCol, legend);
+        }
+        return;
+      }
+      const pts = sub
+        .map(r => [asNum(r[x!]), asNum(r[y!])])
+        .filter((q): q is [number, number] => q[0] != null && q[1] != null && (!logY || q[1] > 0));
+      const t = trendOf(pts.map(q => q[0]), pts.map(q => q[1]), logY);
+      if (!t) return;
+      correlations.push({ group, n: pts.length, rho: t.rho, pValue: pts.length < MIN_P_SAMPLES ? null : t.pValue });
+      if (lineCol) data.push({
+        type: 'scatter', mode: 'lines', x: t.x, y: t.y, line: { color: lineCol, width: 2.5 },
+        showlegend: false, hoverinfo: 'skip', legendgroup: legend ?? undefined
+      } as Data);
+    };
+    const groups = colorAes && colorType === 'categorical' ? categories(all, colorAes) : [];
+    addTrend(null, rows, groups.length ? null : COLORS.onSurfaceVariant);
+    groups.forEach((cat, i) => {
+      // Hiding a group in the legend also hides its line.
+      (data[i] as { legendgroup?: string }).legendgroup = cat;
+      addTrend(cat, rows.filter(r => asCat(r[colorAes!]) === cat), color(i));
+    });
+  }
+
   return {
     data,
     layout: themedLayout({
@@ -316,14 +542,22 @@ function buildPoint(
       showlegend: !!(colorAes && colorType === 'categorical'),
       margin: { l: 70, r: 20, t: 10, b: 60 }
     }),
-    warning: null
+    warning: null,
+    correlations
   };
 }
 
 // ─── geom_line ──────────────────────────────────────────────────────────────
 
-function buildLine(rows: FeatureRow[], spec: CustomPlotSpec, xLabel: string, yLabel: string): CustomPlotResult {
+function buildLine(
+  fields: FeatureField[], rows: FeatureRow[], all: FeatureRow[], spec: CustomPlotSpec, xLabel: string, yLabel: string
+): CustomPlotResult {
   const { x, y, color: colorAes, group } = spec;
+  // One sample without a number would turn the whole X axis into names.
+  if (typeOf(fields, x) === 'numeric') {
+    rows = rows.filter(r => asNum(r[x!]) != null);
+    all = all.filter(r => asNum(r[x!]) != null);
+  }
   const splitBy = colorAes ?? group;
 
   const xVal = (r: FeatureRow): string | number => asNum(r[x!]) ?? asCat(r[x!]);
@@ -337,7 +571,7 @@ function buildLine(rows: FeatureRow[], spec: CustomPlotSpec, xLabel: string, yLa
 
   let data: Data[];
   if (splitBy) {
-    const cats = categories(rows, splitBy);
+    const cats = categories(all, splitBy);
     data = cats.map((cat, i) => {
       const sub = sortRows(rows.filter(r => asCat(r[splitBy]) === cat));
       const c = color(i);
@@ -388,7 +622,7 @@ function log10Ticks(minL: number, maxL: number): { tickvals: number[]; ticktext:
   return { tickvals, ticktext };
 }
 
-function buildBoxViolin(rows: FeatureRow[], spec: CustomPlotSpec, xLabel: string, yLabel: string): CustomPlotResult {
+function buildBoxViolin(rows: FeatureRow[], all: FeatureRow[], spec: CustomPlotSpec, xLabel: string, yLabel: string): CustomPlotResult {
   const { x, y, color: colorAes, fill, geom } = spec;
   const isViolin = geom === 'violin';
   // ggplot's scale_y_log10 transforms the data *before* the box statistics, so
@@ -403,6 +637,7 @@ function buildBoxViolin(rows: FeatureRow[], spec: CustomPlotSpec, xLabel: string
     return logY ? Math.log10(v) : v;
   };
   rows = rows.filter(yValid);
+  all = all.filter(yValid);
 
   const base = (extra: object) =>
     (isViolin
@@ -412,8 +647,8 @@ function buildBoxViolin(rows: FeatureRow[], spec: CustomPlotSpec, xLabel: string
   // ggplot semantics: `fill` = interior colour, `color` = outline + points. Each
   // is an independent categorical scale; the drawn series are the distinct combos
   // of whichever of the two are mapped.
-  const fillCats = fill ? categories(rows, fill) : [];
-  const colorCats = colorAes ? categories(rows, colorAes) : [];
+  const fillCats = fill ? categories(all, fill) : [];
+  const colorCats = colorAes ? categories(all, colorAes) : [];
   const splitFields = [...new Set([fill, colorAes].filter((f): f is string => !!f))];
 
   // Dodge boxes within an x tick only when x is mapped AND another aesthetic
@@ -525,13 +760,13 @@ function kde(values: number[]): { x: number[]; y: number[] } | null {
   return { x: gx, y: gy };
 }
 
-function buildDensity(fields: FeatureField[], rows: FeatureRow[], spec: CustomPlotSpec, xLabel: string): CustomPlotResult {
+function buildDensity(fields: FeatureField[], rows: FeatureRow[], all: FeatureRow[], spec: CustomPlotSpec, xLabel: string): CustomPlotResult {
   const { x, color: colorAes, fill } = spec;
   if (typeOf(fields, x) !== 'numeric') return empty('Density needs a numeric field on the X aesthetic.');
 
   // ggplot semantics: `color` = curve line, `fill` = shaded area under it.
-  const fillCats = fill ? categories(rows, fill) : [];
-  const colorCats = colorAes ? categories(rows, colorAes) : [];
+  const fillCats = fill ? categories(all, fill) : [];
+  const colorCats = colorAes ? categories(all, colorAes) : [];
   const splitFields = [...new Set([fill, colorAes].filter((f): f is string => !!f))];
 
   const trace = (name: string, sub: FeatureRow[], lineCol: string, areaCol: string): Data | null => {
@@ -582,6 +817,9 @@ function buildDensity(fields: FeatureField[], rows: FeatureRow[], spec: CustomPl
 
 function fmt(v: string | number | null): string {
   if (v == null || v === '') return '—';
-  if (typeof v === 'number') return Number.isInteger(v) ? String(v) : v.toFixed(3);
+  if (typeof v === 'number') {
+    if (Number.isInteger(v)) return String(v);
+    return Math.abs(v) < 0.001 ? v.toExponential(1) : v.toFixed(3);
+  }
   return String(v);
 }

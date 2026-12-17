@@ -1,6 +1,7 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import type { AppStore } from '$lib/store.svelte.js';
-  import type { PlotType } from '$lib/types.js';
+  import type { PlotType, ReportBlock } from '$lib/types.js';
   import BlockInserter from './BlockInserter.svelte';
   import TextBlockView from './TextBlockView.svelte';
   import PlotBlockView from './PlotBlockView.svelte';
@@ -13,6 +14,22 @@
 
   /** Which plot blocks currently have their params panel open. */
   let openParams = $state<Record<string, boolean>>({});
+
+  /** Blocks that need the full page width in a two-column PDF. */
+  function isWide(b: ReportBlock): boolean {
+    if (b.kind !== 'plot' || (b.params.facetBy?.length ?? 0) > 0) return true;
+    if (b.plotType === 'beta-diversity') return ['all', 'drivers', 'simper'].includes(b.params.betaView ?? 'all');
+    return ['taxonomic-barplot', 'differential-abundance', 'variable-screen', 'data-table'].includes(b.plotType);
+  }
+
+  /** Copy a block; a copied plot opens its parameters, as the next step is to change one. */
+  async function duplicate(id: string) {
+    const copy = store.duplicateBlock(id);
+    if (!copy) return;
+    openParams[copy] = true;
+    await tick();
+    document.getElementById(`block-${copy}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
 
   function addText(index: number, style: 'heading' | 'body') {
     store.addTextBlock(index, style);
@@ -32,7 +49,7 @@
     <BlockInserter index={0} onAddText={addText} onAddPlot={addPlot} />
 
     {#each store.blocks as block, i (block.id)}
-      <div id="block-{block.id}" class="block-row group/block relative scroll-mt-24">
+      <div id="block-{block.id}" data-kind={block.kind} data-wide={isWide(block) || undefined} class="block-row group/block relative scroll-mt-24">
         <!-- Hover toolbar -->
         <div class="block-toolbar absolute -top-3 right-0 z-20 flex items-center gap-1
                     opacity-0 group-hover/block:opacity-100 transition-opacity">
@@ -51,6 +68,10 @@
               <span class="material-symbols-outlined" style="font-size:16px">tune</span>
             </button>
           {/if}
+          <button onclick={() => duplicate(block.id)}
+            class="toolbar-btn" title="Duplicate block" aria-label="Duplicate block">
+            <span class="material-symbols-outlined" style="font-size:15px">content_copy</span>
+          </button>
           <button onclick={() => store.removeBlock(block.id)}
             class="toolbar-btn hover:!text-error hover:!border-error" title="Remove block" aria-label="Remove block">
             <span class="material-symbols-outlined" style="font-size:16px">close</span>

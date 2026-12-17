@@ -23,6 +23,10 @@ export interface PlotTypeMeta {
   da?: boolean;
   /** Custom plot: ggplot-style geom + aesthetic mapping panel. */
   custom?: boolean;
+  /** Can be split into panels by metadata variables (the custom plot has its own picker). */
+  facet?: boolean;
+  /** Screens all metadata variables at once; tables only. */
+  screen?: boolean;
   /** Data Table: a sortable/filterable table over the dataset's per-sample feature columns. */
   dataTable?: boolean;
 }
@@ -33,42 +37,42 @@ export const PLOT_TYPES: PlotTypeMeta[] = [
     label: 'Sequencing Depth',
     icon: 'bar_chart',
     desc: 'Total reads per sample (raw-count data only).',
-    rank: false, groupBy: false, normalization: false, metrics: false, distance: false, topN: false, focus: false
+    rank: false, groupBy: false, normalization: false, metrics: false, distance: false, topN: false, focus: false, facet: true
   },
   {
     type: 'observed-taxa',
     label: 'Observed Taxa',
     icon: 'insights',
     desc: 'Number of taxa with at least one read per sample.',
-    rank: true, groupBy: true, normalization: false, metrics: false, distance: false, topN: false, focus: false, chartStyle: true
+    rank: true, groupBy: true, normalization: false, metrics: false, distance: false, topN: false, focus: false, chartStyle: true, facet: true
   },
   {
     type: 'taxonomic-barplot',
     label: 'Taxonomic Composition',
     icon: 'stacked_bar_chart',
     desc: 'Stacked relative-abundance bars at a chosen rank.',
-    rank: true, groupBy: true, normalization: false, metrics: false, distance: false, topN: true, focus: true
+    rank: true, groupBy: true, normalization: false, metrics: false, distance: false, topN: true, focus: true, facet: true
   },
   {
     type: 'alpha-diversity',
     label: 'Alpha Diversity',
     icon: 'query_stats',
     desc: 'Within-sample diversity metrics, optionally grouped.',
-    rank: true, groupBy: true, normalization: true, metrics: true, distance: false, topN: false, focus: false
+    rank: true, groupBy: true, normalization: true, metrics: true, distance: false, topN: false, focus: false, facet: true
   },
   {
     type: 'beta-diversity',
     label: 'Beta Diversity',
     icon: 'scatter_plot',
-    desc: 'Between-sample dissimilarity (PCoA ordination).',
-    rank: true, groupBy: true, normalization: true, metrics: false, distance: true, topN: false, focus: false
+    desc: 'Differences between samples: PCoA, PERMANOVA and SIMPER.',
+    rank: true, groupBy: true, normalization: true, metrics: false, distance: true, topN: false, focus: false, facet: true
   },
   {
     type: 'abundance-plot',
     label: 'Abundance Plot',
     icon: 'candlestick_chart',
-    desc: 'Abundance of a single taxon compared across groups.',
-    rank: true, groupBy: true, normalization: false, metrics: false, distance: false, topN: false, focus: false, abundance: true
+    desc: 'Abundance of a single taxon across groups, or against a numeric variable.',
+    rank: true, groupBy: true, normalization: false, metrics: false, distance: false, topN: false, focus: false, abundance: true, facet: true
   },
   {
     type: 'differential-abundance',
@@ -78,10 +82,17 @@ export const PLOT_TYPES: PlotTypeMeta[] = [
     rank: false, groupBy: true, normalization: false, metrics: false, distance: false, topN: false, focus: false, da: true
   },
   {
+    type: 'variable-screen',
+    label: 'Variable Screen',
+    icon: 'checklist',
+    desc: 'Which metadata variables relate to composition: variance explained, independent variables, and number of associated taxa.',
+    rank: true, groupBy: false, normalization: true, metrics: false, distance: false, topN: false, focus: false, screen: true
+  },
+  {
     type: 'custom',
     label: 'Custom Plot',
     icon: 'tune',
-    desc: 'Build a plot from the dataset: pick a geom and map columns to aesthetics (ggplot-style).',
+    desc: 'Build a plot from metadata, diversity and taxon abundances, e.g. a scatter plot of a taxon against a numeric variable (ggplot-style).',
     rank: false, groupBy: false, normalization: false, metrics: false, distance: false, topN: false, focus: false, custom: true
   },
   {
@@ -113,10 +124,10 @@ export const DISTANCE_LABELS: Record<string, string> = {
 /** Labels for the beta-diversity sub-plots (the "pull apart" views). */
 export const BETA_VIEW_LABELS: Record<string, string> = {
   all: 'All views',
-  ordination: 'Ordination (2D)',
+  ordination: 'PCoA (2D)',
   drivers: 'Metadata drivers (PERMANOVA)',
   simper: 'Taxa contributions (SIMPER)',
-  ordination3d: 'Ordination (3D)',
+  ordination3d: 'PCoA (3D)',
   scree: 'Scree plot',
   heatmap: 'Distance heatmap'
 };

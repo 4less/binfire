@@ -123,11 +123,17 @@ export function averageRanks(values: ArrayLike<number>): { ranks: number[]; tieS
  * continuity-corrected normal approximation. Returns the U statistic and p.
  */
 export function mannWhitneyU(a: number[], b: number[]): { statistic: number; pValue: number } {
-  const n1 = a.length, n2 = b.length, N = n1 + n2;
+  const n1 = a.length, n2 = b.length;
   if (n1 === 0 || n2 === 0) return { statistic: 0, pValue: 1 };
   const { ranks, tieSum } = averageRanks(a.concat(b));
   let r1 = 0;
   for (let i = 0; i < n1; i++) r1 += ranks[i];
+  return mannWhitneyFromRanks(r1, n1, n2, tieSum);
+}
+
+/** The same test from the rank sum of the first group. */
+export function mannWhitneyFromRanks(r1: number, n1: number, n2: number, tieSum: number): { statistic: number; pValue: number } {
+  const N = n1 + n2;
   const u1 = r1 - (n1 * (n1 + 1)) / 2;
   const meanU = (n1 * n2) / 2;
   const varU = (n1 * n2 / 12) * ((N + 1) - tieSum / (N * (N - 1)));
@@ -150,11 +156,22 @@ export function kruskalWallis(groups: number[][]): { statistic: number; pValue: 
   if (N === 0 || k < 2) return { statistic: 0, pValue: 1, df: Math.max(0, k - 1) };
   const { ranks, tieSum } = averageRanks(all);
   let pos = 0;
-  let h = 0;
-  for (const g of groups) {
+  const sums = groups.map(g => {
     let r = 0;
     for (let i = 0; i < g.length; i++) r += ranks[pos++];
-    if (g.length > 0) h += (r * r) / g.length;
+    return r;
+  });
+  return kruskalFromRanks(sums, groups.map(g => g.length), tieSum);
+}
+
+/** The same test from the rank sum and size of each group. */
+export function kruskalFromRanks(sums: ArrayLike<number>, sizes: ArrayLike<number>, tieSum: number): { statistic: number; pValue: number; df: number } {
+  const k = sums.length;
+  let N = 0;
+  let h = 0;
+  for (let g = 0; g < k; g++) {
+    N += sizes[g];
+    if (sizes[g] > 0) h += (sums[g] * sums[g]) / sizes[g];
   }
   h = (12 / (N * (N + 1))) * h - 3 * (N + 1);
   const tieCorr = 1 - tieSum / (N * N * N - N);
@@ -179,8 +196,13 @@ export function spearman(x: number[], y: number[]): { rho: number; pValue: numbe
   }
   if (n < 3 || sxx === 0 || syy === 0) return { rho: 0, pValue: 1 };
   const rho = Math.max(-1, Math.min(1, sxy / Math.sqrt(sxx * syy)));
+  return { rho, pValue: correlationP(rho, n) };
+}
+
+/** Two-sided p-value of a correlation of n pairs (t approximation). */
+export function correlationP(rho: number, n: number): number {
   const t = rho * Math.sqrt((n - 2) / Math.max(1e-12, 1 - rho * rho));
-  return { rho, pValue: Math.min(1, Math.max(0, tTwoSided(t, n - 2))) };
+  return Math.min(1, Math.max(0, tTwoSided(t, n - 2)));
 }
 
 // ─── Multiple-testing correction ──────────────────────────────────────────────
