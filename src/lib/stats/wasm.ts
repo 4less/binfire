@@ -27,6 +27,28 @@ export async function loadStats(source: BufferSource | string | URL): Promise<vo
   wasm = instance.exports as never;
 }
 
+let loading: Promise<void> | null = null;
+
+/**
+ * Wait for the module, loading it when needed. A failed download (the connection dropped, the file
+ * was being replaced) is tried again, also on later calls: one failure must not stop every
+ * calculation until the page is reloaded.
+ */
+export function statsReady(source: string | URL): Promise<void> {
+  if (wasm) return Promise.resolve();
+  loading ??= (async () => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await loadStats(source);
+      } catch (err) {
+        if (attempt >= 2) throw new Error(`The statistics library could not be loaded (${err instanceof Error ? err.message : String(err)}). Reload the page.`);
+        await new Promise(resolve => setTimeout(resolve, 400 * (attempt + 1)));
+      }
+    }
+  })().catch(err => { loading = null; throw err; });
+  return loading;
+}
+
 export class Call {
   private held: [number, number][] = [];
 

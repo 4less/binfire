@@ -78,7 +78,7 @@ fn every_method_matches_r_taxon_by_taxon() {
 
 #[test]
 fn associations_between_variables_match_r() {
-    use binfire_stats::association::{between, Kind, Options};
+    use binfire_stats::association::{between, separable, Kind, Options};
     for name in CASES {
         let meta = read(&format!("{name}_meta.txt"));
         let column = |j: usize| meta.iter().map(|r| r[j]).collect::<Vec<f64>>();
@@ -102,7 +102,7 @@ fn associations_between_variables_match_r() {
             } else {
                 close(&format!("{what} p"), got.p, r[k][1], 1e-9);
             }
-            assert!(got.separable, "{what}");
+            assert!(separable(a, b), "{what}");
         }
     }
 }

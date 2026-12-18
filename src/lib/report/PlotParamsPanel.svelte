@@ -3,7 +3,7 @@
   import { PALETTES } from '$lib/plotTheme.js';
   import type { AppStore } from '$lib/store.svelte.js';
   import { PLOT_META, DISTANCE_LABELS, ALPHA_METRIC_LABELS, BETA_VIEW_LABELS } from './blockMeta.js';
-  import { featureFields, SAMPLE_FIELD, SAMPLE_GEOMS, barsStack, combinedFields, combinedNames, COMBINED_VALUE, COMBINED_LABEL, taxonFields, taxonOf, taxonKey, GEOM_AES, GEOM_LABELS, type FieldType } from './customPlot.js';
+  import { featureFields, SAMPLE_FIELD, SAMPLE_GEOMS, barsStack, combinedFields, combinedNames, COMBINED_VALUE, COMBINED_LABEL, taxonFields, taxonOf, taxonKey, scalesX, GEOM_AES, GEOM_LABELS, type FieldType } from './customPlot.js';
   import TaxonMultiSelect from './TaxonMultiSelect.svelte';
   import SearchSelect from './SearchSelect.svelte';
   import HelpTip from './HelpTip.svelte';
@@ -409,6 +409,19 @@
       {/if}
 
       {@render facetPicker()}
+
+      {#if scalesX(plotFields, { geom, x: p.aes?.x ?? null })}
+        <div class="field">
+          <label for="xtrans-{block.id}">X axis scale</label>
+          <select id="xtrans-{block.id}" class="select-field" data-testid="x-scale"
+            value={p.xTrans ?? 'linear'}
+            onchange={(e) => set({ xTrans: (e.target as HTMLSelectElement).value as AxisTransform })}>
+            <option value="linear">Linear</option>
+            <option value="log">Log₁₀</option>
+            <option value="reverse">Reversed</option>
+          </select>
+        </div>
+      {/if}
 
       {#if GEOM_AES[geom].includes('y') || geom === 'bar'}
         <div class="field">

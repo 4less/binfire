@@ -30,8 +30,8 @@
   /** Variables with a value in a smaller share of the samples are not selected (percent). */
   let minPresent = $state(0);
   let search = $state('');
-  let result = $state.raw<AssociationsResult | null>(null);
-  let failed = $state<string | null>(null);
+  // Read from the results that exist; a missing one is never calculated here.
+  const result = run ? compute.peek<AssociationsResult>(run) : null;
   /** Before the user changed anything, the suggestion is applied as soon as the groups are known. */
   let touched = $state(existing !== null);
   let selected = $state(new Set<string>(existing ? store.filteredVariables(existing.id) ?? [] : columns));
@@ -134,8 +134,6 @@
 
   onMount(() => {
     dialog.showModal();
-    // Already calculated, so this only hands the result over.
-    if (run) compute.associations(run.viewSpec, run.variables).then(r => { result = r; }, e => { failed = e instanceof Error ? e.message : String(e); });
   });
 
   function save(e: SubmitEvent) {
@@ -179,10 +177,8 @@
     </header>
 
     <div class="list custom-scrollbar">
-      {#if !run}
+      {#if !result}
         <p class="hint status" data-testid="picker-no-run">Related variables are not grouped here: no Metadata associations analysis has been run yet. To get groups with a suggestion, run one in Analyses and open this window again.</p>
-      {:else if failed}
-        <p class="hint status">Related variables could not be found: {failed}</p>
       {/if}
       {#each sections.groups as g, i}
         <h3>Group {i + 1}: related, pick one <span>({g.filter(v => selected.has(v)).length} of {g.length} selected · {range(g)})</span></h3>
@@ -204,7 +200,7 @@
 
     <footer>
       <span class="hint" data-testid="picker-count">{selected.size} of {columns.length} variables selected</span>
-      <button type="button" class="link" onclick={suggest}>{run ? 'Reset to suggestion' : 'Select all'}</button>
+      <button type="button" class="link" onclick={suggest}>{result ? 'Reset to suggestion' : 'Select all'}</button>
       <span class="grow"></span>
       <button type="button" class="btn-ghost text-xs" onclick={() => dialog.close()}>Cancel</button>
       <button type="submit" class="btn-primary text-xs py-1.5 px-4" disabled={selected.size === 0}>{existing ? 'Save filter' : 'Create filter'}</button>

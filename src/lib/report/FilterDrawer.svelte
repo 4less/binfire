@@ -1,6 +1,8 @@
 <script lang="ts">
   import type { AppStore } from '$lib/store.svelte.js';
   import FilterEditor from './FilterEditor.svelte';
+  import { applySampleFilter, applyTaxonFilter } from '$lib/computations.js';
+  import type { SavedFilter } from '$lib/types.js';
   import TaxonMultiSelect from './TaxonMultiSelect.svelte';
   import { variablePicker } from './variablePicker.svelte.js';
 
@@ -10,6 +12,10 @@
   }
 
   let { store, onClose }: Props = $props();
+
+  /** How many samples or taxa of the whole dataset a filter keeps. */
+  const keptSamples = (f: SavedFilter) => store.phyloseqData && { kept: applySampleFilter(store.phyloseqData, f).length, total: store.phyloseqData.nSamples, noun: 'samples' };
+  const keptTaxa = (f: SavedFilter) => store.phyloseqData && { kept: applyTaxonFilter(store.phyloseqData, f).length, total: store.phyloseqData.nTaxa, noun: 'taxa' };
 </script>
 
 <aside class="no-print fixed right-0 top-16 h-[calc(100vh-4rem-2rem)] w-80 z-40 bg-surface-container-low
@@ -40,7 +46,7 @@
       {:else}
         <div class="space-y-3">
           {#each store.sampleFilters as f (f.id)}
-            <FilterEditor filter={f} fields={store.metadataColumns}
+            <FilterEditor filter={f} fields={store.metadataColumns} kept={keptSamples(f)}
               onChange={(u) => store.updateSampleFilter(f.id, u)}
               onRemove={() => store.removeSampleFilter(f.id)} />
           {/each}
@@ -62,7 +68,7 @@
       {:else}
         <div class="space-y-3">
           {#each store.taxonFilters as f (f.id)}
-            <FilterEditor filter={f} fields={store.taxonomyRanks}
+            <FilterEditor filter={f} fields={store.taxonomyRanks} kept={keptTaxa(f)}
               onChange={(u) => store.updateTaxonFilter(f.id, u)}
               onRemove={() => store.removeTaxonFilter(f.id)} />
           {/each}

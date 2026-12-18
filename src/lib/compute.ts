@@ -89,7 +89,7 @@ export function statKey(r: StatRequest): string {
 class ComputeService {
   private workers: Partial<Record<Lane, Worker>> = {};
   private seq = 0;
-  private pending = new Map<number, (value: unknown) => void>();
+  private pending = new Map<number, { lane: Lane; resolve: (value: unknown) => void }>();
   private dataReady: Promise<void> | null = null;
   /** Results the report currently shows; saved with the session on request. */
   private cache = new ResultCache();
@@ -109,6 +109,11 @@ class ComputeService {
     return this.cache.find(statKey(r)) !== undefined;
   }
 
+  /** The result of a statistic that was already calculated; null otherwise. Never calculates. */
+  peek<T>(r: StatRequest): T | null {
+    return (this.cache.find(statKey(r))?.value as T | undefined) ?? null;
+  }
+
   /** Calculate a statistic for an analysis. Its result stays until `keepRuns` drops it. */
   run(r: StatRequest, analysisId: string, onProgress: (progress: string) => void): Promise<unknown> {
     const owner = `${analysisId}:${statKey(r)}`;
@@ -119,9 +124,35 @@ class ComputeService {
     return r.type === 'permanova' ? this.permanova(r.viewSpec, r.params, owner) : this.ordination(r.viewSpec, r.params, owner);
   }
 
-  /** Stop the variable screen an analysis is running, if any. */
-  stopRun(r: StatRequest, analysisId: string): void {
-    this.stopScreen(`${analysisId}:${statKey(r)}`);
+  /**
+   * Stop what an analysis is calculating, at once. A variable screen has a worker of its own; every
+   * other statistic runs on the shared workers for heavy work, which are ended and started again.
+   * Whatever else was running on them ends as stopped too.
+   */
+  stopRun(r: StatRequest | null, analysisId: string): void {
+    if (r?.type === 'screen') this.stopScreen(`${analysisId}:${statKey(r)}`);
+    else this.stopHeavy();
+  }
+
+  /** End the workers for heavy statistics in the middle of their work and replace them. */
+  private stopHeavy(): void {
+    const lanes: Lane[] = ['ordination', 'slow'];
+    for (const lane of lanes) {
+      // Its helpers for several cores end with it.
+      this.workers[lane]?.terminate();
+      this.workers[lane] = undefined;
+    }
+    for (const [id, waiting] of [...this.pending]) {
+      if (!lanes.includes(waiting.lane)) continue;
+      this.pending.delete(id);
+      waiting.resolve({ error: STOPPED });
+    }
+    // The new workers need the dataset before the next request.
+    if (this.data) {
+      const data = this.data;
+      const ready = this.dataReady ?? Promise.resolve();
+      this.dataReady = ready.then(() => Promise.all(lanes.map(lane => this.call(lane, { type: 'setData', data })))).then(() => undefined);
+    }
   }
 
   /** Of the results an analysis calculated, keep only those for `requests`. */
@@ -153,10 +184,10 @@ class ComputeService {
       worker.postMessage({ type: 'threads', id: 0, threads: this.threads });
       worker.onmessage = (e: MessageEvent<{ id: number }>) => {
         const { id, ...rest } = e.data;
-        const resolve = this.pending.get(id);
-        if (resolve) {
+        const waiting = this.pending.get(id);
+        if (waiting) {
           this.pending.delete(id);
-          resolve(rest);
+          waiting.resolve(rest);
         }
       };
     }
@@ -168,7 +199,7 @@ class ComputeService {
     const id = ++this.seq;
     if (!worker) return Promise.resolve({} as T);
     return new Promise<T>((resolve) => {
-      this.pending.set(id, resolve as (v: unknown) => void);
+      this.pending.set(id, { lane, resolve: resolve as (v: unknown) => void });
       worker.postMessage({ ...payload, id });
     });
   }

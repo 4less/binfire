@@ -44,6 +44,8 @@ export interface CustomPlotSpec {
   group: string | null;
   /** Y-axis scale transform. */
   yTrans?: AxisTransform;
+  /** Used for a numeric X of points and lines. */
+  xTrans?: AxisTransform;
   /** Legend placement (defaults to bottom). */
   legendPos?: LegendPos;
   /** Points: draw a straight trend line and report the Spearman correlation. */
@@ -364,6 +366,24 @@ export function buildCustomTraces(table: FeatureTable, spec: CustomPlotSpec): Cu
     }
   };
 
+  // The X axis has a scale of its own only where it is a number line.
+  if (!scalesX(fields, spec)) spec = { ...spec, xTrans: 'linear' };
+  if (spec.xTrans === 'log') {
+    const key = spec.x!;
+    const values = rows.map(r => asNum(r[key])).filter((v): v is number => v != null);
+    const floor = values.reduce((m, v) => (v > 0 && v < m ? v : m), Infinity) / 2;
+    const zeros = values.filter(v => v === 0).length;
+    if (values.some(v => v < 0) || !Number.isFinite(floor)) {
+      spec = { ...spec, xTrans: 'linear' };
+      notes.push(taxonOf(key) !== null ? 'CLR values are already logarithmic, so the X axis stays linear.' : 'Negative values cannot be drawn on a log axis, so the X axis stays linear.');
+    } else if (zeros > 0 && taxonOf(key) !== null) {
+      rows = rows.map(r => (r[key] === 0 ? { ...r, [key]: floor } : r));
+      notes.push(`${zeros} sample${zeros === 1 ? '' : 's'} without the taxon drawn at ${floor.toPrecision(2)} on the X axis (half the smallest detected abundance).`);
+    } else if (zeros > 0) {
+      notes.push(`${zeros} sample${zeros === 1 ? '' : 's'} with ${labelOf(fields, key)} = 0 ${zeros === 1 ? 'is' : 'are'} not drawn: zero has no place on a log axis.`);
+    }
+  }
+
   if (spec.geom === 'bar' || spec.geom === 'col') {
     const resolved = resolveBars(fields, rows, spec);
     spec = resolved.spec;
@@ -410,6 +430,11 @@ export const describeCorrelation = (c: Correlation, noP = 'too few samples for a
   [`ρ = ${c.rho >= 0 ? '+' : '−'}${Math.abs(c.rho).toFixed(2)}`, c.pValue === null ? noP : `p = ${fmtP(c.pValue)}`, `n = ${c.n}`]
     .filter(Boolean).join(' · ');
 
+/** Whether the X axis can be given a scale: a numeric X of points or lines. */
+export function scalesX(fields: FeatureField[], spec: Pick<CustomPlotSpec, 'geom' | 'x'>): boolean {
+  return (spec.geom === 'point' || spec.geom === 'line') && !!spec.x && typeOf(fields, spec.x) === 'numeric';
+}
+
 /** Apply the display options that are the same for every geom: Y-axis transform + legend position. */
 function applyLayoutOptions(res: CustomPlotResult, spec: CustomPlotSpec): CustomPlotResult {
   const L = res.layout;
@@ -421,6 +446,10 @@ function applyLayoutOptions(res: CustomPlotResult, spec: CustomPlotSpec): Custom
   const ya = (L.yaxis ?? (L.yaxis = {})) as Record<string, unknown>;
   if (spec.yTrans === 'log' && !boxlike) ya.type = 'log';
   else if (spec.yTrans === 'reverse') ya.autorange = 'reversed';
+
+  const xa = (L.xaxis ?? (L.xaxis = {})) as Record<string, unknown>;
+  if (spec.xTrans === 'log') xa.type = 'log';
+  else if (spec.xTrans === 'reverse') xa.autorange = 'reversed';
 
   // Legend position — only when the chart actually shows a legend.
   if (L.showlegend) {
@@ -451,21 +480,23 @@ const MIN_P_SAMPLES = 10;
  * their Spearman correlation. On a log Y axis the line is fitted to log₁₀(y), so
  * it is straight as drawn. Null when there are under 3 points or no variation.
  */
-function trendOf(xs: number[], ys: number[], logY: boolean): { x: number[]; y: number[]; rho: number; pValue: number } | null {
+function trendOf(xs: number[], ys: number[], logY: boolean, logX = false): { x: number[]; y: number[]; rho: number; pValue: number } | null {
   const n = xs.length;
   if (n < 3) return null;
   const v = logY ? ys.map(Math.log10) : ys;
-  const mx = xs.reduce((a, b) => a + b, 0) / n;
+  // On a log axis the line is fitted to the logarithms, so that it is straight as drawn.
+  const u = logX ? xs.map(Math.log10) : xs;
+  const mx = u.reduce((a, b) => a + b, 0) / n;
   const my = v.reduce((a, b) => a + b, 0) / n;
   let sxx = 0, sxy = 0, syy = 0;
   for (let i = 0; i < n; i++) {
-    sxx += (xs[i] - mx) ** 2;
-    sxy += (xs[i] - mx) * (v[i] - my);
+    sxx += (u[i] - mx) ** 2;
+    sxy += (u[i] - mx) * (v[i] - my);
     syy += (v[i] - my) ** 2;
   }
   if (sxx === 0 || syy === 0) return null;
   const ends = [xs.reduce((a, b) => Math.min(a, b)), xs.reduce((a, b) => Math.max(a, b))];
-  const fit = ends.map(x => my + (sxy / sxx) * (x - mx));
+  const fit = ends.map(x => my + (sxy / sxx) * ((logX ? Math.log10(x) : x) - mx));
   return { x: ends, y: logY ? fit.map(f => 10 ** f) : fit, ...spearman(xs, ys) };
 }
 
@@ -539,7 +570,7 @@ function buildPoint(
   // One line per colour group (ggplot's geom_smooth), or one for all samples.
   const correlations: Correlation[] = [];
   if (spec.trendLine && typeOf(fields, x) === 'numeric' && typeOf(fields, y) === 'numeric') {
-    const logY = spec.yTrans === 'log';
+    const logY = spec.yTrans === 'log', logX = spec.xTrans === 'log';
     const addTrend = (group: string | null, sub: FeatureRow[], lineCol: string | null, legend = group) => {
       // With combined columns a sample can occur once per column. Its values are not
       // independent, so each column gets a line and a correlation of its own.
@@ -552,8 +583,8 @@ function buildPoint(
       }
       const pts = sub
         .map(r => [asNum(r[x!]), asNum(r[y!])])
-        .filter((q): q is [number, number] => q[0] != null && q[1] != null && (!logY || q[1] > 0));
-      const t = trendOf(pts.map(q => q[0]), pts.map(q => q[1]), logY);
+        .filter((q): q is [number, number] => q[0] != null && q[1] != null && (!logY || q[1] > 0) && (!logX || q[0] > 0));
+      const t = trendOf(pts.map(q => q[0]), pts.map(q => q[1]), logY, logX);
       if (!t) return;
       correlations.push({ group, n: pts.length, rho: t.rho, pValue: pts.length < MIN_P_SAMPLES ? null : t.pValue });
       if (lineCol) data.push({

@@ -8,9 +8,11 @@
     fields: string[];
     onChange: (updates: Partial<SavedFilter>) => void;
     onRemove: () => void;
+    /** What the filter keeps, of how many, and what is counted ("samples" or "taxa"). */
+    kept?: { kept: number; total: number; noun: string } | null;
   }
 
-  let { filter, fields, onChange, onRemove }: Props = $props();
+  let { filter, fields, onChange, onRemove, kept = null }: Props = $props();
 
   const OPS: { op: FilterCondition['op']; label: string }[] = [
     { op: 'eq', label: '=' },
@@ -108,9 +110,20 @@
       </div>
     {/if}
   </div>
+  {#if kept}
+    <p class="text-[10px] text-on-surface-variant mt-2" data-testid="filter-count">
+      {#if filter.conditions.length === 0}
+        No condition yet: all {kept.total.toLocaleString()} {kept.noun} are kept.
+      {:else}
+        Keeps <strong class:none={kept.kept === 0}>{kept.kept.toLocaleString()}</strong> of {kept.total.toLocaleString()} {kept.noun}
+        ({kept.total > 0 ? Math.round((100 * kept.kept) / kept.total) : 0}%), removes {(kept.total - kept.kept).toLocaleString()}.
+      {/if}
+    </p>
+  {/if}
 </div>
 
 <style>
+  strong.none { color: var(--md-sys-color-error); }
   .text-on-surface { color: var(--md-sys-color-on-surface); }
   .text-on-surface-variant { color: var(--md-sys-color-on-surface-variant); }
   .bg-surface-container-lowest { background-color: var(--md-sys-color-surface-container-lowest); }

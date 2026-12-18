@@ -605,6 +605,8 @@ export interface PlotParams {
   aes?: PlotAes;
   /** Custom plot: Y-axis scale transform. */
   yTrans?: AxisTransform;
+  /** Custom plot: X-axis scale transform, for a numeric X of points and lines. */
+  xTrans?: AxisTransform;
   /** Custom plot: taxa (at `rankLevel`) whose abundance can be mapped to an aesthetic. */
   taxa?: string[];
   /** Custom plot: scale of those abundances (default: relative). */

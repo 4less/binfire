@@ -559,7 +559,7 @@ pub unsafe extern "C" fn association_pair(a: *const f64, kind_a: f64, b: *const 
         if missing::distinct(&a) < 2 || missing::distinct(&b) < 2 {
             vec![2.0]
         } else {
-            match between(&a, &b, &Options { seed, ..Options::default() }) {
+            match between(&a, &b, &Options { seed, stop_after: Some(20), ..Options::default() }) {
                 Ok(r) => {
                     let test = match r.test {
                         Kind::ChiSquare => 0.0,

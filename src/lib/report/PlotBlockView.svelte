@@ -132,6 +132,7 @@
     size: params.aes?.size ?? null,
     group: params.aes?.group ?? null,
     yTrans: params.yTrans ?? 'linear',
+    xTrans: params.xTrans ?? 'linear',
     legendPos: params.legendPos ?? 'bottom',
     trendLine: params.trendLine ?? false,
     facetBy: params.facetBy ?? [],

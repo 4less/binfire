@@ -308,11 +308,11 @@ export class AppStore {
     return all;
   }
 
-  /** Stop a run after the statistic it is calculating; a variable screen stops at once. */
+  /** Stop a run at once, in the middle of the statistic it is calculating. */
   stopAnalysis(id: string) {
+    if (!this.analysisIsRunning(id)) return;
     this.daRunToken[id] = (this.daRunToken[id] ?? 0) + 1;
-    const request = this.running[id];
-    if (request) compute.stopRun(request, id);
+    compute.stopRun(this.running[id] ?? null, id);
   }
 
   // ─── Auto-render heuristics ───────────────────────────────────────────────────
@@ -450,7 +450,13 @@ export class AppStore {
     try {
       for (const rank of ranks) {
         const rankLevel = (rank === '' ? null : rank) as RankLevel;
-        const results = await compute.diff({ sampleFilter, taxonFilter, rankLevel }, options);
+        let results;
+        try {
+          results = await compute.diff({ sampleFilter, taxonFilter, rankLevel }, options);
+        } catch (e) {
+          if (e instanceof Error && e.message === STOPPED) return;
+          throw e;
+        }
         if (this.daRunToken[id] !== token) return; // superseded by a newer run
         if (results) collected.push({ rank: rankLevel, rankLabel: rank === '' ? 'OTU / ASV' : rank, results });
         this.tasks = this.tasks.map(t => (t.id === taskId ? { ...t, done: collected.length } : t));
@@ -515,6 +521,9 @@ export class AppStore {
       params: { ...defaultPlotParams(plotType), ...(needsAnalysis(plotType) ? { analysis: this.analysisForNewBlock(plotType, index) } : {}) },
       autoApply: this.autoRenderDefault(plotType)
     };
+    // The usual starting rank may not exist in this dataset: start at a rank that does.
+    const ranks = this.taxonomyRanks;
+    if (block.params.rankLevel && ranks.length > 0 && !ranks.includes(block.params.rankLevel)) block.params.rankLevel = ranks[Math.min(1, ranks.length - 1)];
     this.insertBlock(block, index);
   }
 

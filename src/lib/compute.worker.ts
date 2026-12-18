@@ -21,12 +21,12 @@ import {
   computeAdjustedPCoA, computeAlphaDiversity, computeAssociations, computeDbrda, computeDifferentialAbundance, computeDistanceMatrix, computeEnvfit, computeMetadataPermanova,
   computePCoA, computeSimper, computeVariableScreen, normalize
 } from './stats/methods.js';
-import { loadStats } from './stats/wasm.js';
+import { statsReady } from './stats/wasm.js';
 import { setPoolLimit, setPoolWorkers } from './stats/pool.js';
 import statsUrl from './stats/binfire_stats.wasm?url';
 
 /** The statistics library; every request waits for it. */
-const statsReady = loadStats(statsUrl);
+void statsReady(statsUrl).catch(() => {});
 // Independent tests run on several cores, in workers of this worker.
 setPoolWorkers(() => new Worker(new URL('./stats/pool.worker.ts', import.meta.url), { type: 'module' }));
 
@@ -113,7 +113,7 @@ self.onmessage = async (e: MessageEvent<InMsg>) => {
   }
 
   try {
-    await statsReady;
+    await statsReady(statsUrl);
     switch (msg.type) {
       case 'distances': {
         const view = getView(msg.viewSpec);
