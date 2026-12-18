@@ -33,7 +33,9 @@ import { applyRecodes, recodeSourceValues } from './recode.js';
 import { applyColumnTypes, type ColumnInfo } from './columnTypes.js';
 
 import { collapseToLeafTaxa } from './computations.js';
-import { compute, type ViewSpec } from './compute.js';
+import { compute, statKey, STOPPED, type StatRequest, type ViewSpec } from './compute.js';
+import { blockStatRequests, STAT_NAMES } from './report/blockStats.js';
+import { DISTANCE_LABELS } from './report/blockMeta.js';
 import { HEATMAP_MAX_SAMPLES, type CacheEntry } from './resultCache.js';
 import { blockMethods } from './report/daMethods.js';
 import { DEFAULT_PDF_OPTIONS } from './report/exportPdf.js';
@@ -124,6 +126,16 @@ export class AppStore {
   daResults = $state.raw<Record<string, DifferentialAbundanceRun>>({});
   /** Monotonic run token per analysis so a superseded run discards its (late) result. */
   private daRunToken: Record<string, number> = {};
+  /** Increases whenever statistics were added or dropped, so that what depends on them is looked at again. */
+  statsVersion = $state(0);
+  /** What went wrong in the last run of an analysis. */
+  runErrors = $state<Record<string, string>>({});
+  /** The statistic each running analysis is calculating. */
+  private running: Record<string, StatRequest | null> = {};
+
+  constructor() {
+    compute.onChange = () => { this.statsVersion++; };
+  }
 
   // ─── Derived ──────────────────────────────────────────────────────────────
   get hasData(): boolean {
@@ -179,7 +191,7 @@ export class AppStore {
     const { analysis: id, ...own } = block.params;
     const analysis = this.getAnalysis(id);
     // Only the settings count, not which analysis they come from.
-    const params = analysis ? { ...own, ...analysisParams(analysis, block.plotType, own.rankLevel) } : own;
+    const params = analysis ? { ...own, ...analysisParams(analysis, block.plotType, own) } : own;
     return {
       plotType: block.plotType,
       params,
@@ -193,7 +205,84 @@ export class AppStore {
   }
 
   isAutoApply(block: PlotBlock): boolean {
-    return block.autoApply !== false;
+    // Blocks of a beta diversity analysis only draw what the analysis calculated, so there is nothing to hold back.
+    return block.autoApply !== false || this.getAnalysis(block.params.analysis)?.kind === 'compare';
+  }
+
+  // ─── Beta diversity: statistics are run by the analysis, blocks only show them ──
+
+  /** Every statistic the blocks of an analysis can show: each block at every rank and distance. */
+  analysisRequests(a: Analysis): { request: StatRequest; label: string }[] {
+    if (a.kind !== 'compare' || !this.phyloseqData) return [];
+    const found = new Map<string, { request: StatRequest; label: string }>();
+    for (const block of this.analysisBlocks(a.id)) {
+      for (const rankLevel of a.ranks) {
+        for (const distanceMetric of a.distances) {
+          const input = JSON.parse(this.blockInputKey({ ...block, params: { ...block.params, rankLevel, distanceMetric } })) as BlockInput;
+          for (const request of blockStatRequests(input, this.isRawCounts)) {
+            const adjusted = request.type === 'ordination' && request.params.covariates?.length ? ' (adjusted)' : '';
+            found.set(statKey(request), { request, label: `${STAT_NAMES[request.type]}${adjusted} · ${rankLevel || 'OTU / ASV'} · ${DISTANCE_LABELS[distanceMetric]}` });
+          }
+        }
+      }
+    }
+    return [...found.values()];
+  }
+
+  /** The statistics of an analysis that were not calculated yet. */
+  analysisMissing(a: Analysis): { request: StatRequest; label: string }[] {
+    void this.statsVersion;
+    return this.analysisRequests(a).filter(r => !compute.has(r.request));
+  }
+
+  /** Calculate what is missing, one statistic after the other. Only ever started by the user. */
+  async runAnalysis(a: Analysis): Promise<void> {
+    if (a.kind === 'taxa') return this.runDifferentialAbundance(a);
+    const id = a.id;
+    if (this.analysisIsRunning(id)) return;
+    const all = this.claimRuns(a);
+    const missing = all.filter(r => !compute.has(r.request));
+    if (missing.length === 0) return;
+    const token = (this.daRunToken[id] ?? 0) + 1;
+    this.daRunToken[id] = token;
+    const { [id]: _, ...errors } = this.runErrors;
+    this.runErrors = errors;
+    const taskId = uid('t');
+    const update = (changes: Partial<RunningTask>) => { this.tasks = this.tasks.map(t => (t.id === taskId ? { ...t, ...changes } : t)); };
+    this.tasks = [...this.tasks, { id: taskId, analysisId: id, label: missing[0].label, done: 0, total: missing.length }];
+    const failed: string[] = [];
+    try {
+      for (const [i, { request, label }] of missing.entries()) {
+        if (this.daRunToken[id] !== token) break;
+        update({ label, done: i });
+        this.running[id] = request;
+        try {
+          await compute.run(request, id, progress => update({ label: `${label}: ${progress}` }));
+        } catch (e) {
+          const message = e instanceof Error ? e.message : String(e);
+          if (message !== STOPPED) failed.push(`${label}: ${message}`);
+        }
+      }
+    } finally {
+      this.running[id] = null;
+      this.tasks = this.tasks.filter(t => t.id !== taskId);
+      if (failed.length > 0) this.runErrors = { ...this.runErrors, [id]: failed.join('; ') };
+    }
+  }
+
+  /** Results that are still around from earlier settings belong to the analysis again; others of its results are dropped. */
+  private claimRuns(a: Analysis): { request: StatRequest; label: string }[] {
+    const all = this.analysisRequests(a);
+    compute.keepRuns(a.id, all.map(r => r.request));
+    for (const { request } of all) if (compute.has(request)) void compute.run(request, a.id, () => {});
+    return all;
+  }
+
+  /** Stop a run after the statistic it is calculating; a variable screen stops at once. */
+  stopAnalysis(id: string) {
+    this.daRunToken[id] = (this.daRunToken[id] ?? 0) + 1;
+    const request = this.running[id];
+    if (request) compute.stopRun(request, id);
   }
 
   // ─── Auto-render heuristics ───────────────────────────────────────────────────
@@ -595,8 +684,9 @@ export class AppStore {
 
   describeAnalysis(a: Analysis): string {
     const sampleFilter = this.getSampleFilter(a.sampleFilter), taxonFilter = this.getTaxonFilter(a.taxonFilter);
-    if (a.kind === 'alpha') return describeAlpha(a, sampleFilter, taxonFilter, this.isRawCounts);
-    return a.kind === 'taxa' ? describeTaxaAnalysis(a, sampleFilter, taxonFilter) : describeSettings(a, sampleFilter, taxonFilter);
+    if (a.kind === 'taxa') return describeTaxaAnalysis(a, sampleFilter, taxonFilter);
+    const shown = { ...a, rankLevel: a.ranks.map(r => r || 'OTU / ASV').join(', ') };
+    return a.kind === 'alpha' ? describeAlpha(shown, sampleFilter, taxonFilter, this.isRawCounts) : describeSettings(shown, sampleFilter, taxonFilter);
   }
 
   /** The user's name for an analysis, or what it does. */
@@ -614,7 +704,7 @@ export class AppStore {
     const fitting = this.analysesOf(kind).map(a => a.id);
     const above = this.blocks.slice(0, index).findLast(b => b.kind === 'plot' && fitting.includes(b.params.analysis ?? ''));
     const existing = (above?.kind === 'plot' && above.params.analysis) || fitting[0];
-    return existing ?? this.addAnalysis(kind, plotType === 'variable-screen' && this.taxonomyRanks.includes('Genus') ? { rankLevel: 'Genus' } : {}).id;
+    return existing ?? this.addAnalysis(kind, plotType === 'variable-screen' && this.taxonomyRanks.includes('Genus') ? { ranks: ['Genus'] } : {}).id;
   }
 
   addAnalysis(kind: Analysis['kind'], settings: AnalysisChanges = {}): Analysis {
@@ -635,7 +725,15 @@ export class AppStore {
 
   updateAnalysis(id: string, changes: AnalysisChanges) {
     const a = this.getAnalysis(id);
-    if (a) Object.assign(a, changes);
+    if (!a) return;
+    if (changes.ranks) {
+      // Every block keeps the rank it shows, as far as that rank is still there.
+      for (const b of this.analysisBlocks(id)) b.params.rankLevel = this.blockInput(b).params.rankLevel ?? '';
+    }
+    if (changes.distances) {
+      for (const b of this.analysisBlocks(id)) b.params.distanceMetric = this.blockInput(b).params.distanceMetric;
+    }
+    Object.assign(a, changes);
   }
 
   /** Only an analysis no block uses can be removed. */
@@ -802,7 +900,8 @@ export class AppStore {
 
   /** The computed results currently shown in the report. */
   private currentStats(): BundleStats {
-    const ids = new Set(this.blocks.map(b => b.id));
+    for (const a of this.analyses) if (!this.analysisIsRunning(a.id)) this.claimRuns(a);
+    const ids = new Set([...this.blocks.map(b => b.id), ...this.analyses.map(a => a.id)]);
     const pick = <T>(rec: Record<string, T>, keep: (id: string) => boolean) => Object.fromEntries(Object.entries(rec).filter(([id]) => keep(id)));
     return {
       appliedInputs: pick($state.snapshot(this.appliedInputs), id => ids.has(id)),

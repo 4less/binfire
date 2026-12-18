@@ -122,9 +122,9 @@ export const DISTANCE_LABELS: Record<string, string> = {
 
 /** What each distance compares. Shown under the picker. */
 export const DISTANCE_HINTS: Record<string, string> = {
-  braycurtis: 'Compares how much there is of each taxon. Abundant taxa count most.',
-  jaccard: 'Compares only which taxa are present. Rare taxa count as much as common ones.',
-  aitchison: 'Compares ratios between taxa. Large relative changes count most, also in less abundant taxa.'
+  braycurtis: 'Bray-Curtis dissimilarity. Compares how much there is of each taxon. Abundant taxa count most.',
+  jaccard: 'Jaccard distance. Compares only which taxa are present. Rare taxa count as much as common ones.',
+  aitchison: 'Aitchison distance (Euclidean on CLR). Compares ratios between taxa. Large relative changes count most, also in less abundant taxa.'
 };
 
 /** Labels for the beta-diversity sub-plots (the "pull apart" views). */

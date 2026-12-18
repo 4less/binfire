@@ -14,14 +14,16 @@
   let { store, onOpenFilters }: Props = $props();
 
   const KINDS = [
-    { kind: 'compare', title: 'Compare samples', blocks: 'Beta Diversity or Variable Screen' },
-    { kind: 'taxa', title: 'Test taxa', blocks: 'Differential Abundance or Abundance Plot' },
-    { kind: 'alpha', title: 'Alpha diversity', blocks: 'Alpha Diversity' }
+    { kind: 'compare', title: 'Beta diversity', blocks: 'Beta Diversity or Variable Screen', terms: 'Multivariate association analysis: which metadata variables explain differences in community composition. PCoA, PERMANOVA, PERMDISP, SIMPER and dbRDA.' },
+    { kind: 'taxa', title: 'Differential abundance', blocks: 'Differential Abundance or Abundance Plot', terms: 'Each taxon is tested against one variable: Wilcoxon, Kruskal-Wallis, Spearman or regression, with FDR correction.' },
+    { kind: 'alpha', title: 'Alpha diversity', blocks: 'Alpha Diversity', terms: 'Diversity within each sample: Shannon, Gini-Simpson, observed richness and Chao1.' }
   ] as const;
 
   const selected = $derived(store.getAnalysis(analysisView.selected) ?? store.analyses[0] ?? null);
   const blocks = $derived(selected ? store.analysisBlocks(selected.id) : []);
   const outdated = $derived(blocks.filter(b => store.blockIsDirty(b)));
+  const missing = $derived(selected ? store.analysisMissing(selected) : []);
+  const task = $derived(store.tasks.find(t => t.analysisId === selected?.id) ?? null);
 
   const blockName = (b: PlotBlock) => (b.plotType === 'beta-diversity' && b.params.betaView && b.params.betaView !== 'all' ? BETA_VIEW_LABELS[b.params.betaView] : PLOT_META[b.plotType].label);
 
@@ -33,17 +35,17 @@
 
 <div class="page" data-testid="analyses">
   <nav class="list custom-scrollbar" aria-label="Analyses">
-    {#each KINDS as { kind, title, blocks }}
+    {#each KINDS as { kind, title, blocks, terms }}
       <section>
         <div class="flex items-center justify-between">
-          <h2>{title} <HelpTip about={title} text={`Used by ${blocks} blocks.`} /></h2>
+          <h2>{title} <HelpTip about={title} text={`${terms} Used by ${blocks} blocks.`} /></h2>
           <button type="button" class="link" aria-label="New analysis: {title}" onclick={() => analysisView.show(store.addAnalysis(kind).id)}>+ New</button>
         </div>
         {#each store.analysesOf(kind) as a, i (a.id)}
           {@const n = store.analysisBlocks(a.id).length}
           <button type="button" class="item" class:on={a.id === selected?.id} aria-current={a.id === selected?.id || undefined} onclick={() => (analysisView.selected = a.id)}>
             <strong>{i + 1}. {store.analysisLabel(a)}</strong>
-            <span class="small">{n === 0 ? 'Not in the report' : `Shown in ${n} ${n === 1 ? 'block' : 'blocks'}`}{a.kind === 'taxa' && store.analysisIsRunning(a.id) ? ' · running' : ''}</span>
+            <span class="small">{n === 0 ? 'Not in the report' : `Shown in ${n} ${n === 1 ? 'block' : 'blocks'}`}{store.analysisIsRunning(a.id) ? ' · running' : ''}</span>
           </button>
         {:else}
           <p class="small italic mt-2">None yet.</p>
@@ -70,6 +72,17 @@
               <button type="button" class="btn-primary text-xs py-1.5 px-4" onclick={() => outdated.forEach(b => store.applyBlock(b.id))}>
                 Update {outdated.length} {outdated.length === 1 ? 'block' : 'blocks'}
               </button>
+            {:else if a.kind === 'alpha' && blocks.length > 0}
+              <span class="small" data-testid="run-status">Blocks are up to date</span>
+            {/if}
+            {#if a.kind === 'compare' && blocks.length > 0}
+              {#if task}
+                <button type="button" class="link" onclick={() => store.stopAnalysis(a.id)}>Stop</button>
+              {:else if missing.length > 0}
+                <button type="button" class="btn-primary text-xs py-1.5 px-4" onclick={() => store.runAnalysis(a)}>Run statistics</button>
+              {:else}
+                <span class="small" data-testid="run-status">Results are up to date</span>
+              {/if}
             {/if}
             {#if a.kind === 'taxa' && store.canRunDifferentialAbundance(a)}
               {#if store.analysisIsRunning(a.id)}
@@ -88,6 +101,15 @@
           </div>
         </header>
 
+        {#if a.kind === 'compare' && task}
+          <p class="progress" data-testid="run-progress">
+            <span class="material-symbols-outlined animate-spin" style="font-size:16px">progress_activity</span>
+            Step {task.done + 1} of {task.total} · {task.label}
+          </p>
+        {:else if a.kind === 'compare' && missing.length > 0 && blocks.length > 0}
+          <p class="used" data-testid="run-todo">Not calculated yet: {missing.length} of {store.analysisRequests(a).length} statistics (every block at every rank and distance).</p>
+        {/if}
+        {#if store.runErrors[a.id]}<p class="used">Could not be calculated: {store.runErrors[a.id]}</p>{/if}
         <p class="used">
           {#if blocks.length > 0}
             Changes apply to: {#each blocks as b, i}{i > 0 ? ', ' : ''}<button type="button" class="link" onclick={() => goTo(b)}>{blockName(b)}</button>{/each}
@@ -120,6 +142,7 @@
   .head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 0.5rem 1.5rem; margin-top: 0.5rem; }
   .head > div:first-child { flex: 1 1 20rem; }
   .actions { display: flex; align-items: center; gap: 1rem; }
+  .progress { display: flex; align-items: center; gap: 0.4rem; margin-top: 0.5rem; font-size: 0.8125rem; color: var(--md-sys-color-primary); }
   .used { margin: 0.25rem 0 0.75rem; font-size: 0.8125rem; color: var(--md-sys-color-on-surface-variant); }
   .link { font-size: 0.8125rem; color: var(--md-sys-color-primary); }
   .link:hover:not(:disabled) { text-decoration: underline; }

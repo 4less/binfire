@@ -1,5 +1,5 @@
 <script lang="ts">
-  /** What a "Test taxa" analysis found for one taxon. */
+  /** What a differential abundance analysis found for one taxon. */
   import type { DifferentialAbundance, SampleView, TaxaAnalysis, TaxonDA } from '../types.js';
   import type { AppStore } from '$lib/store.svelte.js';
   import { groupLabel } from '../metadata.js';

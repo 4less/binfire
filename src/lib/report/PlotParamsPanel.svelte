@@ -2,7 +2,7 @@
   import type { PlotBlock, RankLevel, Geom, PlotAes, AxisTransform, BarStat, BarPosition, BarOrder, LegendPos, ModebarPos, BetaView, PlotStyle, TaxonScale } from '$lib/types.js';
   import { PALETTES } from '$lib/plotTheme.js';
   import type { AppStore } from '$lib/store.svelte.js';
-    import { PLOT_META, ALPHA_METRIC_LABELS, BETA_VIEW_LABELS } from './blockMeta.js';
+  import { PLOT_META, DISTANCE_LABELS, ALPHA_METRIC_LABELS, BETA_VIEW_LABELS } from './blockMeta.js';
   import { featureFields, SAMPLE_FIELD, SAMPLE_GEOMS, barsStack, combinedFields, combinedNames, COMBINED_VALUE, COMBINED_LABEL, taxonFields, taxonOf, taxonKey, GEOM_AES, GEOM_LABELS, type FieldType } from './customPlot.js';
   import TaxonMultiSelect from './TaxonMultiSelect.svelte';
   import SearchSelect from './SearchSelect.svelte';
@@ -215,7 +215,7 @@
             bg-surface-container-low rounded-lg border border-outline-variant/20">
 
   <!-- Apply mode for this block (DA module is run-on-submit; no live apply) -->
-  {#if !meta.da}
+  {#if !meta.da && analysis?.kind !== 'compare'}
   <div class="apply-row sm:col-span-2 flex items-center justify-between pb-3 border-b border-outline-variant/20">
     <label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant" for="auto-{block.id}">
       <input id="auto-{block.id}" type="checkbox"
@@ -251,7 +251,7 @@
       <div class="name">
         <label for="analysis-{block.id}">{meta.abundance ? 'Test' : 'Analysis'}</label>
         <HelpTip about="Analysis" text={meta.abundance
-          ? 'Shows the result of a “Test taxa” analysis for this taxon. The analysis then also decides the samples and the grouping variable.'
+          ? 'Shows the result of a differential abundance analysis for this taxon. The analysis then also decides the samples and the grouping variable.'
           : `Holds everything that changes the numbers: samples, ${HOLDS[kind]}. The settings below only change what is shown.`} />
       </div>
       <select id="analysis-{block.id}" class="select-field" value={analysis?.id ?? ''} onchange={(e) => pickAnalysis(e.currentTarget)}>
@@ -485,12 +485,22 @@
 
   {#if meta.rank && !analysis}
     {@render rankLevel()}
-  {:else if meta.abundance && analysis?.kind === 'taxa' && analysis.ranks.length > 1}
+  {:else if meta.rank && analysis && analysis.ranks.length > 1}
     <div class="field">
-      <label for="rank-{block.id}">Rank level</label>
+      <div class="name"><label for="rank-{block.id}">Rank level</label><HelpTip about="Rank level" text="The ranks of the analysis. Add more under Ranks in its settings." /></div>
       <select id="rank-{block.id}" class="select-field" value={store.blockInput(block).params.rankLevel ?? ''}
         onchange={(e) => set({ rankLevel: e.currentTarget.value })}>
         {#each analysis.ranks as rank}<option value={rank}>{rank || 'OTU / ASV'}</option>{/each}
+      </select>
+    </div>
+  {/if}
+
+  {#if analysis?.kind === 'compare' && analysis.distances.length > 1}
+    <div class="field">
+      <div class="name"><label for="dist-{block.id}">Distance</label><HelpTip about="Distance" text="The distances of the analysis. Add more under Distances in its settings." /></div>
+      <select id="dist-{block.id}" class="select-field" value={store.blockInput(block).params.distanceMetric}
+        onchange={(e) => set({ distanceMetric: e.currentTarget.value as (typeof analysis.distances)[number] })}>
+        {#each analysis.distances as d}<option value={d}>{DISTANCE_LABELS[d]}</option>{/each}
       </select>
     </div>
   {/if}

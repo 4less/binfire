@@ -24,6 +24,7 @@
   import { GEOM_AES, taxonOf, combinedNames, COMBINED_LABEL, type CustomPlotSpec } from './customPlot.js';
   import ResizablePlot from '$lib/plots/ResizablePlot.svelte';
   import PlotParamsPanel from './PlotParamsPanel.svelte';
+  import { blockStatRequests } from './blockStats.js';
   import { setPlotDisplayCtx } from '$lib/plots/plotDisplay.js';
 
   interface Props {
@@ -201,10 +202,17 @@
     }
   }
 
+  /** Statistics of a beta diversity analysis are calculated there; this block only reads them. */
+  const statRequests = $derived(store.getAnalysis(block.params.analysis)?.kind === 'compare' ? blockStatRequests(input, isRawCounts) : null);
+  const notRun = $derived.by(() => {
+    void store.statsVersion;
+    return !!statRequests && !statRequests.every(r => compute.has(r));
+  });
+
   $effect(() => {
     const v = view;
     // The barplot has its own request below; differential abundance runs on demand.
-    if (!v || !shouldRender || block.plotType === 'taxonomic-barplot' || block.plotType === 'differential-abundance') {
+    if (!v || !shouldRender || notRun || block.plotType === 'taxonomic-barplot' || block.plotType === 'differential-abundance') {
       loaded = null;
       loading = false;
       return;
@@ -235,7 +243,7 @@
     }) : null);
 
   $effect(() => {
-    if (!view || !permanovaKey) {
+    if (!view || !permanovaKey || notRun) {
       permanova = null;
       permanovaBusy = false;
       return;
@@ -426,6 +434,15 @@
     <p class="text-on-surface-variant text-sm p-4 text-center italic">No data loaded.</p>
   {:else if view.nSamples === 0}
     <p class="text-on-surface-variant text-sm p-4 text-center italic">No samples match the current filters.</p>
+  {:else if notRun && analysis}
+    <div class="flex flex-col items-center gap-2 p-10 text-center text-sm text-on-surface-variant" data-testid="not-run">
+      {#if store.analysisIsRunning(analysis.id)}
+        <span class="flex items-center gap-2"><span class="material-symbols-outlined animate-spin text-tertiary">progress_activity</span>This analysis is running.</span>
+      {:else}
+        This analysis has not been run yet.
+      {/if}
+      <button type="button" class="open-analysis" onclick={() => analysisView.show(analysis.id)}>Open in Analyses</button>
+    </div>
   {:else if loadError === STOPPED}
     <div class="flex flex-col items-center gap-3 p-10 text-center text-sm text-on-surface-variant">
       Stopped.
@@ -495,6 +512,8 @@
   .text-on-surface-variant { color: var(--md-sys-color-on-surface-variant); }
   .text-tertiary { color: var(--md-sys-color-tertiary); }
   .analysis-line { display: block; text-align: left; color: var(--md-sys-color-on-surface); }
+  .open-analysis { font-size: 0.75rem; color: var(--md-sys-color-primary); }
+  .open-analysis:hover { text-decoration: underline; }
   .analysis-line:hover { color: var(--md-sys-color-primary); text-decoration: underline; }
   .apply-pill {
     color: var(--md-sys-color-primary);

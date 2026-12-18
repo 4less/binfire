@@ -38,6 +38,12 @@ const METADATA_FREE = new Set(['ordination', 'qc', 'alpha', 'taxa']);
 /** Message of the error a stopped screen ends with. */
 export const STOPPED = 'stopped';
 
+/** A statistic that an analysis runs and blocks read. */
+export type StatRequest =
+  | { type: 'ordination'; viewSpec: ViewSpec; params: DistanceParams & { nAxes: number; covariates?: string[] } }
+  | { type: 'permanova'; viewSpec: ViewSpec; params: DistanceParams & { covariates?: string[] } }
+  | { type: 'screen'; viewSpec: ViewSpec; options: ScreenOptions };
+
 /** A running variable screen and the blocks waiting for it. */
 interface ScreenJob {
   owners: Map<string, (progress: string) => void>;
@@ -48,6 +54,16 @@ type DistanceParams = Pick<BetaParams, 'distanceMetric' | 'normalization'>;
 
 const permanovaRequest = (viewSpec: ViewSpec, p: DistanceParams & { covariates?: string[] }): unknown[] =>
   ['permanova', viewSpec, p.distanceMetric, p.normalization, p.covariates ?? []];
+
+function ordinationRequest(viewSpec: ViewSpec, p: DistanceParams & { nAxes: number; covariates?: string[] }): unknown[] {
+  const covariates = p.covariates ?? [];
+  return ['ordination', viewSpec, p.distanceMetric, p.normalization, p.nAxes, ...(covariates.length > 0 ? [covariates] : [])];
+}
+
+/** Identifies the result of a statistic in the cache. */
+export function statKey(r: StatRequest): string {
+  return JSON.stringify(r.type === 'screen' ? ['screen', r.viewSpec, r.options] : r.type === 'permanova' ? permanovaRequest(r.viewSpec, r.params) : ordinationRequest(r.viewSpec, r.params));
+}
 
 class ComputeService {
   private workers: Partial<Record<Lane, Worker>> = {};
@@ -64,6 +80,31 @@ class ComputeService {
   private data: PhyloseqData | null = null;
   private screens = new Map<string, ScreenJob>();
   private distances = new Map<string, Promise<DistanceMatrix | null>>();
+  /** Called when results were added or dropped. */
+  onChange: () => void = () => {};
+
+  /** Whether the result of a statistic is available. */
+  has(r: StatRequest): boolean {
+    return this.cache.find(statKey(r)) !== undefined;
+  }
+
+  /** Calculate a statistic for an analysis. Its result stays until `keepRuns` drops it. */
+  run(r: StatRequest, analysisId: string, onProgress: (progress: string) => void): Promise<unknown> {
+    const owner = `${analysisId}:${statKey(r)}`;
+    if (r.type === 'screen') return this.screen(r.viewSpec, r.options, owner, onProgress);
+    return r.type === 'permanova' ? this.permanova(r.viewSpec, r.params, owner) : this.ordination(r.viewSpec, r.params, owner);
+  }
+
+  /** Stop the variable screen an analysis is running, if any. */
+  stopRun(r: StatRequest, analysisId: string): void {
+    this.stopScreen(`${analysisId}:${statKey(r)}`);
+  }
+
+  /** Of the results an analysis calculated, keep only those for `requests`. */
+  keepRuns(analysisId: string, requests: StatRequest[]): void {
+    const keys = new Set(requests.map(statKey));
+    this.cache.dropWhere(e => e.owner.startsWith(`${analysisId}:`) && !keys.has(e.key));
+  }
 
   private ensureWorker(lane: Lane): Worker | null {
     if (typeof Worker === 'undefined') return null; // SSR / unsupported
@@ -124,7 +165,7 @@ class ComputeService {
       this.inFlight.set(flight, promise);
     }
     const value = await promise;
-    if (this.cache.epoch === epoch) this.cache.set({ owner, slot, key, value });
+    if (this.cache.epoch === epoch) { this.cache.set({ owner, slot, key, value }); this.onChange(); }
     return value;
   }
 
@@ -150,9 +191,9 @@ class ComputeService {
     return (this.busy.get(owner) ?? 0) > 0;
   }
 
-  /** Results of the given blocks, ready to save. */
+  /** Results of the given blocks and analyses, ready to save. */
   exportResults(owners: Set<string>): CacheEntry[] {
-    return this.cache.list().filter(e => owners.has(e.owner));
+    return this.cache.list().filter(e => owners.has(e.owner) || owners.has(e.owner.slice(0, e.owner.indexOf(':'))));
   }
 
   /** Restore saved results. Call after `setData`, which clears the cache. */
@@ -165,12 +206,14 @@ class ComputeService {
       const value = (e.value as { permanova: PermanovaResult } | null)?.permanova;
       if (value) this.cache.set({ owner: e.owner, slot: 'permanova', key: JSON.stringify(permanovaRequest(viewSpec, p)), value });
     }
+    this.onChange();
   }
 
   /** Drop the results of one block, or of all blocks. */
   forgetResults(owner?: string): void {
     if (owner === undefined) { this.cache.clear(); this.stopAllScreens(); }
     else { this.cache.drop(owner); this.stopScreen(owner); }
+    this.onChange();
   }
 
   /** Send a message that all workers need. */
@@ -191,6 +234,7 @@ class ComputeService {
     }
     this.data = { ...data, otuMatrix };
     this.dataReady = this.broadcast({ type: 'setData', data: this.data });
+    this.onChange();
   }
 
   /** Replace only the sample metadata (after a value recode) — avoids re-sending the matrix. */
@@ -208,6 +252,7 @@ class ComputeService {
     if (this.data) this.data = { ...this.data, sampleData };
     const ready = this.dataReady ?? Promise.resolve();
     this.dataReady = ready.then(() => this.broadcast({ type: 'setSampleData', sampleData }));
+    this.onChange();
   }
 
   /** Run the differential-abundance methods off the main thread; one result per method. */
@@ -326,8 +371,7 @@ class ComputeService {
   /** PCoA of the samples, optionally without the effect of some metadata columns. Resolves null if < 3 samples. */
   ordination(viewSpec: ViewSpec, p: DistanceParams & { nAxes: number; covariates?: string[] }, owner?: string): Promise<OrdinationResult | null> {
     const covariates = p.covariates ?? [];
-    const request = ['ordination', viewSpec, p.distanceMetric, p.normalization, p.nAxes, ...(covariates.length > 0 ? [covariates] : [])];
-    return this.cached(owner, 'ordination', request, async () => {
+    return this.cached(owner, 'ordination', ordinationRequest(viewSpec, p), async () => {
       const dist = await this.getDistances(viewSpec, p);
       if (!dist) return null;
       const pcoaResult = await this.ask<PCoAResult>('ordination', { type: 'pcoa', viewSpec, dist, nAxes: p.nAxes, covariates });

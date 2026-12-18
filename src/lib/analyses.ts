@@ -24,23 +24,27 @@ export const needsAnalysis = (plotType: PlotType) => ANALYSIS_KIND[plotType] !==
 
 export function newAnalysis(kind: Analysis['kind']): Omit<CompareAnalysis, 'id'> | Omit<TaxaAnalysis, 'id'> | Omit<AlphaAnalysis, 'id'> {
   const base = { name: '', sampleFilter: null, taxonFilter: null };
-  if (kind === 'alpha') return { kind, ...base, rankLevel: null, normalization: 'rarefaction' };
+  if (kind === 'alpha') return { kind, ...base, ranks: [''], normalization: 'rarefaction' };
   return kind === 'taxa'
     ? { kind, ...base, covariates: [], minPrevalence: 10, variable: null, ranks: [], methods: [...DEFAULT_DA_METHODS] }
-    : { kind, ...base, covariates: [], minPrevalence: 10, rankLevel: null, distanceMetric: 'braycurtis', normalization: 'rarefaction', adjustPcoa: true, screenMethod: 'clr-rank', minComplete: 70 };
+    : { kind, ...base, covariates: [], minPrevalence: 10, ranks: [''], distances: ['braycurtis'], normalization: 'rarefaction', adjustPcoa: true, screenMethod: 'clr-rank', minComplete: 70 };
 }
 
-/** The settings of an analysis that a plot type depends on, as plot parameters. `rank` is the block's own choice. */
-export function analysisParams(a: Analysis, plotType: PlotType, rank?: string | null): PlotParams {
+/** The settings of an analysis that a plot type depends on, as plot parameters. `own` holds the block's choice among several ranks or distances. */
+export function analysisParams(a: Analysis, plotType: PlotType, own: Pick<PlotParams, 'rankLevel' | 'distanceMetric'> = {}): PlotParams {
+  const rank = own.rankLevel;
   const { sampleFilter, taxonFilter } = a;
-  if (a.kind === 'alpha') return { sampleFilter, taxonFilter, rankLevel: a.rankLevel, normalization: a.normalization };
+  // The block shows one of the analysis' ranks.
+  const rankLevel = (a.ranks.includes(rank ?? '') ? rank : a.ranks[0]) || null;
+  if (a.kind === 'alpha') return { sampleFilter, taxonFilter, rankLevel, normalization: a.normalization };
   const { covariates, minPrevalence } = a;
   if (plotType === 'abundance-plot' && a.kind === 'taxa') {
     // The test decides the samples and groups; the plot shows one of its ranks.
-    return { sampleFilter, taxonFilter, groupBy: a.variable, rankLevel: (a.ranks.includes(rank ?? '') ? rank : a.ranks[0]) || null };
+    return { sampleFilter, taxonFilter, groupBy: a.variable, rankLevel };
   }
   if (a.kind === 'taxa') return { sampleFilter, taxonFilter, groupBy: a.variable, ranks: a.ranks, daMethods: a.methods, covariates, minPrevalence };
-  const { rankLevel, distanceMetric, normalization } = a;
+  const { normalization } = a;
+  const distanceMetric = own.distanceMetric && a.distances.includes(own.distanceMetric) ? own.distanceMetric : a.distances[0];
   return {
     sampleFilter, taxonFilter, rankLevel, distanceMetric, normalization, covariates,
     ...(plotType === 'variable-screen'
@@ -52,13 +56,13 @@ export function analysisParams(a: Analysis, plotType: PlotType, rank?: string | 
 const DISTANCE_NAMES = { braycurtis: 'Bray-Curtis', jaccard: 'Jaccard', aitchison: 'Aitchison' };
 
 /** One line that says what is compared, e.g. "IBD only · Genus · Bray-Curtis · adjusted for age". */
-export function describeSettings(p: Pick<PlotParams, 'covariates' | 'rankLevel' | 'distanceMetric' | 'adjustPcoa'>, sampleFilter: SavedFilter | null, taxonFilter: SavedFilter | null): string {
+export function describeSettings(p: Pick<PlotParams, 'covariates' | 'rankLevel' | 'distanceMetric' | 'adjustPcoa'> & { distances?: CompareAnalysis['distances'] }, sampleFilter: SavedFilter | null, taxonFilter: SavedFilter | null): string {
   const covariates = p.covariates ?? [];
   return [
     sampleFilter?.name ?? 'All samples',
     ...(taxonFilter ? [`taxa: ${taxonFilter.name}`] : []),
     p.rankLevel || 'OTU / ASV',
-    DISTANCE_NAMES[p.distanceMetric ?? 'braycurtis'],
+    (p.distances ?? [p.distanceMetric ?? 'braycurtis']).map(d => DISTANCE_NAMES[d]).join(', '),
     ...(covariates.length > 0 ? [`${p.adjustPcoa === false ? 'PERMANOVA ' : ''}adjusted for ${covariates.join(', ')}`] : [])
   ].join(' · ');
 }
@@ -92,7 +96,7 @@ export function describeTaxaAnalysis(a: TaxaAnalysis, sampleFilter: SavedFilter 
 /** Settings of either kind without the parts every analysis has. */
 type Settings = AnalysisChanges;
 
-const MOVED: (keyof PlotParams)[] = ['sampleFilter', 'taxonFilter', 'rankLevel', 'distanceMetric', 'normalization', 'covariates', 'adjustPcoa', 'daMethods', 'minPrevalence', 'minComplete'];
+const MOVED: (keyof PlotParams)[] = ['sampleFilter', 'taxonFilter', 'normalization', 'covariates', 'adjustPcoa', 'daMethods', 'minPrevalence', 'minComplete'];
 
 /** The statistics settings stored in a block. Those that do not affect what it shows are left out. */
 function settingsOf(block: PlotBlock): Settings {
@@ -111,13 +115,13 @@ function settingsOf(block: PlotBlock): Settings {
     };
   }
   if (block.plotType === 'alpha-diversity') {
-    return { sampleFilter: p.sampleFilter ?? null, taxonFilter: p.taxonFilter ?? null, rankLevel: p.rankLevel || null, normalization: p.normalization };
+    return { sampleFilter: p.sampleFilter ?? null, taxonFilter: p.taxonFilter ?? null, ranks: [p.rankLevel ?? ''], normalization: p.normalization };
   }
   const common = {
     sampleFilter: p.sampleFilter ?? null,
     taxonFilter: p.taxonFilter ?? null,
-    rankLevel: p.rankLevel || null,
-    distanceMetric: p.distanceMetric ?? 'braycurtis',
+    ranks: [p.rankLevel ?? ''],
+    distances: [p.distanceMetric ?? 'braycurtis'],
     normalization: p.normalization ?? 'rarefaction'
   } satisfies Settings;
   const covariates = p.covariates ?? [];
@@ -141,10 +145,11 @@ function compatible(kind: Analysis['kind'], a: Settings, b: Settings, isRawCount
     ...s,
     // Two saved choices can stand for the same normalization, e.g. where only one is valid.
     normalization: kind === 'alpha' ? validNormalization(alphaNormalizations(isRawCounts), s.normalization)
-      : s.distanceMetric && validNormalization(distanceNormalizations(s.distanceMetric, isRawCounts), s.normalization)
+      : s.distances && validNormalization(distanceNormalizations(s.distances[0], isRawCounts), s.normalization)
   });
   const x = comparable(a) as Record<string, unknown>, y = comparable(b) as Record<string, unknown>;
-  return Object.keys(x).every(k => x[k] === undefined || y[k] === undefined || JSON.stringify(x[k]) === JSON.stringify(y[k]));
+  // Blocks that differ only in rank share an analysis with several ranks. A test of taxa runs for all its ranks, so it stays apart.
+  return Object.keys(x).every(k => (k === 'ranks' && kind !== 'taxa') || x[k] === undefined || y[k] === undefined || JSON.stringify(x[k]) === JSON.stringify(y[k]));
 }
 
 /**
@@ -152,7 +157,15 @@ function compatible(kind: Analysis['kind'], a: Settings, b: Settings, isRawCount
  * with the same settings share it.
  */
 export function migrateBlocks(blocks: ReportBlock[], analyses: Analysis[], isRawCounts: boolean, newId: () => string): { blocks: ReportBlock[]; analyses: Analysis[] } {
-  analyses = analyses.map(a => ({ ...a, kind: a.kind ?? 'compare' }) as Analysis);
+  analyses = analyses.map(saved => {
+    // Before several ranks were possible, these analyses had one `rankLevel`.
+    const { rankLevel, distanceMetric, ...a } = { ...saved, kind: saved.kind ?? 'compare' } as Analysis & { rankLevel?: string | null; distanceMetric?: CompareAnalysis['distances'][number] };
+    return {
+      ...a,
+      ...(a.ranks ? {} : { ranks: [rankLevel ?? ''] }),
+      ...(a.kind === 'compare' && !a.distances ? { distances: [distanceMetric ?? 'braycurtis'] } : {})
+    } as Analysis;
+  });
   const known = new Set(analyses.map(a => a.id));
   const made: { id: string; kind: Analysis['kind']; settings: Settings }[] = [];
   const next = blocks.map(b => {
@@ -164,10 +177,11 @@ export function migrateBlocks(blocks: ReportBlock[], analyses: Analysis[], isRaw
     }
     const settings = settingsOf(b);
     let match = made.find(m => m.kind === kind && compatible(kind, m.settings, settings, isRawCounts));
-    if (match) match.settings = { ...settings, ...match.settings };
+    if (match) match.settings = { ...settings, ...match.settings, ranks: [...new Set([...(match.settings.ranks ?? []), ...(settings.ranks ?? [])])] };
     else made.push(match = { id: newId(), kind, settings });
     const params: PlotParams = { ...b.params, analysis: match.id };
-    for (const key of MOVED) if (key !== 'rankLevel' || b.plotType !== 'abundance-plot') delete params[key];
+    // Rank and distance stay: they say which of the analysis' ranks and distances the block shows.
+    for (const key of MOVED) delete params[key];
     if (kind === 'taxa') { delete params.groupBy; delete params.ranks; delete params.diffAbundance; }
     return { ...b, params };
   });

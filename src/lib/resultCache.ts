@@ -55,6 +55,11 @@ export class ResultCache {
     for (const [id, e] of this.entries) if (e.owner === owner && match(e)) this.entries.delete(id);
   }
 
+  /** Drop the entries that match, whoever owns them. */
+  dropWhere(match: (e: CacheEntry) => boolean): void {
+    for (const [id, e] of this.entries) if (match(e)) this.entries.delete(id);
+  }
+
   /** Forget everything, except results matching `keep`: those remain available to the next request. */
   clear(keep: (e: CacheEntry) => boolean = () => false): void {
     this.epoch++;

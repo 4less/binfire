@@ -18,10 +18,15 @@
   let { analysis: a, store, onOpenFilters }: Props = $props();
 
   const set = (changes: AnalysisChanges) => store.updateAnalysis(a.id, changes);
+  /** In the order of the taxonomy. Plots always need a rank; a test can wait for one. */
+  function setRanks(picked: string[]) {
+    const ranks = ['', ...store.taxonomyRanks].filter(r => picked.includes(r));
+    if (ranks.length > 0 || a.kind === 'taxa') set({ ranks });
+  }
 
   /** Only normalizations that are valid for the calculation and the dataset. */
   const normChoices = $derived(
-    a.kind === 'compare' ? distanceNormalizations(a.distanceMetric, store.isRawCounts) : a.kind === 'alpha' ? alphaNormalizations(store.isRawCounts) : []
+    a.kind === 'compare' ? distanceNormalizations(a.distances.includes('braycurtis') ? 'braycurtis' : a.distances[0], store.isRawCounts) : a.kind === 'alpha' ? alphaNormalizations(store.isRawCounts) : []
   );
   const normValue = $derived(a.kind === 'taxa' ? 'none' : validNormalization(normChoices, a.normalization));
   /** The tested variable cannot be adjusted for. */
@@ -30,9 +35,16 @@
   const clamp = (text: string, min: number, max: number, fallback: number) => Math.min(max, Math.max(min, text.trim() === '' ? fallback : Number(text) || 0));
 
   const PREVALENCE_HELP = 'Skips taxa found in fewer samples. 10% is common; rare taxa add tests but little information.';
-  const distanceHelp = $derived(a.kind !== 'compare' ? '' : `${DISTANCE_HINTS[a.distanceMetric]} ${
-    normChoices.length > 1 ? '' : a.distanceMetric === 'aitchison' ? 'Includes its own normalization (CLR).'
-      : store.isRawCounts ? 'Samples are rarefied, so that sequencing depth does not decide what is present.' : 'Uses relative abundances.'}`);
+  const distanceHelp = $derived(a.kind !== 'compare' ? '' : a.distances.length > 1
+    ? `${a.distances.map(d => DISTANCE_HINTS[d]).join(' ')} Each distance is calculated separately. A block shows one of them; pick it under “Distance” in the parameters of the block.`
+    : `${DISTANCE_HINTS[a.distances[0]]} ${
+      normChoices.length > 1 ? '' : a.distances[0] === 'aitchison' ? 'Includes its own normalization (CLR).'
+        : store.isRawCounts ? 'Samples are rarefied, so that sequencing depth does not decide what is present.' : 'Uses relative abundances.'}`);
+  const DISTANCE_KEYS = Object.keys(DISTANCE_LABELS) as CompareAnalysis['distances'];
+  function setDistances(picked: string[]) {
+    const distances = DISTANCE_KEYS.filter(d => picked.includes(d));
+    if (distances.length > 0) set({ distances });
+  }
 </script>
 
 {#snippet prevalence(value: number)}
@@ -44,7 +56,7 @@
 
 <div class="settings">
   {#if a.kind === 'taxa'}
-    <SettingRow label="Variable to test" for="an-var-{a.id}" help="Numeric variables are tested for a trend, all others by comparing groups.">
+    <SettingRow label="Variable to test" for="an-var-{a.id}" help="Numeric variables are tested for a trend (Spearman correlation or regression), all others by comparing groups (Wilcoxon rank-sum for 2 groups, Kruskal-Wallis for more).">
       <SearchSelect id="an-var-{a.id}" value={a.variable} onChange={(v) => set({ variable: v || null })}
         options={store.metadataColumns} clearable placeholder="Pick a variable" />
     </SettingRow>
@@ -67,34 +79,25 @@
     </SettingRow>
   {/if}
 
+  <SettingRow label="Ranks" help={a.kind === 'taxa' ? 'Each rank is tested separately.' : 'Each rank is calculated separately. A block shows one of them; with several, pick it under “Rank level” in the parameters of the block.'}>
+    <TaxonMultiSelect noun="ranks" options={['', ...store.taxonomyRanks]} labels={{ '': 'OTU / ASV' }} selected={a.ranks}
+      onChange={setRanks} placeholder="Pick at least one rank" />
+  </SettingRow>
   {#if a.kind === 'taxa'}
-    <SettingRow label="Ranks" help="Each rank is tested separately.">
-      <TaxonMultiSelect noun="ranks" options={['', ...store.taxonomyRanks]} labels={{ '': 'OTU / ASV' }} selected={a.ranks}
-        onChange={(v) => set({ ranks: v })} placeholder="Pick at least one rank" />
-    </SettingRow>
-    <SettingRow label="Methods" help="With several methods, the table counts how many find each taxon significant.">
+    <SettingRow label="Methods" help="With several methods, the table counts how many find each taxon significant (consensus). CLR = centred log-ratio transformation. q-values are Benjamini-Hochberg FDR.">
       <TaxonMultiSelect noun="methods" options={DA_METHOD_KEYS} labels={Object.fromEntries(DA_METHOD_KEYS.map(m => [m, DA_METHODS[m].label]))}
         selected={a.methods} onChange={(v) => set({ methods: v as DAMethod[] })} placeholder="Pick at least one method" />
-    </SettingRow>
-  {:else}
-    <SettingRow label="Rank" for="an-rank-{a.id}">
-      <select id="an-rank-{a.id}" class="select-field" value={a.rankLevel ?? ''} onchange={(e) => set({ rankLevel: e.currentTarget.value || null })}>
-        <option value="">OTU / ASV (no aggregation)</option>
-        {#each store.taxonomyRanks as rank}<option value={rank}>{rank}</option>{/each}
-      </select>
     </SettingRow>
   {/if}
 
   {#if a.kind === 'compare'}
-    <SettingRow label="Distance" for="an-dist-{a.id}" help={distanceHelp}>
-      <select id="an-dist-{a.id}" class="select-field" value={a.distanceMetric} onchange={(e) => set({ distanceMetric: e.currentTarget.value as CompareAnalysis['distanceMetric'] })}>
-        {#each Object.entries(DISTANCE_LABELS) as [key, label]}<option value={key}>{label}</option>{/each}
-      </select>
+    <SettingRow label="Distances" help={distanceHelp}>
+      <TaxonMultiSelect noun="distances" options={DISTANCE_KEYS} labels={DISTANCE_LABELS} selected={a.distances} onChange={setDistances} placeholder="Pick at least one distance" />
     </SettingRow>
   {/if}
 
   {#if normChoices.length > 1}
-    <SettingRow label="Normalization" for="an-norm-{a.id}" help={a.kind === 'alpha' ? ALPHA_NORMALIZATION_EFFECTS[normValue] : undefined}>
+    <SettingRow label="Normalization" for="an-norm-{a.id}" help={a.kind === 'alpha' ? ALPHA_NORMALIZATION_EFFECTS[normValue] : a.kind === 'compare' && a.distances.length > 1 ? 'For Bray-Curtis. Jaccard always uses rarefied samples, Aitchison its own normalization (CLR).' : undefined}>
       <select id="an-norm-{a.id}" class="select-field" value={normValue} onchange={(e) => set({ normalization: e.currentTarget.value as NormalizationMethod })}>
         {#each normChoices as key}<option value={key}>{NORMALIZATION_LABELS[key]}</option>{/each}
       </select>
@@ -102,13 +105,13 @@
   {/if}
 
   {#if a.kind !== 'alpha'}
-    <SettingRow label="Adjust for" help="Accounts for other variables, e.g. age, BMI or batch. Numeric ones count as a steady trend. Samples without a value for them are left out.">
+    <SettingRow label="Adjust for" help="Covariates. Accounts for other variables, e.g. age, BMI or batch. Numeric ones count as a steady trend. Samples without a value for them are left out.">
       <TaxonMultiSelect noun="variables" options={store.metadataColumns.filter(c => c !== tested)} selected={a.covariates.filter(c => c !== tested)}
         onChange={(v) => set({ covariates: v })} placeholder="Nothing" />
     </SettingRow>
   {/if}
   {#if a.kind === 'compare' && a.covariates.length > 0}
-    <SettingRow label="Adjust the PCoA too" for="an-pcoa-{a.id}" help="Also removes the effect of these variables from the PCoA. Signals that overlap with them get weaker too. SIMPER and the distance heatmap are never adjusted.">
+    <SettingRow label="Adjust the PCoA too" for="an-pcoa-{a.id}" help="Partial dbRDA. Also removes the effect of these variables from the PCoA. Signals that overlap with them get weaker too. SIMPER and the distance heatmap are never adjusted.">
       <input id="an-pcoa-{a.id}" type="checkbox" checked={a.adjustPcoa} onchange={(e) => set({ adjustPcoa: e.currentTarget.checked })} />
     </SettingRow>
   {/if}
@@ -122,7 +125,7 @@
       </select>
     </SettingRow>
     {@render prevalence(a.minPrevalence)}
-    <SettingRow label="Samples to keep (%)" for="an-complete-{a.id}" help="For the independent variables, which only use samples without gaps. Variables that would cost too many samples are left out and listed.">
+    <SettingRow label="Samples to keep (%)" for="an-complete-{a.id}" help="For the independent variables (forward selection with dbRDA), which only use samples without gaps. Variables that would cost too many samples are left out and listed.">
       <input id="an-complete-{a.id}" type="number" min="10" max="100" class="select-field" value={a.minComplete}
         onchange={(e) => set({ minComplete: clamp(e.currentTarget.value, 10, 100, 70) })} />
     </SettingRow>

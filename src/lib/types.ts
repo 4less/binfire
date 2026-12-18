@@ -313,8 +313,10 @@ export interface CompareAnalysis extends AnalysisBase {
   kind: 'compare';
   /** Metadata columns to adjust for. */
   covariates: string[];
-  rankLevel: RankLevel;
-  distanceMetric: 'braycurtis' | 'jaccard' | 'aitchison';
+  /** Ranks that blocks can show; '' = OTU / ASV. Each block shows one. */
+  ranks: string[];
+  /** Distances that blocks can show. Each block shows one. */
+  distances: ('braycurtis' | 'jaccard' | 'aitchison')[];
   normalization: NormalizationMethod;
   /** Also remove the effect of the covariates from the PCoA. */
   adjustPcoa: boolean;
@@ -341,7 +343,8 @@ export interface TaxaAnalysis extends AnalysisBase {
 /** Diversity within samples, shown by Alpha Diversity blocks, which pick the metric. */
 export interface AlphaAnalysis extends AnalysisBase {
   kind: 'alpha';
-  rankLevel: RankLevel;
+  /** Ranks that blocks can show; '' = OTU / ASV. Each block shows one. */
+  ranks: string[];
   normalization: NormalizationMethod;
 }
 

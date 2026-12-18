@@ -407,7 +407,7 @@
   <div class="mt-auto px-5 space-y-1 pb-4 pt-4">
     <div class="text-[9px] uppercase tracking-widest text-on-surface-variant/40 mb-2">Best Practices</div>
     <div class="text-[10px] text-on-surface-variant leading-relaxed bg-surface-container p-3 italic border-l-2 border-tertiary">
-      Set up a comparison once under Analyses, and let several plots show it. They then always use the
+      Set up an analysis once under Analyses, and let several plots show it. They then always use the
       same samples, rank and adjustment.
     </div>
   </div>
@@ -522,7 +522,7 @@
         <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mt-4">
           {#each [
             { icon: 'add_box', color: 'text-primary', title: 'Modular Blocks', desc: 'Insert text, headings, and plots anywhere. Reorder freely to compose any report layout.' },
-            { icon: 'tune', color: 'text-tertiary', title: 'Per-Block Params', desc: 'Each plot has its own look and grouping. Plots that compare samples share their statistics as an analysis.' },
+            { icon: 'tune', color: 'text-tertiary', title: 'Per-Block Params', desc: 'Each plot has its own look and grouping. Plots with statistics share them as an analysis.' },
             { icon: 'filter_alt', color: 'text-secondary', title: 'Saved Filters', desc: 'Define named sample and taxon filters once, then apply them to any block on demand.' }
           ] as card}
             <div class="module-card">
