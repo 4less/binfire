@@ -9,10 +9,17 @@
 //!
 //! Abundance matrices are taxa-major, as in the app: `matrix[taxon * n_samples + sample]`.
 
+// Numerical code reads best with explicit indices.
+#![allow(clippy::needless_range_loop)]
+
 pub mod cor;
 pub mod describe;
 pub mod dist;
 pub mod distance;
+pub mod error;
+pub mod htest;
+pub mod linalg;
+pub mod multiple;
 pub mod par;
 pub mod pcoa;
 pub mod permanova;

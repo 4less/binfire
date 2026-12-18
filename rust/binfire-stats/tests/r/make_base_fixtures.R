@@ -70,3 +70,23 @@ for (name in names(datasets)) {
   k <- suppressWarnings(cor.test(x, y, method = "kendall", exact = FALSE))
   write_matrix(rbind(c(p$estimate, p$statistic, p$p.value), c(s$estimate, NA, s$p.value), c(k$estimate, k$statistic, k$p.value)), paste0("cor_", name, ".txt"))
 }
+
+# Linear algebra
+set.seed(11)
+for (case in list(list("tall", 12, 5), list("square", 7, 7), list("wide", 4, 9))) {
+  a <- matrix(rnorm(case[[2]] * case[[3]]), case[[2]], case[[3]])
+  write_matrix(a, paste0("la_", case[[1]], ".txt"))
+  write_matrix(matrix(svd(a)$d, nrow = 1), paste0("la_", case[[1]], "_svd.txt"))
+}
+x <- cbind(1, matrix(rnorm(40 * 4), 40, 4)); x <- cbind(x, x[, 2] - 2 * x[, 3])   # last column is dependent
+y <- rnorm(40)
+fit <- lm.fit(x, y)
+write_matrix(x, "la_design.txt"); write_matrix(matrix(y, nrow = 1), "la_y.txt")
+write_matrix(rbind(fit$coefficients), "la_coefficients.txt")
+write_matrix(rbind(fit$residuals), "la_residuals.txt")
+write_matrix(matrix(c(fit$rank, fit$qr$pivot), nrow = 1), "la_rank.txt")
+s <- crossprod(matrix(rnorm(60), 10, 6))
+write_matrix(s, "la_spd.txt"); write_matrix(t(chol(s)), "la_chol.txt"); write_matrix(solve(s), "la_inverse.txt")
+write_matrix(matrix(det(s)), "la_det.txt")
+e <- eigen(s + t(s) - 12 * diag(6), symmetric = TRUE)
+write_matrix(s + t(s) - 12 * diag(6), "la_sym.txt"); write_matrix(rbind(e$values), "la_eigenvalues.txt"); write_matrix(e$vectors, "la_eigenvectors.txt")

@@ -145,3 +145,51 @@ fn correlations_match_r() {
         }
     }
 }
+
+fn matrix(name: &str) -> binfire_stats::linalg::Matrix {
+    let rows = read(name);
+    binfire_stats::linalg::Matrix::from_rows(rows.len(), rows[0].len(), rows.concat())
+}
+
+fn all_close(actual: &[f64], expected: &[f64], tolerance: f64, what: &str) {
+    assert_eq!(actual.len(), expected.len(), "{what}");
+    for (k, (a, e)) in actual.iter().zip(expected).enumerate() {
+        if e.is_nan() {
+            assert!(a.is_nan(), "{what} [{k}]: {a} vs R NA");
+        } else {
+            assert!((a - e).abs() <= tolerance * e.abs().max(1.0), "{what} [{k}]: {a} vs R {e}");
+        }
+    }
+}
+
+#[test]
+fn linear_algebra_matches_r() {
+    use binfire_stats::linalg;
+    for case in ["tall", "square", "wide"] {
+        let s = linalg::svd(&matrix(&format!("la_{case}.txt")));
+        all_close(&s.values, &read(&format!("la_{case}_svd.txt"))[0], 1e-13, &format!("svd {case}"));
+    }
+    // Least squares with a dependent column, as lm.fit: same rank, same column left out, same coefficients.
+    let (x, y) = (matrix("la_design.txt"), read("la_y.txt").remove(0));
+    let d = linalg::qr(&x);
+    let rank = &read("la_rank.txt")[0];
+    assert_eq!(d.rank as f64, rank[0]);
+    assert_eq!(d.pivot.iter().map(|p| *p as f64 + 1.0).collect::<Vec<_>>(), rank[1..]);
+    all_close(&d.solve(&y), &read("la_coefficients.txt")[0], 1e-12, "coefficients");
+    all_close(&d.residuals(&y), &read("la_residuals.txt")[0], 1e-12, "residuals");
+
+    let s = matrix("la_spd.txt");
+    all_close(&linalg::cholesky(&s).unwrap().data, &matrix("la_chol.txt").data, 1e-12, "cholesky");
+    let f = linalg::lu(&s).unwrap();
+    all_close(&f.inverse().data, &matrix("la_inverse.txt").data, 1e-10, "inverse");
+    all_close(&[f.determinant()], &read("la_det.txt")[0], 1e-11, "determinant");
+
+    let e = linalg::eigen_symmetric(&matrix("la_sym.txt")).unwrap();
+    all_close(&e.values, &read("la_eigenvalues.txt")[0], 1e-12, "eigenvalues");
+    let theirs = matrix("la_eigenvectors.txt");
+    for k in 0..6 {
+        let (a, b) = (e.vectors.column(k), theirs.column(k));
+        let sign = if linalg::dot(&a, &b) < 0.0 { -1.0 } else { 1.0 };
+        all_close(&a.iter().map(|v| v * sign).collect::<Vec<_>>(), &b, 1e-11, &format!("eigenvector {k}"));
+    }
+}

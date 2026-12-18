@@ -126,9 +126,13 @@ Where R packages disagree with each other, the chosen reference is stated.
 | `rng`, `par` | done |
 | `special`, `dist` (10 distributions) | done, matches R to 11 digits or better |
 | `describe`, `cor` (Pearson, Spearman, Kendall) | done, matches R |
+| `linalg`: QR, Cholesky, LU, symmetric eigen (full and largest few), SVD | done, matches R |
+| `htest`: t-tests, Wilcoxon rank-sum and signed-rank, ANOVA, Welch ANOVA, Kruskal-Wallis, Friedman, Bartlett, Levene, Fligner-Killeen, chi-square, Fisher 2 x 2, McNemar; effect sizes | done, matches R |
+| `multiple`: Bonferroni, Holm, Hochberg, BH, BY | done, matches `p.adjust` |
+| Still open in layer 3: Tukey HSD, Dunn, pairwise tests, Fisher r x c, Shapiro-Wilk, Kolmogorov-Smirnov, intervals for rank tests and odds ratios | not started |
 | `transform`: relative, CLR | done, matches R |
 | `distance`: Bray-Curtis, Jaccard, Aitchison | done, matches `vegan` |
-| `ordination`: PCoA | done, matches `cmdscale` and `ape`; needs a faster eigen solver |
+| `ordination`: PCoA | done, matches `cmdscale` and `ape` |
 | `permanova`: one grouping variable | done, matches `adonis2` |
 | Everything else in section 3 | not started |
 

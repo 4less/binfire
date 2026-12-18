@@ -70,13 +70,13 @@ fn pcoa_matches_cmdscale_and_ape() {
     for case in CASES {
         for which in ["bray", "jaccard", "aitchison"] {
             let (dist, n) = distances(case, which);
-            let r = pcoa::pcoa(&dist, n, 3, 2);
+            let r = pcoa::pcoa(&dist, n, 3, 2).unwrap();
             let eigen = read(&format!("{case}_{which}_pcoa_eigen.txt"));
             let diff = worst(&r.eigenvalues, &eigen.values[0..3]);
-            assert!(diff < 1e-9, "{case} {which} eigenvalues: {diff:e}");
+            assert!(diff < 1e-12, "{case} {which} eigenvalues: {diff:e}");
             let relative: Vec<f64> = r.eigenvalues.iter().map(|e| e / r.trace).collect();
             let diff = worst(&relative, &eigen.values[3..6]);
-            assert!(diff < 1e-9, "{case} {which} relative eigenvalues: {diff:e}");
+            assert!(diff < 1e-12, "{case} {which} relative eigenvalues: {diff:e}");
 
             // An axis may point the other way; everything else must agree.
             let points = read(&format!("{case}_{which}_pcoa_points.txt"));
@@ -87,7 +87,7 @@ fn pcoa_matches_cmdscale_and_ape() {
                 let sign = if ours.iter().zip(&theirs).map(|(a, b)| a * b).sum::<f64>() < 0.0 { -1.0 } else { 1.0 };
                 let flipped: Vec<f64> = ours.iter().map(|v| v * sign).collect();
                 let diff = worst(&flipped, &theirs);
-                assert!(diff < 1e-6, "{case} {which} axis {axis}: {diff:e}");
+                assert!(diff < 1e-10, "{case} {which} axis {axis}: {diff:e}");
             }
         }
     }

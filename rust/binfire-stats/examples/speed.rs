@@ -14,7 +14,7 @@ fn main() {
         let dist = distance::matrix(Metric::BrayCurtis, &values, n, p, threads);
         let a = t.elapsed().as_secs_f64();
         let t = Instant::now();
-        let _ = pcoa::pcoa(&dist, n, 3, threads);
+        let _ = pcoa::pcoa(&dist, n, 3, threads).unwrap();
         let b = t.elapsed().as_secs_f64();
         let t = Instant::now();
         let r = permanova::test(&dist, n, &codes, 999, None, 1, threads);

@@ -42,12 +42,13 @@ pub unsafe extern "C" fn distance_rows(metric: u32, samples: *const f64, n: usiz
 }
 
 /// PCoA. Writes n * n_axes coordinates, then `eigen` = n_axes eigenvalues followed by the trace.
+/// Returns the number of axes, or 0 if it failed.
 ///
 /// # Safety
 /// `dist` must hold n * n numbers, `coordinates` n * n_axes and `eigen` n_axes + 1.
 #[no_mangle]
 pub unsafe extern "C" fn pcoa_axes(dist: *const f64, n: usize, n_axes: usize, coordinates: *mut f64, eigen: *mut f64) -> usize {
-    let r = pcoa::pcoa(from_raw_parts(dist, n * n), n, n_axes, 1);
+    let Ok(r) = pcoa::pcoa(from_raw_parts(dist, n * n), n, n_axes, 1) else { return 0 };
     from_raw_parts_mut(coordinates, n * r.n_axes).copy_from_slice(&r.coordinates);
     let out = from_raw_parts_mut(eigen, r.n_axes + 1);
     out[..r.n_axes].copy_from_slice(&r.eigenvalues);
