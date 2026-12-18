@@ -14,6 +14,7 @@
 
 pub mod alpha;
 pub mod association;
+pub mod cluster;
 pub mod cor;
 pub mod describe;
 pub mod design;

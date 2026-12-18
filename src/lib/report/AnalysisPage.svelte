@@ -16,12 +16,15 @@
   const KINDS = [
     { kind: 'compare', title: 'Beta diversity', blocks: 'Beta Diversity or Variable Screen', terms: 'Multivariate association analysis: which metadata variables explain differences in community composition. PCoA, PERMANOVA, PERMDISP, SIMPER and dbRDA.' },
     { kind: 'taxa', title: 'Differential abundance', blocks: 'Differential Abundance or Abundance Plot', terms: 'Each taxon is tested against one variable: Wilcoxon, Kruskal-Wallis, Spearman or regression, with FDR correction.' },
+    { kind: 'metadata', title: 'Metadata associations', blocks: 'Metadata Associations', terms: 'Which metadata variables are related to each other (collinearity): Spearman, Cramér\'s V, Kruskal-Wallis, with hierarchical clustering of the variables.' },
     { kind: 'alpha', title: 'Alpha diversity', blocks: 'Alpha Diversity', terms: 'Diversity within each sample: Shannon, Gini-Simpson, observed richness and Chao1.' }
   ] as const;
 
   const selected = $derived(store.getAnalysis(analysisView.selected) ?? store.analyses[0] ?? null);
   const blocks = $derived(selected ? store.analysisBlocks(selected.id) : []);
   const outdated = $derived(blocks.filter(b => store.blockIsDirty(b)));
+  /** Kinds whose statistics are run here and read by the blocks. */
+  const runs = $derived(selected?.kind === 'compare' || selected?.kind === 'metadata');
   const missing = $derived(selected ? store.analysisMissing(selected) : []);
   const task = $derived(store.tasks.find(t => t.analysisId === selected?.id) ?? null);
 
@@ -69,7 +72,7 @@
           </div>
           <div class="actions">
             <!-- One run button for every kind of analysis, always in the same place. -->
-            {#if a.kind === 'compare' && task}
+            {#if runs && task}
               <button type="button" class="link" onclick={() => store.stopAnalysis(a.id)}>Stop</button>
             {:else if a.kind === 'taxa' && store.analysisIsRunning(a.id)}
               <span class="small" data-testid="run-status">Running…</span>
@@ -96,13 +99,13 @@
           </div>
         </header>
 
-        {#if a.kind === 'compare' && task}
+        {#if runs && task}
           <p class="progress" data-testid="run-progress">
             <span class="material-symbols-outlined animate-spin" style="font-size:16px">progress_activity</span>
             Step {task.done + 1} of {task.total} · {task.label}
           </p>
-        {:else if a.kind === 'compare' && missing.length > 0}
-          <p class="used" data-testid="run-todo">Not calculated yet: {missing.length} of {store.analysisRequests(a).length} statistics ({blocks.length > 0 ? 'every block' : 'PCoA, PERMANOVA and Variable Screen'} at every rank and distance).</p>
+        {:else if runs && missing.length > 0}
+          <p class="used" data-testid="run-todo">Not calculated yet: {missing.length} of {store.analysisRequests(a).length} statistics {a.kind === 'metadata' ? '' : `(${blocks.length > 0 ? 'every block' : 'PCoA, PERMANOVA and Variable Screen'} at every rank and distance).`}</p>
         {/if}
         {#if store.runErrors[a.id]}<p class="used">Could not be calculated: {store.runErrors[a.id]}</p>{/if}
         <p class="used">

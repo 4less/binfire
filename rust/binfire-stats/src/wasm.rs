@@ -538,3 +538,65 @@ pub unsafe extern "C" fn envfit_variable(scores: *const f64, n: usize, k: usize,
     };
     finish(Ok(run()))
 }
+
+/// How strongly two variables are related, on the samples that have both values.
+/// Result: status (0 tested, 1 fewer than 5 samples, 2 a variable has one value there, 5 not testable);
+/// then samples, strength (0 to 1), p, test (0 chi-square, 1 Fisher's exact, 2 chi-square with permutations,
+/// 3 Wilcoxon, 4 Kruskal-Wallis, 5 Spearman), statistic.
+///
+/// # Safety
+/// `a` and `b` must hold n numbers each.
+#[no_mangle]
+pub unsafe extern "C" fn association_pair(a: *const f64, kind_a: f64, b: *const f64, kind_b: f64, n: usize, seed: u32) -> i32 {
+    use crate::association::{between, Kind, Options};
+    let (a, b) = (term(a, n, kind_a), term(b, n, kind_b));
+    let index = missing::complete_cases(&[&a, &b]);
+    let m = index.len();
+    finish(Ok(if m < 5 {
+        vec![1.0]
+    } else {
+        let (a, b) = (missing::subset(&a, &index), missing::subset(&b, &index));
+        if missing::distinct(&a) < 2 || missing::distinct(&b) < 2 {
+            vec![2.0]
+        } else {
+            match between(&a, &b, &Options { seed, ..Options::default() }) {
+                Ok(r) => {
+                    let test = match r.test {
+                        Kind::ChiSquare => 0.0,
+                        Kind::FisherExact => 1.0,
+                        Kind::ChiSquarePermutation => 2.0,
+                        Kind::Wilcoxon => 3.0,
+                        Kind::KruskalWallis => 4.0,
+                        Kind::Spearman => 5.0,
+                    };
+                    vec![0.0, m as f64, r.strength, r.p, test, r.statistic]
+                }
+                Err(_) => vec![5.0],
+            }
+        }
+    }))
+}
+
+/// Hierarchical clustering of an n x n distance matrix (`hclust`). linkage: 0 average, 1 complete, 2 single.
+/// Result: n − 1 merges of three numbers (the two parts in R's notation, the height), then the n
+/// observations in the order of the tree.
+///
+/// # Safety
+/// `dist` must hold n * n numbers.
+#[no_mangle]
+pub unsafe extern "C" fn hclust_tree(dist: *const f64, n: usize, linkage: u32) -> i32 {
+    use crate::cluster::{hclust, Linkage};
+    let linkage = match linkage {
+        1 => Linkage::Complete,
+        2 => Linkage::Single,
+        _ => Linkage::Average,
+    };
+    finish(hclust(from_raw_parts(dist, n * n), n, linkage).map_err(text).map(|h| {
+        let mut out = Vec::with_capacity(4 * n);
+        for (m, (a, b)) in h.merge.iter().enumerate() {
+            out.extend([*a as f64, *b as f64, h.height[m]]);
+        }
+        out.extend(h.order.iter().map(|i| *i as f64));
+        out
+    }))
+}

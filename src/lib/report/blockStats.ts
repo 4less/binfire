@@ -28,6 +28,9 @@ export function screenOptionsOf(input: BlockInput, isRawCounts: boolean): Screen
 export function blockStatRequests(input: BlockInput, isRawCounts: boolean): StatRequest[] {
   const p = input.params;
   const viewSpec = { sampleFilter: input.sampleFilter, taxonFilter: input.taxonFilter, rankLevel: p.rankLevel ?? null };
+  if (input.plotType === 'metadata-associations') {
+    return [{ type: 'associations', viewSpec: { sampleFilter: input.sampleFilter, taxonFilter: null, rankLevel: null }, variables: p.variables ?? [] }];
+  }
   if (input.plotType === 'variable-screen') return [{ type: 'screen', viewSpec, options: screenOptionsOf(input, isRawCounts) }];
   if (input.plotType !== 'beta-diversity') return [];
   const distanceMetric = p.distanceMetric ?? 'braycurtis';
@@ -49,4 +52,4 @@ export function blockStatRequests(input: BlockInput, isRawCounts: boolean): Stat
   return requests;
 }
 
-export const STAT_NAMES: Record<StatRequest['type'], string> = { ordination: 'PCoA', permanova: 'PERMANOVA', screen: 'Variable screen', dbrda: 'dbRDA', envfit: 'Variable fit (envfit)' };
+export const STAT_NAMES: Record<StatRequest['type'], string> = { ordination: 'PCoA', permanova: 'PERMANOVA', screen: 'Variable screen', dbrda: 'dbRDA', envfit: 'Variable fit (envfit)', associations: 'Metadata associations' };

@@ -18,7 +18,7 @@ import type { ScreenOptions } from './variableScreen.js';
 import { computeSampleFeatures, computeTaxonValues } from './sampleFeatures.js';
 import { deriveView, deriveSampleView, computeSampleQC, computeBarplotSeries, computeTaxaByAbundance, type BarplotOptions } from './computations.js';
 import {
-  computeAdjustedPCoA, computeAlphaDiversity, computeDbrda, computeDifferentialAbundance, computeDistanceMatrix, computeEnvfit, computeMetadataPermanova,
+  computeAdjustedPCoA, computeAlphaDiversity, computeAssociations, computeDbrda, computeDifferentialAbundance, computeDistanceMatrix, computeEnvfit, computeMetadataPermanova,
   computePCoA, computeSimper, computeVariableScreen, normalize
 } from './stats/methods.js';
 import { loadStats } from './stats/wasm.js';
@@ -43,6 +43,7 @@ type InMsg =
   | { type: 'distances'; id: number; viewSpec: ViewSpec; distanceMetric: BetaParams['distanceMetric']; normalization: BetaParams['normalization'] }
   | { type: 'pcoa'; id: number; viewSpec: ViewSpec; dist: DistanceMatrix; nAxes: number; covariates: string[] }
   | { type: 'permanova'; id: number; viewSpec: ViewSpec; dist: DistanceMatrix; covariates: string[] }
+  | { type: 'associations'; id: number; viewSpec: ViewSpec; variables: string[] }
   | { type: 'dbrda'; id: number; viewSpec: ViewSpec; dist: DistanceMatrix; nAxes: number; constraints: string[]; covariates: string[] }
   | { type: 'envfit'; id: number; viewSpec: ViewSpec; pcoa: PCoAResult }
   | { type: 'simper'; id: number; viewSpec: ViewSpec; betaParams: BetaParams; groupBy: string; groupA: string; groupB: string }
@@ -136,6 +137,11 @@ self.onmessage = async (e: MessageEvent<InMsg>) => {
       case 'permanova': {
         const { sampleData } = deriveSampleView(dataset, msg.viewSpec);
         post({ id: msg.id, result: await computeMetadataPermanova(msg.dist, sampleData, { covariates: msg.covariates }) });
+        return;
+      }
+      case 'associations': {
+        const { sampleData } = deriveSampleView(dataset, msg.viewSpec);
+        post({ id: msg.id, result: await computeAssociations(sampleData, msg.variables) });
         return;
       }
       case 'dbrda': {

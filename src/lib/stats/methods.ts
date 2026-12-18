@@ -7,7 +7,7 @@
  * are spread over the workers of `pool.ts`.
  */
 import type {
-  AlphaDiversityResult, AlphaParams, BetaParams, DAMethod, DAOptions, DbrdaResult, DifferentialAbundance, DistanceMatrix, EnvfitResult, EnvfitRow,
+  AlphaDiversityResult, AlphaParams, AssociationsResult, BetaParams, DAMethod, DAOptions, DbrdaResult, DifferentialAbundance, DistanceMatrix, EnvfitResult, EnvfitRow,
   MetadataAssociation, NormalizationMethod, PairwiseComparison, PCoAResult, PermanovaResult, PhyloseqData,
   SampleMetadata, SimperResult, SimperRow, TaxonDA
 } from '../types.js';
@@ -320,6 +320,63 @@ export async function computeEnvfit(pcoa: PCoAResult, sampleData: SampleMetadata
   rows.forEach((r, i) => { r.qValue = q[i]; });
   rows.sort((a, b) => b.r2 - a.r2);
   return { axes: k, permutations: PERMUTATIONS, rows, skipped };
+}
+
+// ─── Metadata variables against each other ────────────────────────────────────
+
+const ASSOCIATION_TESTS = ['Chi-square', "Fisher's exact", 'Chi-square (permutation)', 'Wilcoxon rank-sum', 'Kruskal-Wallis', 'Spearman'];
+/** Fewest samples with both values for a pair to be tested. */
+const MIN_PAIR = 5;
+
+/**
+ * Tests every pair of metadata variables on the samples that have both values, with a strength from
+ * 0 to 1 that is comparable between types, and clusters the variables by it (average linkage on
+ * 1 − strength, as `hclust`; a pair that could not be tested counts as unrelated).
+ */
+export async function computeAssociations(sampleData: SampleMetadata[], chosen: string[]): Promise<AssociationsResult> {
+  const n = sampleData.length;
+  const all: string[] = [];
+  const seen = new Set<string>();
+  for (const rec of sampleData) for (const key of Object.keys(rec ?? {})) if (key !== 'sample_id' && !seen.has(key)) { seen.add(key); all.push(key); }
+  const wanted = chosen.length > 0 ? chosen.filter(c => seen.has(c)) : all;
+
+  const variables: string[] = [], columns: Encoded[] = [];
+  const skipped: AssociationsResult['skipped'] = [];
+  for (const variable of wanted) {
+    const v = encode(sampleData.map(r => r?.[variable]));
+    const present = Array.from(v.data).filter(x => !Number.isNaN(x));
+    const distinct = new Set(present).size;
+    const reason = present.length < MIN_PAIR ? `fewer than ${MIN_PAIR} samples with a value` : distinct < 2 ? 'only one distinct value'
+      : v.kind === 1 && distinct >= present.length ? 'every sample has a unique value' : null;
+    if (reason) skipped.push({ variable, reason });
+    else { variables.push(variable); columns.push(v); }
+  }
+  const k = variables.length;
+  const index: [number, number][] = [];
+  for (let a = 0; a < k; a++) for (let b = a + 1; b < k; b++) index.push([a, b]);
+  const outs = await Promise.all(index.map(([a, b], i) => pool().run({
+    method: 'association_pair', args: [{ put: columns[a].data }, columns[a].kind, { put: columns[b].data }, columns[b].kind, n, SEED + i]
+  })));
+
+  const pairs: AssociationsResult['pairs'] = [];
+  const dist = new Float64Array(k * k).fill(1);
+  for (let a = 0; a < k; a++) dist[a * k + a] = 0;
+  outs.forEach((out, i) => {
+    if (out[0] !== 0) return;
+    const [a, b] = index[i];
+    pairs.push({ a, b, n: out[1], strength: out[2], pValue: out[3], qValue: 1, test: ASSOCIATION_TESTS[out[4]] });
+    dist[a * k + b] = dist[b * k + a] = 1 - out[2];
+  });
+  const q = withStats(call => fdr(call, pairs.map(p => p.pValue)));
+  pairs.forEach((p, i) => { p.qValue = q[i]; });
+
+  let merge: AssociationsResult['merge'] = [], order = variables.map((_, i) => i);
+  if (k >= 2) {
+    const tree = withStats(call => call.run('hclust_tree', call.put(dist), k, 0));
+    merge = Array.from({ length: k - 1 }, (_, m) => [tree[3 * m], tree[3 * m + 1], tree[3 * m + 2]]);
+    order = Array.from(tree.subarray(3 * (k - 1)));
+  }
+  return { variables, kinds: columns.map(c => (c.kind === 0 ? 'numeric' : 'categorical')), pairs, merge, order, skipped };
 }
 
 // ─── Variable screen ──────────────────────────────────────────────────────────

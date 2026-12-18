@@ -72,6 +72,7 @@ function defaultPlotParams(plotType: PlotType): PlotParams {
     case 'differential-abundance':
       return { topN: 20 };
     case 'variable-screen':
+    case 'metadata-associations':
       return {};
     case 'custom':
       return { ...base, geom: 'point', aes: { x: null, y: null, color: null, fill: null, shape: null, size: null, group: null }, yTrans: 'linear', legendPos: 'bottom' };
@@ -206,29 +207,30 @@ export class AppStore {
 
   isAutoApply(block: PlotBlock): boolean {
     // Blocks of a beta diversity analysis only draw what the analysis calculated, so there is nothing to hold back.
-    return block.autoApply !== false || this.getAnalysis(block.params.analysis)?.kind === 'compare';
+    const kind = this.getAnalysis(block.params.analysis)?.kind;
+    return block.autoApply !== false || kind === 'compare' || kind === 'metadata';
   }
 
   // ─── Beta diversity: statistics are run by the analysis, blocks only show them ──
 
   /** Every statistic the blocks of an analysis can show: each block at every rank and distance. */
   analysisRequests(a: Analysis): { request: StatRequest; label: string }[] {
-    if (a.kind !== 'compare' || !this.phyloseqData) return [];
+    if ((a.kind !== 'compare' && a.kind !== 'metadata') || !this.phyloseqData) return [];
     const found = new Map<string, { request: StatRequest; label: string }>();
     const shown = this.analysisBlocks(a.id);
     // Not shown anywhere yet: what a Beta Diversity block and a Variable Screen block would need,
     // so that the analysis can be run first and the blocks added afterwards.
     const standIn = (plotType: PlotType, betaView?: BetaView): PlotBlock => (
       { id: '', kind: 'plot', order: 0, plotType, params: { ...defaultPlotParams(plotType), analysis: a.id, ...(betaView ? { betaView } : {}) } });
-    const blocks = shown.length > 0 ? shown
+    const blocks = shown.length > 0 ? shown : a.kind === 'metadata' ? [standIn('metadata-associations')]
       : [standIn('beta-diversity'), standIn('variable-screen'), standIn('beta-diversity', 'envfit'), standIn('beta-diversity', 'dbrda')];
     for (const block of blocks) {
       for (const rankLevel of a.ranks) {
-        for (const distanceMetric of a.distances) {
+        for (const distanceMetric of a.kind === 'compare' ? a.distances : (['braycurtis'] as const)) {
           const input = JSON.parse(this.blockInputKey({ ...block, params: { ...block.params, rankLevel, distanceMetric } })) as BlockInput;
           for (const request of blockStatRequests(input, this.isRawCounts)) {
             const adjusted = request.type === 'ordination' && request.params.covariates?.length ? ' (adjusted)' : '';
-            found.set(statKey(request), { request, label: `${STAT_NAMES[request.type]}${adjusted} · ${rankLevel || 'OTU / ASV'} · ${DISTANCE_LABELS[distanceMetric]}` });
+            found.set(statKey(request), { request, label: a.kind === 'metadata' ? STAT_NAMES[request.type] : `${STAT_NAMES[request.type]}${adjusted} · ${rankLevel || 'OTU / ASV'} · ${DISTANCE_LABELS[distanceMetric]}` });
           }
         }
       }
@@ -692,6 +694,7 @@ export class AppStore {
   describeAnalysis(a: Analysis): string {
     const sampleFilter = this.getSampleFilter(a.sampleFilter), taxonFilter = this.getTaxonFilter(a.taxonFilter);
     if (a.kind === 'taxa') return describeTaxaAnalysis(a, sampleFilter, taxonFilter);
+    if (a.kind === 'metadata') return [sampleFilter?.name ?? 'All samples', a.variables.length > 0 ? `${a.variables.length} variables` : 'all variables'].join(' · ');
     const shown = { ...a, rankLevel: a.ranks.map(r => r || 'OTU / ASV').join(', ') };
     return a.kind === 'alpha' ? describeAlpha(shown, sampleFilter, taxonFilter, this.isRawCounts) : describeSettings(shown, sampleFilter, taxonFilter);
   }

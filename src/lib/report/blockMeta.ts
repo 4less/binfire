@@ -26,6 +26,8 @@ export interface PlotTypeMeta {
   facet?: boolean;
   /** Screens all metadata variables at once; tables only. */
   screen?: boolean;
+  /** Metadata variables against each other. */
+  assoc?: boolean;
   /** Data Table: a sortable/filterable table over the dataset's per-sample feature columns. */
   dataTable?: boolean;
 }
@@ -86,6 +88,13 @@ export const PLOT_TYPES: PlotTypeMeta[] = [
     icon: 'checklist',
     desc: 'Which metadata variables relate to composition: variance explained, independent variables, and number of associated taxa.',
     rank: true, groupBy: false, metrics: false, distance: false, topN: false, focus: false, screen: true
+  },
+  {
+    type: 'metadata-associations',
+    label: 'Metadata Associations',
+    icon: 'hub',
+    desc: 'Which metadata variables are related to each other: every pair tested, shown as a clustered heatmap with groups of redundant variables.',
+    rank: false, groupBy: false, metrics: false, distance: false, topN: false, focus: false, assoc: true
   },
   {
     type: 'custom',

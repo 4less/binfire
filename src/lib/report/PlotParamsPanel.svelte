@@ -109,7 +109,7 @@
   /** Holds this block's statistics settings. */
   const kind = $derived(ANALYSIS_KIND[block.plotType]);
   const analysis = $derived(kind ? store.getAnalysis(p.analysis) : null);
-  const HOLDS = { compare: 'rank, distance and adjustment', taxa: 'tested variable, ranks, methods and adjustment', alpha: 'rank and normalization' };
+  const HOLDS = { metadata: 'and variables', compare: 'rank, distance and adjustment', taxa: 'tested variable, ranks, methods and adjustment', alpha: 'rank and normalization' };
 
   function pickAnalysis(select: HTMLSelectElement) {
     const id = select.value;
@@ -137,7 +137,7 @@
   type Tab = 'data' | 'text' | 'legend' | 'filters';
   let tab = $state<Tab>('data');
   /** Appearance tabs only make sense for blocks that draw charts. */
-  const hasLookTabs = $derived(!meta.da && !meta.dataTable && !meta.screen && !(meta.distance && (betaView === 'drivers' || betaView === 'simper')));
+  const hasLookTabs = $derived(!meta.da && !meta.dataTable && !meta.screen && !meta.assoc && !(meta.distance && (betaView === 'drivers' || betaView === 'simper')));
   // A tab can disappear (e.g. switching a beta block to the table view): fall back to Data.
   $effect(() => { if (!hasLookTabs && (tab === 'text' || tab === 'legend')) tab = 'data'; });
   const tabs = $derived<{ key: Tab; label: string; icon: string; count?: number }[]>([
@@ -216,7 +216,7 @@
             bg-surface-container-low rounded-lg border border-outline-variant/20">
 
   <!-- Apply mode for this block (DA module is run-on-submit; no live apply) -->
-  {#if !meta.da && analysis?.kind !== 'compare'}
+  {#if !meta.da && analysis?.kind !== 'compare' && analysis?.kind !== 'metadata'}
   <div class="apply-row sm:col-span-2 flex items-center justify-between pb-3 border-b border-outline-variant/20">
     <label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant" for="auto-{block.id}">
       <input id="auto-{block.id}" type="checkbox"
@@ -503,6 +503,14 @@
         onchange={(e) => set({ distanceMetric: e.currentTarget.value as (typeof analysis.distances)[number] })}>
         {#each analysis.distances as d}<option value={d}>{DISTANCE_LABELS[d]}</option>{/each}
       </select>
+    </div>
+  {/if}
+
+  {#if meta.assoc}
+    <div class="field">
+      <div class="name"><label for="cutoff-{block.id}">Group cut-off</label><HelpTip about="Group cut-off" text="Variables related at least this strongly (0 to 1) are listed and framed as one group. 0.7 to 0.8 is common for spotting redundant variables. This only changes what is marked, not the statistics." /></div>
+      <input id="cutoff-{block.id}" type="number" min="0.05" max="1" step="0.05" class="select-field" value={p.cutoff ?? 0.7}
+        onchange={(e) => set({ cutoff: Math.min(1, Math.max(0.05, Number(e.currentTarget.value) || 0.7)) })} />
     </div>
   {/if}
 

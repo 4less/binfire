@@ -3,12 +3,12 @@
  * that changes a number belongs here; a block keeps only what changes its look.
  * Blocks that use the same analysis therefore always show the same statistics.
  */
-import type { Analysis, AlphaAnalysis, CompareAnalysis, TaxaAnalysis, DAMethod, PlotBlock, PlotParams, PlotType, ReportBlock, SavedFilter } from './types.js';
+import type { Analysis, AlphaAnalysis, CompareAnalysis, MetadataAnalysis, TaxaAnalysis, DAMethod, PlotBlock, PlotParams, PlotType, ReportBlock, SavedFilter } from './types.js';
 import { alphaNormalizations, distanceNormalizations, validNormalization } from './computations.js';
 import { blockMethods, DEFAULT_DA_METHODS } from './report/daMethods.js';
 
 /** New values for some settings of an analysis of any kind. */
-export type AnalysisChanges = Partial<Omit<CompareAnalysis, 'id' | 'kind'>> & Partial<Omit<TaxaAnalysis, 'id' | 'kind'>>;
+export type AnalysisChanges = Partial<Omit<CompareAnalysis, 'id' | 'kind'>> & Partial<Omit<TaxaAnalysis, 'id' | 'kind'>> & Partial<Omit<MetadataAnalysis, 'id' | 'kind'>>;
 
 /** Plot types that show an analysis, and which kind. */
 export const ANALYSIS_KIND: Partial<Record<PlotType, Analysis['kind']>> = {
@@ -16,14 +16,16 @@ export const ANALYSIS_KIND: Partial<Record<PlotType, Analysis['kind']>> = {
   'variable-screen': 'compare',
   'differential-abundance': 'taxa',
   'abundance-plot': 'taxa',
-  'alpha-diversity': 'alpha'
+  'alpha-diversity': 'alpha',
+  'metadata-associations': 'metadata'
 };
 
 /** An abundance plot also works without a test. */
 export const needsAnalysis = (plotType: PlotType) => ANALYSIS_KIND[plotType] !== undefined && plotType !== 'abundance-plot';
 
-export function newAnalysis(kind: Analysis['kind']): Omit<CompareAnalysis, 'id'> | Omit<TaxaAnalysis, 'id'> | Omit<AlphaAnalysis, 'id'> {
+export function newAnalysis(kind: Analysis['kind']): Omit<CompareAnalysis, 'id'> | Omit<TaxaAnalysis, 'id'> | Omit<AlphaAnalysis, 'id'> | Omit<MetadataAnalysis, 'id'> {
   const base = { name: '', sampleFilter: null, taxonFilter: null };
+  if (kind === 'metadata') return { kind, ...base, ranks: [''], variables: [] };
   if (kind === 'alpha') return { kind, ...base, ranks: [''], normalization: 'rarefaction' };
   return kind === 'taxa'
     ? { kind, ...base, covariates: [], minPrevalence: 10, variable: null, ranks: [], methods: [...DEFAULT_DA_METHODS] }
@@ -36,6 +38,7 @@ export function analysisParams(a: Analysis, plotType: PlotType, own: Pick<PlotPa
   const { sampleFilter, taxonFilter } = a;
   // The block shows one of the analysis' ranks.
   const rankLevel = (a.ranks.includes(rank ?? '') ? rank : a.ranks[0]) || null;
+  if (a.kind === 'metadata') return { sampleFilter, taxonFilter: null, rankLevel: null, variables: a.variables };
   if (a.kind === 'alpha') return { sampleFilter, taxonFilter, rankLevel, normalization: a.normalization };
   const { covariates, minPrevalence } = a;
   if (plotType === 'abundance-plot' && a.kind === 'taxa') {

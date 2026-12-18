@@ -28,7 +28,7 @@
   const normChoices = $derived(
     a.kind === 'compare' ? distanceNormalizations(a.distances.includes('braycurtis') ? 'braycurtis' : a.distances[0], store.isRawCounts) : a.kind === 'alpha' ? alphaNormalizations(store.isRawCounts) : []
   );
-  const normValue = $derived(a.kind === 'taxa' ? 'none' : validNormalization(normChoices, a.normalization));
+  const normValue = $derived(a.kind === 'taxa' || a.kind === 'metadata' ? 'none' : validNormalization(normChoices, a.normalization));
   /** The tested variable cannot be adjusted for. */
   const tested = $derived(a.kind === 'taxa' ? a.variable : null);
   const screened = $derived(store.analysisBlocks(a.id).some(b => b.plotType === 'variable-screen'));
@@ -70,7 +70,7 @@
     <button type="button" class="link" onclick={onOpenFilters}>Edit filters</button>
   </SettingRow>
 
-  {#if store.taxonFilters.length > 0}
+  {#if store.taxonFilters.length > 0 && a.kind !== 'metadata'}
     <SettingRow label="Taxa" for="an-tf-{a.id}">
       <select id="an-tf-{a.id}" class="select-field" value={a.taxonFilter ?? ''} onchange={(e) => set({ taxonFilter: e.currentTarget.value || null })}>
         <option value="">All taxa</option>
@@ -79,10 +79,16 @@
     </SettingRow>
   {/if}
 
+  {#if a.kind === 'metadata'}
+    <SettingRow label="Variables" help="The metadata variables to compare with each other. Leave empty to compare all of them. Variables with a single value, and categories where every sample has its own value, are left out.">
+      <TaxonMultiSelect noun="variables" options={store.metadataColumns} selected={a.variables} onChange={(v) => set({ variables: v })} placeholder="All variables" />
+    </SettingRow>
+  {:else}
   <SettingRow label="Ranks" help={a.kind === 'taxa' ? 'Each rank is tested separately.' : 'Each rank is calculated separately. A block shows one of them; with several, pick it under “Rank level” in the parameters of the block.'}>
     <TaxonMultiSelect noun="ranks" options={['', ...store.taxonomyRanks]} labels={{ '': 'OTU / ASV' }} selected={a.ranks}
       onChange={setRanks} placeholder="Pick at least one rank" />
   </SettingRow>
+  {/if}
   {#if a.kind === 'taxa'}
     <SettingRow label="Methods" help="With several methods, the table counts how many find each taxon significant (consensus). CLR = centred log-ratio transformation. q-values are Benjamini-Hochberg FDR.">
       <TaxonMultiSelect noun="methods" options={DA_METHOD_KEYS} labels={Object.fromEntries(DA_METHOD_KEYS.map(m => [m, DA_METHODS[m].label]))}
@@ -104,7 +110,7 @@
     </SettingRow>
   {/if}
 
-  {#if a.kind !== 'alpha'}
+  {#if a.kind !== 'alpha' && a.kind !== 'metadata'}
     <SettingRow label="Adjust for" help="Covariates. Accounts for other variables, e.g. age, BMI or batch. Numeric ones count as a steady trend. Samples without a value for them are left out.">
       <TaxonMultiSelect noun="variables" options={store.metadataColumns.filter(c => c !== tested)} selected={a.covariates.filter(c => c !== tested)}
         onChange={(v) => set({ covariates: v })} placeholder="Nothing" />

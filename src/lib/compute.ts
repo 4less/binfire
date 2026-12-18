@@ -4,7 +4,7 @@
  * The dataset is sent to the workers once per upload and cached there, so each
  * beta request only ships the (small) spec and gets typed-array results back.
  */
-import type { AlphaDiversityResult, AlphaParams, SampleQCMetrics, TaxonScale, DAOptions, SampleMetadata, PhyloseqData, BetaParams, SavedFilter, RankLevel, DistanceMatrix, PCoAResult, DifferentialAbundance, PermanovaResult, SimperResult, DbrdaResult, EnvfitResult } from './types.js';
+import type { AlphaDiversityResult, AlphaParams, SampleQCMetrics, TaxonScale, DAOptions, SampleMetadata, PhyloseqData, BetaParams, SavedFilter, RankLevel, DistanceMatrix, PCoAResult, DifferentialAbundance, PermanovaResult, SimperResult, DbrdaResult, EnvfitResult, AssociationsResult } from './types.js';
 import { type BarplotResult, type BarplotOptions } from './computations.js';
 import type { SampleFeatures, TaxonValues } from './sampleFeatures.js';
 import type { ScreenOptions, VariableScreenResult } from './variableScreen.js';
@@ -43,6 +43,7 @@ export type StatRequest =
   | { type: 'ordination'; viewSpec: ViewSpec; params: DistanceParams & { nAxes: number; covariates?: string[] } }
   | { type: 'permanova'; viewSpec: ViewSpec; params: DistanceParams & { covariates?: string[] } }
   | { type: 'screen'; viewSpec: ViewSpec; options: ScreenOptions }
+  | { type: 'associations'; viewSpec: ViewSpec; variables: string[] }
   | { type: 'dbrda'; viewSpec: ViewSpec; params: DbrdaParams }
   | { type: 'envfit'; viewSpec: ViewSpec; params: DistanceParams & { nAxes: number; covariates?: string[] } };
 
@@ -74,6 +75,7 @@ function ordinationRequest(viewSpec: ViewSpec, p: DistanceParams & { nAxes: numb
 /** Identifies the result of a statistic in the cache. */
 export function statKey(r: StatRequest): string {
   return JSON.stringify(r.type === 'screen' ? ['screen', r.viewSpec, r.options]
+    : r.type === 'associations' ? ['associations', r.viewSpec, r.variables]
     : r.type === 'permanova' ? permanovaRequest(r.viewSpec, r.params)
     : r.type === 'dbrda' ? dbrdaRequest(r.viewSpec, r.params)
     : r.type === 'envfit' ? ['envfit', ...ordinationRequest(r.viewSpec, r.params).slice(1)]
@@ -107,6 +109,7 @@ class ComputeService {
   run(r: StatRequest, analysisId: string, onProgress: (progress: string) => void): Promise<unknown> {
     const owner = `${analysisId}:${statKey(r)}`;
     if (r.type === 'screen') return this.screen(r.viewSpec, r.options, owner, onProgress);
+    if (r.type === 'associations') return this.associations(r.viewSpec, r.variables, owner);
     if (r.type === 'dbrda') return this.dbrda(r.viewSpec, r.params, owner);
     if (r.type === 'envfit') return this.envfit(r.viewSpec, r.params, owner);
     return r.type === 'permanova' ? this.permanova(r.viewSpec, r.params, owner) : this.ordination(r.viewSpec, r.params, owner);
@@ -412,6 +415,11 @@ class ComputeService {
       const values = dist.n <= HEATMAP_MAX_SAMPLES ? dist.values.slice() : new Float64Array(0);
       return { distanceMatrix: { ...dist, values }, pcoaResult };
     });
+  }
+
+  /** Every pair of metadata variables tested against each other, and the variables clustered. */
+  associations(viewSpec: ViewSpec, variables: string[], owner?: string): Promise<AssociationsResult | null> {
+    return this.cached(owner, 'associations', ['associations', viewSpec, variables], () => this.ask('slow', { type: 'associations', viewSpec, variables }));
   }
 
   /** Ordination constrained by metadata variables, with its tests. Resolves null if < 3 samples. */

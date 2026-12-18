@@ -402,7 +402,29 @@ export interface AlphaAnalysis extends AnalysisBase {
 }
 
 /** Statistics settings that blocks refer to by id (see analyses.ts). */
-export type Analysis = CompareAnalysis | TaxaAnalysis | AlphaAnalysis;
+/** How metadata variables relate to each other, shown by Metadata Associations blocks. */
+export interface MetadataAnalysis extends AnalysisBase {
+  kind: 'metadata';
+  /** Unused: metadata has no ranks. Kept so that every analysis has the field. */
+  ranks: string[];
+  /** Variables to compare; empty = all. */
+  variables: string[];
+}
+
+export type Analysis = CompareAnalysis | TaxaAnalysis | AlphaAnalysis | MetadataAnalysis;
+
+/** Every pair of metadata variables tested against each other, and the variables clustered by it. */
+export interface AssociationsResult {
+  variables: string[];
+  kinds: ('numeric' | 'categorical')[];
+  /** Tested pairs; `a` < `b` are positions in `variables`. */
+  pairs: { a: number; b: number; n: number; strength: number; pValue: number; qValue: number; test: string }[];
+  /** Average-linkage clustering on 1 − strength, as `hclust` gives it: two parts (negative = −(variable + 1), positive = number of an earlier merge) and the height. */
+  merge: [number, number, number][];
+  /** The variables in the order of the tree. */
+  order: number[];
+  skipped: { variable: string; reason: string }[];
+}
 
 export type BlockKind = 'text' | 'plot' | 'table';
 
@@ -416,6 +438,7 @@ export type PlotType =
   | 'abundance-plot'
   | 'differential-abundance'
   | 'variable-screen'
+  | 'metadata-associations'
   | 'custom'
   | 'data-table';
 
@@ -534,6 +557,10 @@ export interface PlotParams {
   nAxes?: number;
   /** Beta only: which sub-plot to show (default 'all' = every view stacked). */
   betaView?: BetaView;
+  /** Metadata associations: from the analysis, the variables compared (empty = all). */
+  variables?: string[];
+  /** Metadata associations: variables at least this strongly related (0 to 1) form a group. */
+  cutoff?: number;
   /** Beta diversity: variables whose fit (envfit) is drawn onto the PCoA as arrows and centroids. */
   fitShow?: string[];
   /** From the analysis: variables the dbRDA is constrained by. */

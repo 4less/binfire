@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { PlotBlock, AlphaParams, AlphaDiversityResult, BetaParams, SampleQCMetrics, SampleView, PermanovaResult, EnvfitResult } from '$lib/types.js';
+  import type { PlotBlock, AlphaParams, AlphaDiversityResult, BetaParams, SampleQCMetrics, SampleView, PermanovaResult, EnvfitResult, AssociationsResult } from '$lib/types.js';
   import type { AppStore, BlockInput } from '$lib/store.svelte.js';
   import { deriveSampleView, alphaNormalizations, distanceNormalizations, validNormalization, type BarplotOptions, type BarplotResult } from '$lib/computations.js';
   import { compute, STOPPED, type DbrdaOrdination, type OrdinationResult, type StatRequest, type ViewSpec } from '$lib/compute.js';
@@ -16,6 +16,7 @@
   import ObservedTaxaPlot from './ObservedTaxaPlot.svelte';
   import AlphaDiversity from '$lib/plots/AlphaDiversity.svelte';
   import BetaDiversity from '$lib/plots/BetaDiversity.svelte';
+  import MetadataAssociations from '$lib/plots/MetadataAssociations.svelte';
   import AbundancePlot from '$lib/plots/AbundancePlot.svelte';
   import TaxonomicBarplot from './TaxonomicBarplot.svelte';
   import DifferentialAbundanceModule from './DifferentialAbundanceModule.svelte';
@@ -149,6 +150,7 @@
     features?: SampleFeatures;
     taxa?: TaxonValues[];
     screen?: { result: VariableScreenResult | null; options: ScreenOptions };
+    associations?: AssociationsResult | null;
   }
   let loaded = $state.raw<Loaded | null>(null);
   let loading = $state(false);
@@ -170,6 +172,7 @@
         ...(betaParams.adjustPcoa ? { covariates: betaParams.covariates } : {})
       });
       case 'variable-screen': return screenKey;
+      case 'metadata-associations': return JSON.stringify(params.variables ?? []);
       case 'abundance-plot': return JSON.stringify({ taxa: params.taxon ? [params.taxon] : [] });
       case 'custom': {
         const mapped = GEOM_AES[customSpec.geom].map(a => taxonOf(customSpec[a])).filter(t => t !== null);
@@ -187,6 +190,7 @@
       case 'observed-taxa': return { qc: await compute.qc(spec, id) };
       case 'alpha-diversity': return { alpha: await compute.alpha(spec, request, id) };
       case 'beta-diversity': return { ordination: request && await compute.ordination(spec, request, id) };
+      case 'metadata-associations': return { associations: await compute.associations({ ...spec, taxonFilter: null, rankLevel: null }, request, id) };
       case 'variable-screen': return { screen: { result: await compute.screen(spec, request, id, p => { progress = p; }), options: request } };
       case 'abundance-plot': return { taxa: await compute.taxa(spec, request.taxa, 'raw', id) };
       case 'data-table': return { features: await compute.features(spec, id) };
@@ -203,7 +207,7 @@
   }
 
   /** Statistics of a beta diversity analysis are calculated there; this block only reads them. */
-  const statRequests = $derived(store.getAnalysis(block.params.analysis)?.kind === 'compare' ? blockStatRequests(input, isRawCounts) : null);
+  const statRequests = $derived(['compare', 'metadata'].includes(store.getAnalysis(block.params.analysis)?.kind ?? '') ? blockStatRequests(input, isRawCounts) : null);
   const notRun = $derived.by(() => {
     void store.statsVersion;
     return !!statRequests && !statRequests.every(r => compute.has(r));
@@ -346,7 +350,7 @@
 
   /** The analysis this block shows, and what its results on screen were computed with. */
   const analysis = $derived(ANALYSIS_KIND[block.plotType] ? store.getAnalysis(block.params.analysis) : null);
-  const analysisText = $derived(analysis?.kind === 'taxa' ? store.describeAnalysis(analysis)
+  const analysisText = $derived(analysis?.kind === 'taxa' || analysis?.kind === 'metadata' ? store.describeAnalysis(analysis)
     : analysis?.kind === 'alpha' ? describeAlpha(params, input.sampleFilter, input.taxonFilter, isRawCounts)
     : describeSettings(params, input.sampleFilter, input.taxonFilter));
 
@@ -520,6 +524,8 @@
           {:else if block.plotType === 'custom' && loaded.features}
             <CustomPlot data={loaded.view} features={loaded.features} spec={customSpec} taxa={loaded.taxa} taxonScale={params.taxonScale ?? 'relative'}
               excludeAbsent={params.excludeAbsent ?? false} combine={params.combine} />
+          {:else if block.plotType === 'metadata-associations' && loaded.associations}
+            <MetadataAssociations result={loaded.associations} cutoff={params.cutoff ?? 0.7} />
           {:else if block.plotType === 'alpha-diversity' && loaded.alpha}
             <AlphaDiversity results={loaded.alpha} params={alphaParams} phyloseqData={loaded.view} {facetBy} {freeY} />
           {:else if block.plotType === 'beta-diversity' && (loaded.ordination || betaView === 'drivers' || betaView === 'simper' || betaView === 'dbrda' || betaView === 'envfit')}
