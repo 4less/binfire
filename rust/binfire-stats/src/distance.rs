@@ -10,6 +10,14 @@ pub enum Metric {
     Jaccard,
     /// Euclidean distance; on CLR values this is the Aitchison distance
     Euclidean,
+    /// Sum of absolute differences
+    Manhattan,
+    /// Canberra distance as in vegan: mean of |a - b| / (a + b) over the taxa present in either sample
+    Canberra,
+    /// Sørensen (Dice) dissimilarity: Bray-Curtis on presence / absence
+    Sorensen,
+    /// Jensen-Shannon divergence between the two compositions (natural logarithm; its square root is a metric)
+    JensenShannon,
 }
 
 impl Metric {
@@ -17,6 +25,10 @@ impl Metric {
         match code {
             1 => Metric::Jaccard,
             2 => Metric::Euclidean,
+            3 => Metric::Manhattan,
+            4 => Metric::Canberra,
+            5 => Metric::Sorensen,
+            6 => Metric::JensenShannon,
             _ => Metric::BrayCurtis,
         }
     }
@@ -48,6 +60,51 @@ pub fn pair(metric: Metric, a: &[f64], b: &[f64]) -> f64 {
                 sum += d * d;
             }
             sum.sqrt()
+        }
+        Metric::Manhattan => {
+            let mut sum = 0.0;
+            for i in 0..a.len() {
+                sum += (a[i] - b[i]).abs();
+            }
+            sum
+        }
+        Metric::Canberra => {
+            let (mut sum, mut present) = (0.0, 0u32);
+            for i in 0..a.len() {
+                let denominator = a[i] + b[i];
+                if denominator > 0.0 {
+                    sum += (a[i] - b[i]).abs() / denominator;
+                    present += 1;
+                }
+            }
+            if present == 0 { 0.0 } else { sum / present as f64 }
+        }
+        Metric::Sorensen => {
+            let (mut both, mut sum) = (0u32, 0u32);
+            for i in 0..a.len() {
+                let (x, y) = (a[i] > 0.0, b[i] > 0.0);
+                both += (x && y) as u32;
+                sum += x as u32 + y as u32;
+            }
+            if sum == 0 { 0.0 } else { 1.0 - 2.0 * both as f64 / sum as f64 }
+        }
+        Metric::JensenShannon => {
+            let (ta, tb): (f64, f64) = (a.iter().sum(), b.iter().sum());
+            if ta <= 0.0 || tb <= 0.0 {
+                return if ta == tb { 0.0 } else { std::f64::consts::LN_2 };
+            }
+            let mut sum = 0.0;
+            for i in 0..a.len() {
+                let (p, q) = (a[i] / ta, b[i] / tb);
+                let mid = 0.5 * (p + q);
+                if p > 0.0 {
+                    sum += 0.5 * p * (p / mid).ln();
+                }
+                if q > 0.0 {
+                    sum += 0.5 * q * (q / mid).ln();
+                }
+            }
+            sum.max(0.0)
         }
     }
 }
@@ -103,7 +160,7 @@ mod tests {
         let (n, p) = (17, 9);
         let mut rng = crate::rng::Rng::new(5);
         let values: Vec<f64> = (0..n * p).map(|_| (rng.uniform() * 6.0).floor()).collect();
-        for metric in [Metric::BrayCurtis, Metric::Jaccard, Metric::Euclidean] {
+        for metric in [Metric::BrayCurtis, Metric::Jaccard, Metric::Euclidean, Metric::Manhattan, Metric::Canberra, Metric::Sorensen, Metric::JensenShannon] {
             let one = matrix(metric, &values, n, p, 1);
             for i in 0..n {
                 assert_eq!(one[i * n + i], 0.0);

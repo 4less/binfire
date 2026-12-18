@@ -12,9 +12,12 @@
 // Numerical code reads best with explicit indices.
 #![allow(clippy::needless_range_loop)]
 
+pub mod alpha;
 pub mod cor;
 pub mod describe;
 pub mod design;
+pub mod dispersion;
+pub mod envfit;
 pub mod dist;
 pub mod distance;
 pub mod error;
@@ -23,11 +26,13 @@ pub mod htest;
 pub mod linalg;
 pub mod lm;
 pub mod multiple;
+pub mod ordination;
 pub mod par;
 pub mod pcoa;
 pub mod permanova;
 pub mod permute;
 pub mod rng;
+pub mod simper;
 pub mod special;
 pub mod transform;
 pub mod wasm;

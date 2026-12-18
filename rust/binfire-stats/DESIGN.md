@@ -133,18 +133,23 @@ Where R packages disagree with each other, the chosen reference is stated.
 | `lm`: least squares, weights, redundant columns, nested comparison | done, matches `lm` to 10 digits |
 | `glm`: logistic, Poisson (with offset), negative binomial with estimated theta; likelihood-ratio tests; separation flag | done, matches `glm` to 9 digits and `MASS::glm.nb` to 6 |
 | `permute`: free and within-block permutations, early stopping, threaded driver | done |
-| Still open in layer 4: residual (Freedman-Lane) permutations, mixed models | not started |
+| Still open in layer 4: mixed models | not started |
 | Still open in layer 3: Tukey HSD, Dunn, pairwise tests, Fisher r x c, Shapiro-Wilk, Kolmogorov-Smirnov, intervals for rank tests and odds ratios | not started |
-| `transform`: relative, CLR | done, matches R |
-| `distance`: Bray-Curtis, Jaccard, Aitchison | done, matches `vegan` |
-| `ordination`: PCoA | done, matches `cmdscale` and `ape` |
-| `permanova`: one grouping variable | done, matches `adonis2` |
-| Everything else in section 3 | not started |
+| `transform`: relative, CLR (three variants), robust CLR, ALR, Hellinger, log, presence/absence, rarefaction | done, matches vegan |
+| `distance`: Bray-Curtis, Jaccard, Sørensen, Euclidean/Aitchison, robust Aitchison, Manhattan, Canberra, Hellinger, Jensen-Shannon | done, matches `vegdist` |
+| `alpha`: observed, Shannon, Simpson, inverse Simpson, Pielou, Chao1 with standard error, ACE, Fisher's alpha, Good's coverage, expected richness | done, matches vegan |
+| `ordination`: PCoA, adjusted PCoA, dbRDA with constraints | done, matches `cmdscale`, `ape::pcoa`, `dbrda` |
+| `ordination`: forward selection by adjusted R² | done, matches `ordiR2step` |
+| `permanova`: one factor (fast path), numeric variables, covariates (margin), several terms in order, strata | done, matches `adonis2` |
+| `dispersion`: PERMDISP to centroids, F and permutation test | done, matches `betadisper`, `permutest` |
+| `simper` | done, matches `vegan::simper` |
+| `envfit`: arrows for numeric variables, centroids for groups, r² and permutation p | done, matches `vegan::envfit` |
+| Still open in layer 5: UniFrac, Faith's PD and trees, NMDS, PCA/RDA/CCA on raw tables, ANOSIM, Mantel, MRPP, variance partitioning, PERMDISP to spatial medians, CSS, robust CLR with matrix completion, pairwise PERMANOVA | not started |
+| `diffabund`, `screen`, `confounding` | not started (step 5) |
 
-What binfire uses today and is still only in TypeScript: rarefaction, alpha
-diversity, adjusted PCoA, PERMANOVA with covariates and numeric variables, PERMDISP,
-forward selection, SIMPER, the five differential abundance methods, rank tests,
-Spearman, FDR, Fisher and chi-square for metadata, the F and chi-square distributions.
+What binfire uses today and is still only in TypeScript: the five differential abundance
+methods as a per-taxon pipeline, the Variable Screen as a whole, and the checks between
+metadata variables. Their building blocks (rank tests, models, FDR, Fisher, chi-square) are done.
 
 ## 6. Order of work
 

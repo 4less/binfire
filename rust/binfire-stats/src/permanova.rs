@@ -1,6 +1,10 @@
 //! PERMANOVA for one grouping variable (Anderson 2001), as `vegan::adonis2(dist ~ group)`.
 
-use crate::{permute, rng::Rng};
+use crate::design::{orthonormal_addition, PartialDesign};
+use crate::error::{Result, StatError};
+use crate::linalg::Matrix;
+use crate::permute::Permuter;
+use crate::{par, permute, rng::Rng};
 
 pub struct Permanova {
     pub f: f64,
@@ -128,6 +132,202 @@ pub fn test(dist: &[f64], m: usize, codes: &[u32], permutations: usize, stop_aft
     result.p = p;
     result.permutations = used;
     result
+}
+
+// ─── Models with numeric variables, covariates and several terms ──────────────
+
+/// Gower's centred matrix of a distance matrix, the starting point of the model-based tests below.
+pub struct Gower {
+    pub m: usize,
+    /// m x m, centred -d²/2
+    pub values: Vec<f64>,
+    /// Total sum of squares (the trace).
+    pub total: f64,
+}
+
+impl Gower {
+    pub fn from_distances(dist: &[f64], m: usize) -> Result<Gower> {
+        if dist.len() != m * m {
+            return Err(StatError::SizeMismatch(format!("A distance matrix for {m} samples needs {} values, got {}.", m * m, dist.len())));
+        }
+        let values = crate::pcoa::gower(dist, m);
+        let total = (0..m).map(|i| values[i * m + i]).sum();
+        Ok(Gower { m, values, total })
+    }
+
+    /// q' G q
+    pub fn quadratic_form(&self, q: &[f64]) -> f64 {
+        quadratic_form(&self.values, self.m, q)
+    }
+}
+
+/// q' R q for a symmetric m x m matrix.
+pub fn quadratic_form(r: &[f64], m: usize, q: &[f64]) -> f64 {
+    let mut out = 0.0;
+    for a in 0..m {
+        if q[a] == 0.0 {
+            continue;
+        }
+        let row = &r[a * m..(a + 1) * m];
+        let mut inner = 0.0;
+        for b in (a + 1)..m {
+            inner += row[b] * q[b];
+        }
+        out += q[a] * (2.0 * inner + row[a] * q[a]);
+    }
+    out
+}
+
+/// A symmetric matrix with the orthonormal columns `basis` projected out on both sides.
+pub fn project_out(matrix: &[f64], m: usize, basis: &[Vec<f64>]) -> Vec<f64> {
+    let mut r = matrix.to_vec();
+    for q in basis {
+        let rq: Vec<f64> = (0..m).map(|a| crate::linalg::dot(&r[a * m..(a + 1) * m], q)).collect();
+        let qrq = crate::linalg::dot(&rq, q);
+        for a in 0..m {
+            for b in 0..m {
+                r[a * m + b] += qrq * q[a] * q[b] - rq[a] * q[b] - q[a] * rq[b];
+            }
+        }
+    }
+    r
+}
+
+fn permuted(q: &[f64], order: &[usize]) -> Vec<f64> {
+    order.iter().map(|i| q[*i]).collect()
+}
+
+fn is_constant(q: &[f64]) -> bool {
+    q.iter().all(|v| (v - q[0]).abs() <= 1e-12 * q[0].abs().max(1e-300))
+}
+
+/// One term of a model.
+#[derive(Clone, Debug)]
+pub struct TermResult {
+    pub df: usize,
+    pub ss: f64,
+    /// Share of the total variation.
+    pub r2: f64,
+    pub f: f64,
+    pub p: f64,
+    pub permutations: usize,
+}
+
+pub struct ModelResult {
+    pub terms: Vec<TermResult>,
+    pub ss_residual: f64,
+    pub df_residual: usize,
+    pub ss_total: f64,
+}
+
+/// Settings of the permutations.
+pub struct Permutations<'a> {
+    pub count: usize,
+    /// Stop a test early once this many permutations were at least as extreme (only `partial`).
+    pub stop_after: Option<usize>,
+    pub permuter: &'a Permuter,
+    pub threads: usize,
+}
+
+/// Tests a variable after adjusting for others: `adonis2(d ~ covariates + variable, by = "margin")`
+/// for the variable. The residuals of the model without the variable are permuted (Freedman-Lane),
+/// as vegan does. `design.base` holds the intercept and the covariates. Works for numeric variables
+/// and groups alike; without covariates it is the plain one-variable PERMANOVA.
+///
+/// The result has one term (the variable). `ss_total` is the variation left after the covariates.
+pub fn partial(g: &Gower, design: &PartialDesign, permutations: &Permutations) -> Result<ModelResult> {
+    let m = g.m;
+    if design.n != m {
+        return Err(StatError::SizeMismatch("The design and the distance matrix have different numbers of samples.".into()));
+    }
+    let covariates: Vec<&Vec<f64>> = design.base.iter().filter(|q| !is_constant(q)).collect();
+    let owned: Vec<Vec<f64>> = covariates.iter().map(|q| (*q).clone()).collect();
+    let r = if owned.is_empty() { g.values.clone() } else { project_out(&g.values, m, &owned) };
+    let trace: f64 = (0..m).map(|i| r[i * m + i]).sum();
+    let k = design.tested.len();
+    let df = design.df_residual;
+    let ss: f64 = design.tested.iter().map(|q| quadratic_form(&r, m, q)).sum();
+    if trace <= 0.0 {
+        return Err(StatError::Constant("All distances are zero after the adjustment.".into()));
+    }
+    let f_of = |explained: f64, covariate: f64| (explained / k as f64) / ((trace - covariate - explained) / df as f64);
+    let observed = f_of(ss, 0.0);
+    let (p, used) = permute::run(permutations.count, permutations.stop_after, permutations.threads, |i| {
+        let order = permutations.permuter.permutation(i);
+        let explained: f64 = design.tested.iter().map(|q| quadratic_form(&r, m, &permuted(q, &order))).sum();
+        // Permuted residuals correlate with the covariates again by chance; that part is removed as in the model fit.
+        let covariate: f64 = owned.iter().map(|q| quadratic_form(&r, m, &permuted(q, &order))).sum();
+        f_of(explained, covariate) >= observed * (1.0 - 1e-10)
+    });
+    Ok(ModelResult {
+        terms: vec![TermResult { df: k, ss, r2: ss / g.total, f: observed, p, permutations: used }],
+        ss_residual: trace - ss,
+        df_residual: df,
+        ss_total: trace,
+    })
+}
+
+/// Tests the terms of a model in the order given, each after the ones before it:
+/// `adonis2(d ~ a + b + c, by = "terms")`. Each term is a matrix of its columns (see `design::Term::columns`).
+/// The sample labels are permuted, and every term is tested against the residual of the full model, as in vegan.
+pub fn sequential(g: &Gower, terms: &[Matrix], permutations: &Permutations) -> Result<ModelResult> {
+    let m = g.m;
+    let mut basis = vec![crate::design::intercept(m)];
+    let mut blocks: Vec<std::ops::Range<usize>> = Vec::new();
+    for (k, term) in terms.iter().enumerate() {
+        if term.rows != m {
+            return Err(StatError::SizeMismatch("A term and the distance matrix have different numbers of samples.".into()));
+        }
+        let columns: Vec<Vec<f64>> = (0..term.cols).map(|j| term.column(j)).collect();
+        let added = orthonormal_addition(&columns, &basis);
+        if added.is_empty() {
+            return Err(StatError::Singular(format!("Term {} adds nothing to the terms before it.", k + 1)));
+        }
+        blocks.push(basis.len() - 1..basis.len() - 1 + added.len());
+        basis.extend(added);
+    }
+    let columns = &basis[1..];
+    let df_model = columns.len();
+    if m <= df_model + 1 {
+        return Err(StatError::TooFewObservations { needed: df_model + 2, got: m });
+    }
+    let df_residual = m - 1 - df_model;
+    let f_values = |ss: &[f64]| -> Vec<f64> {
+        let residual = g.total - ss.iter().sum::<f64>();
+        blocks.iter().map(|b| (ss[b.clone()].iter().sum::<f64>() / b.len() as f64) / (residual / df_residual as f64)).collect()
+    };
+    let observed_ss: Vec<f64> = columns.iter().map(|q| g.quadratic_form(q)).collect();
+    let observed = f_values(&observed_ss);
+    let pieces = par::ranges(permutations.count, permutations.threads.max(1) * 4);
+    let counts = par::map(pieces.len(), permutations.threads, |piece| {
+        let mut extreme = vec![0usize; blocks.len()];
+        for i in pieces[piece].clone() {
+            let order = permutations.permuter.permutation(i);
+            let ss: Vec<f64> = columns.iter().map(|q| g.quadratic_form(&permuted(q, &order))).collect();
+            for (t, f) in f_values(&ss).iter().enumerate() {
+                extreme[t] += (*f >= observed[t] * (1.0 - 1e-10)) as usize;
+            }
+        }
+        extreme
+    });
+    let terms = blocks
+        .iter()
+        .enumerate()
+        .map(|(t, b)| {
+            let ss: f64 = observed_ss[b.clone()].iter().sum();
+            let extreme: usize = counts.iter().map(|c| c[t]).sum();
+            TermResult { df: b.len(), ss, r2: ss / g.total, f: observed[t], p: (extreme as f64 + 1.0) / (permutations.count as f64 + 1.0), permutations: permutations.count }
+        })
+        .collect();
+    Ok(ModelResult { terms, ss_residual: g.total - observed_ss.iter().sum::<f64>(), df_residual, ss_total: g.total })
+}
+
+/// Adjusted R² of a model that explains `ss` of `total` with `df` columns on `m` samples.
+pub fn adjusted_r2(ss: f64, total: f64, df: usize, m: usize) -> f64 {
+    if m <= df + 1 {
+        return f64::NAN;
+    }
+    1.0 - ((total - ss) / (m - 1 - df) as f64) / (total / (m - 1) as f64)
 }
 
 #[cfg(test)]

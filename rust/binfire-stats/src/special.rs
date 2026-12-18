@@ -270,38 +270,6 @@ pub fn solve_increasing(f: impl Fn(f64) -> f64, target: f64, mut lo: f64, mut hi
     0.5 * (lo + hi)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn gamma_of_integers_and_halves() {
-        assert!(ln_gamma(1.0).abs() < 1e-14);
-        assert!(ln_gamma(2.0).abs() < 1e-14);
-        assert!((ln_gamma(5.0) - 24f64.ln()).abs() < 1e-13);
-        assert!((ln_gamma(0.5) - std::f64::consts::PI.sqrt().ln()).abs() < 1e-14);
-    }
-
-    #[test]
-    fn incomplete_functions_add_up() {
-        for (a, x) in [(0.5, 0.1), (3.0, 2.0), (10.0, 30.0), (100.0, 90.0)] {
-            assert!((gamma_p(a, x) + gamma_q(a, x) - 1.0).abs() < 1e-14);
-        }
-        for (a, b, x) in [(2.0, 3.0, 0.3), (0.5, 0.5, 0.9), (20.0, 4.0, 0.7)] {
-            assert!((beta_inc(a, b, x) + beta_inc(b, a, 1.0 - x) - 1.0).abs() < 1e-13);
-        }
-        // I_x(1, 1) = x
-        assert!((beta_inc(1.0, 1.0, 0.37) - 0.37).abs() < 1e-14);
-    }
-
-    #[test]
-    fn error_function() {
-        assert!((erf(0.0)).abs() < 1e-15);
-        assert!((erf(1.0) - 0.842_700_792_949_714_9).abs() < 1e-14);
-        assert!((erfc(-1.0) + erfc(1.0) - 2.0).abs() < 1e-14);
-    }
-}
-
 /// Digamma function ψ(x) = d/dx ln Γ(x), for x > 0.
 pub fn digamma(x: f64) -> f64 {
     let (mut y, mut shift) = (x, 0.0);
@@ -339,5 +307,37 @@ mod more_tests {
         assert!((trigamma(0.5) - std::f64::consts::PI.powi(2) / 2.0).abs() < 1e-13);
         // ψ(x + 1) = ψ(x) + 1/x
         assert!((digamma(40.3) - digamma(39.3) - 1.0 / 39.3).abs() < 1e-14);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gamma_of_integers_and_halves() {
+        assert!(ln_gamma(1.0).abs() < 1e-14);
+        assert!(ln_gamma(2.0).abs() < 1e-14);
+        assert!((ln_gamma(5.0) - 24f64.ln()).abs() < 1e-13);
+        assert!((ln_gamma(0.5) - std::f64::consts::PI.sqrt().ln()).abs() < 1e-14);
+    }
+
+    #[test]
+    fn incomplete_functions_add_up() {
+        for (a, x) in [(0.5, 0.1), (3.0, 2.0), (10.0, 30.0), (100.0, 90.0)] {
+            assert!((gamma_p(a, x) + gamma_q(a, x) - 1.0).abs() < 1e-14);
+        }
+        for (a, b, x) in [(2.0, 3.0, 0.3), (0.5, 0.5, 0.9), (20.0, 4.0, 0.7)] {
+            assert!((beta_inc(a, b, x) + beta_inc(b, a, 1.0 - x) - 1.0).abs() < 1e-13);
+        }
+        // I_x(1, 1) = x
+        assert!((beta_inc(1.0, 1.0, 0.37) - 0.37).abs() < 1e-14);
+    }
+
+    #[test]
+    fn error_function() {
+        assert!((erf(0.0)).abs() < 1e-15);
+        assert!((erf(1.0) - 0.842_700_792_949_714_9).abs() < 1e-14);
+        assert!((erfc(-1.0) + erfc(1.0) - 2.0).abs() < 1e-14);
     }
 }

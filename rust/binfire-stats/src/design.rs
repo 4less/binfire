@@ -133,6 +133,16 @@ impl PartialDesign {
         Ok(PartialDesign { n, base: q_base, tested: d.q_columns(), df_residual: n - used, single })
     }
 
+    /// From bases that are already orthonormal: `base` (with the intercept first) and `tested`, orthogonal to it.
+    pub fn from_bases(base: Vec<Vec<f64>>, tested: Vec<Vec<f64>>) -> Result<PartialDesign> {
+        let n = base.first().map_or(0, |q| q.len());
+        let used = base.len() + tested.len();
+        if n <= used {
+            return Err(StatError::TooFewObservations { needed: used + 1, got: n });
+        }
+        Ok(PartialDesign { n, base, tested, df_residual: n - used, single: None })
+    }
+
     /// What is left of `y` after removing the base.
     pub fn residual(&self, y: &[f64]) -> Vec<f64> {
         let mut e = y.to_vec();
@@ -178,6 +188,32 @@ pub struct PartialFit {
     pub partial_correlation: f64,
     /// Share of the variation left after the base that the tested columns explain.
     pub partial_r2: f64,
+}
+
+/// Orthonormal columns for what `columns` add to the orthonormal `basis`; columns that add nothing are dropped.
+pub fn orthonormal_addition(columns: &[Vec<f64>], basis: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    let mut out: Vec<Vec<f64>> = Vec::new();
+    for column in columns {
+        let mut r = column.clone();
+        for _ in 0..2 {
+            for q in basis.iter().chain(out.iter()) {
+                let c = dot(q, &r);
+                for i in 0..r.len() {
+                    r[i] -= c * q[i];
+                }
+            }
+        }
+        let length = norm(&r);
+        if length > linalg::QR_TOLERANCE * norm(column) {
+            out.push(r.iter().map(|v| v / length).collect());
+        }
+    }
+    out
+}
+
+/// The constant column of length 1, the basis of a model with only an intercept.
+pub fn intercept(n: usize) -> Vec<f64> {
+    vec![1.0 / (n as f64).sqrt(); n]
 }
 
 #[cfg(test)]
