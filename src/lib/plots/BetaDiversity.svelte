@@ -8,7 +8,7 @@
   import { facetFieldsOf } from '../report/customPlot.js';
   import { HEATMAP_MAX_SAMPLES } from '../resultCache.js';
   import { themedLayout, COLORS, CATEGORICAL_PALETTE } from '../plotTheme.js';
-  import type { PCoAResult, DistanceMatrix, BetaParams, SampleView, BetaView, PermanovaResult, MetadataAssociation, SimperResult, SimperRow } from '../types.js';
+  import type { PCoAResult, DistanceMatrix, BetaParams, SampleView, BetaView, PermanovaResult, MetadataAssociation, SimperResult, SimperRow, DbrdaResult, EnvfitResult, EnvfitRow } from '../types.js';
 
   interface Props {
     /** Null in the views that show tables only. */
@@ -29,15 +29,27 @@
     simper?: (groupA: string, groupB: string) => Promise<SimperResult | null>;
     /** Variables to split the 2D ordination into panels by. */
     facetBy?: string[];
+    /** Constrained ordination (the "dbrda" view); its sample positions come as `ordination`. */
+    dbrda?: DbrdaResult | null;
+    /** Variables the analysis constrains the dbRDA by. */
+    constraints?: string[];
+    /** Every metadata variable fitted onto the PCoA. */
+    envfit?: EnvfitResult | null;
+    fitError?: string | null;
+    /** Fitted variables drawn onto the PCoA as arrows and centroids. */
+    fitShow?: string[];
+    onFitShow?: (variables: string[]) => void;
   }
 
-  let { ordination, permanovaBusy = false, permanovaError = null, params, phyloseqData, betaView = 'all', permanova = null, onColorBy, ellipses = false, simper, facetBy = [] }: Props = $props();
+  let { ordination, permanovaBusy = false, permanovaError = null, params, phyloseqData, betaView = 'all', permanova = null, onColorBy, ellipses = false, simper, facetBy = [], dbrda = null, constraints = [], envfit = null, fitError = null, fitShow: chosenFits, onFitShow }: Props = $props();
 
   const pcoaResult = $derived<PCoAResult>(ordination?.pcoaResult ?? { coordinates: new Float64Array(0), nSamples: 0, nAxes: 0, varianceExplained: [] });
   const distanceMatrix = $derived<DistanceMatrix>(ordination?.distanceMatrix ?? { sampleNames: [], values: new Float64Array(0), n: 0 });
   const adjusted = $derived(pcoaResult.adjusted ?? null);
   /** Position in the view of the i-th sample of the PCoA; an adjusted PCoA can leave samples out. */
   const viewIndex = (i: number) => adjusted?.samples[i] ?? i;
+  const isDbrda = $derived(betaView === 'dbrda');
+  const axisName = (a: number) => pcoaResult.axisNames?.[a] ?? `PCo${a + 1}`;
   const distanceName = $derived({ braycurtis: 'Bray-Curtis', jaccard: 'Jaccard', aitchison: 'Aitchison' }[params.distanceMetric]);
 
   // ─── Metadata drivers (PERMANOVA) ─────────────────────────────────────────
@@ -255,7 +267,7 @@
           opacity: 0.85,
           line: { color: COLORS.surfaceContainerHigh, width: 1 }
         },
-        hovertemplate: `<b>%{text}</b><br>PCo1: %{x:.4f}<br>PCo2: %{y:.4f}<extra></extra>`
+        hovertemplate: `<b>%{text}</b><br>${axisName(0)}: %{x:.4f}<br>${axisName(1)}: %{y:.4f}<extra></extra>`
       }));
       if (!ellipses) return points;
       // Ellipses go underneath the points and share the group's legend entry, so
@@ -295,17 +307,17 @@
         opacity: 0.85,
         line: { color: COLORS.primaryContainer, width: 1.5 }
       },
-      hovertemplate: '<b>%{text}</b><br>PCo1: %{x:.4f}<br>PCo2: %{y:.4f}<extra></extra>'
+      hovertemplate: `<b>%{text}</b><br>${axisName(0)}: %{x:.4f}<br>${axisName(1)}: %{y:.4f}<extra></extra>`
     }];
   }
 
   const ve = $derived(pcoaResult?.varianceExplained ?? []);
 
-  const shareOf = $derived(adjusted ? '% of remaining var.' : '% var. explained');
+  const shareOf = $derived(adjusted && adjusted.covariates.length > 0 ? '% of remaining var.' : isDbrda ? '% of variation' : '% var. explained');
 
   const pcoaLayout = $derived(themedLayout({
     xaxis: {
-      title: { text: `PCo1 (${ve[0] !== undefined ? (ve[0] * 100).toFixed(1) : '?'}${shareOf})` },
+      title: { text: `${axisName(0)} (${ve[0] !== undefined ? (ve[0] * 100).toFixed(1) : '?'}${shareOf})` },
       ...(pointFrame ? { range: pointFrame.x, autorange: false } : {}),
       zeroline: true,
       zerolinecolor: COLORS.outlineVariant,
@@ -316,7 +328,7 @@
       tickfont: { color: COLORS.onSurfaceVariant, size: 11 }
     },
     yaxis: {
-      title: { text: `PCo2 (${ve[1] !== undefined ? (ve[1] * 100).toFixed(1) : '?'}${shareOf})` },
+      title: { text: `${axisName(1)} (${ve[1] !== undefined ? (ve[1] * 100).toFixed(1) : '?'}${shareOf})` },
       ...(pointFrame ? { range: pointFrame.y, autorange: false } : {}),
       zeroline: true,
       zerolinecolor: COLORS.outlineVariant,
@@ -335,8 +347,82 @@
     const rows = Array.from({ length: pcoaResult?.nSamples ?? 0 }, (_, i) => ({
       ...Object.fromEntries(facets.map(f => [f.key, phyloseqData.sampleData[viewIndex(i)]?.[f.key] ?? null])), __index: i
     }));
-    return facetChart({ data: pcoaTracesOf(rows.map(r => r.__index)), layout: pcoaLayout }, rows, facets, part => ({ data: pcoaTracesOf(part.map(r => r.__index)) }));
+    // Arrows and centroids belong to the whole ordination, so they are left out when it is split into panels.
+    const whole = facets.length === 0;
+    return facetChart({
+      data: [...pcoaTracesOf(rows.map(r => r.__index)), ...(whole ? overlay.traces : [])],
+      layout: whole && overlay.annotations.length > 0 ? { ...pcoaLayout, annotations: overlay.annotations } : pcoaLayout
+    }, rows, facets, part => ({ data: pcoaTracesOf(part.map(r => r.__index)) }));
   });
+
+  // ─── Variables drawn onto the ordination: arrows (numeric) and centroids (groups) ─
+  /** In the envfit view, until the user chooses: the best-fitting significant variables. */
+  const fitShow = $derived(chosenFits ?? (betaView === 'envfit' && envfit ? envfit.rows.filter(r => r.qValue < 0.05).slice(0, 5).map(r => r.variable) : []));
+  const shownFits = $derived(envfit && !isDbrda ? envfit.rows.filter(r => fitShow.includes(r.variable)) : []);
+  const overlay = $derived.by(() => {
+    const arrows: { label: string; x: number; y: number }[] = [];
+    const centroids: { label: string; x: number; y: number }[] = [];
+    if (isDbrda && dbrda) {
+      for (const a of dbrda.arrows) arrows.push({ label: a.variable, x: a.direction[0] ?? 0, y: a.direction[1] ?? 0 });
+      const several = new Set(dbrda.centroids.map(c => c.variable)).size > 1;
+      for (const c of dbrda.centroids) centroids.push({ label: several ? `${c.variable}: ${c.level}` : c.level, x: c.at[0] ?? 0, y: c.at[1] ?? 0 });
+    } else {
+      const several = shownFits.filter(r => r.centroids).length > 1;
+      for (const r of shownFits) {
+        // As long as its r²: a variable the axes say little about gets a short arrow.
+        if (r.direction) arrows.push({ label: r.variable, x: r.direction[0] * Math.sqrt(r.r2), y: (r.direction[1] ?? 0) * Math.sqrt(r.r2) });
+        for (const c of r.centroids ?? []) centroids.push({ label: several ? `${r.variable}: ${c.level}` : c.level, x: c.at[0], y: c.at[1] ?? 0 });
+      }
+    }
+    // An arrow of length 1 reaches the edge of the cloud of points.
+    const n = pcoaResult.nSamples, k = pcoaResult.nAxes;
+    let mx = 0, my = 0;
+    for (let i = 0; i < n; i++) {
+      mx = Math.max(mx, Math.abs(pcoaResult.coordinates[i * k]));
+      if (k > 1) my = Math.max(my, Math.abs(pcoaResult.coordinates[i * k + 1]));
+    }
+    const reach = 0.9 * Math.min(mx || 1, my || mx || 1);
+    const ink = COLORS.onSurface;
+    const annotations = arrows.flatMap(a => {
+      const x = a.x * reach, y = a.y * reach;
+      return [
+        { x, y, ax: 0, ay: 0, xref: 'x' as const, yref: 'y' as const, axref: 'x' as const, ayref: 'y' as const, showarrow: true, arrowhead: 2 as const, arrowsize: 1.2, arrowwidth: 1.6, arrowcolor: ink, text: '' },
+        { x, y, xref: 'x' as const, yref: 'y' as const, showarrow: false, text: a.label, font: { color: ink, size: 11 }, xanchor: (x >= 0 ? 'left' : 'right') as 'left' | 'right', yanchor: (y >= 0 ? 'bottom' : 'top') as 'bottom' | 'top', bgcolor: COLORS.surface + 'b0' }
+      ];
+    });
+    const traces: Data[] = centroids.length === 0 ? [] : [{
+      type: 'scatter', mode: 'text+markers', name: 'Group centroids', showlegend: false,
+      x: centroids.map(c => c.x), y: centroids.map(c => c.y), text: centroids.map(c => c.label), textposition: 'top center',
+      textfont: { color: ink, size: 11 },
+      marker: { symbol: 'diamond', size: 12, color: ink, line: { color: COLORS.surface, width: 1.5 } },
+      hovertemplate: '<b>%{text}</b> (centroid)<extra></extra>'
+    }];
+    return { annotations, traces };
+  });
+
+  // ─── Tables of the dbRDA and of the fitted variables ──────────────────────
+  type DbrdaTerm = DbrdaResult['terms'][number];
+  const termColumns: TableColumn<DbrdaTerm>[] = [
+    { key: 'variable', label: 'Variable', type: 'text', value: r => r.variable, truncate: true },
+    { key: 'df', label: 'df', type: 'number', value: r => r.df, defaultDir: 1 },
+    { key: 'r2', label: 'R² on top of the others', type: 'number', bar: true, title: 'Share of the total variation that only this variable explains', value: r => (Number.isFinite(r.r2) ? r.r2 * 100 : null), format: v => (v == null ? '–' : `${(v as number).toFixed(1)}%`) },
+    { key: 'f', label: 'F', type: 'number', value: r => (Number.isFinite(r.fStat) ? r.fStat : null), format: v => (v == null ? '–' : (v as number).toFixed(2)) },
+    { key: 'p', label: 'p', type: 'number', value: r => (Number.isFinite(r.pValue) ? r.pValue : null), format: v => (v == null ? '–' : fmtP(v as number)), defaultDir: 1 }
+  ];
+  const toggleFit = (variable: string) => onFitShow?.(fitShow.includes(variable) ? fitShow.filter(v => v !== variable) : [...fitShow, variable]);
+  const fitColumns = $derived<TableColumn<EnvfitRow>[]>([
+    {
+      key: 'variable', label: 'Variable', type: 'text', value: r => r.variable, truncate: true,
+      ...(onFitShow ? { onClick: (r: EnvfitRow) => toggleFit(r.variable), clickTitle: (r: EnvfitRow) => `${fitShow.includes(r.variable) ? 'Remove' : 'Draw'} ${r.variable} ${fitShow.includes(r.variable) ? 'from' : 'onto'} the PCoA` } : {})
+    },
+    { key: 'drawn', label: 'Drawn', type: 'text', value: r => (fitShow.includes(r.variable) ? 'yes' : ''), options: [{ value: 'yes', label: 'Drawn' }] },
+    { key: 'kind', label: 'Shown as', type: 'text', value: r => (r.kind === 'numeric' ? 'arrow' : 'centroids'), options: [{ value: 'arrow', label: 'Arrow (numeric)' }, { value: 'centroids', label: 'Centroids (groups)' }] },
+    { key: 'n', label: 'Samples', type: 'number', value: r => r.n },
+    { key: 'r2', label: 'r²', type: 'number', bar: true, filterHint: '>5', title: 'Numeric: how much of the variable the two axes account for. Groups: share of the spread of the points that lies between the groups.', value: r => r.r2 * 100, format: v => `${(v as number).toFixed(1)}%` },
+    { key: 'p', label: 'p', type: 'number', value: r => r.pValue, format: v => fmtP(v as number), defaultDir: 1, filterHint: '<0.05' },
+    { key: 'q', label: 'q (BH)', type: 'number', value: r => r.qValue, format: v => fmtP(v as number), defaultDir: 1, filterHint: '<0.05' }
+  ]);
+  const pct = (v: number) => `${(v * 100).toFixed(1)}%`;
 
   // ─── PCoA 3D (Axis 1, 2, 3) ───────────────────────────────────────────────
   const pcoa3DTraces: Data[] = $derived((() => {
@@ -551,7 +637,7 @@
 
 <!-- Says what was removed, next to every plot drawn from the adjusted PCoA. -->
 {#snippet adjustedNote()}
-  {#if adjusted}
+  {#if adjusted && adjusted.covariates.length > 0 && !isDbrda}
     <p class="text-[11px] text-on-surface mb-3" data-testid="pcoa-adjusted">
       <strong>Adjusted for {adjusted.covariates.join(', ')}:</strong> their effect, {(adjusted.removed * 100).toFixed(1)}% of the variation, was removed. Percentages refer to what is left.
       {#if adjusted.samples.length < distanceMatrix.n}{distanceMatrix.n - adjusted.samples.length} of {distanceMatrix.n} samples are left out because they have no value for {adjusted.covariates.length > 1 ? 'one of them' : 'it'}.{/if}
@@ -562,19 +648,84 @@
 
 <div class="space-y-8">
   <!-- PCoA 2D -->
-  {#if show('ordination')}
+  {#if show('ordination') || (betaView === 'envfit' && ordination)}
     <div>
-      <h4 class="text-xs font-bold uppercase tracking-widest text-on-surface-variant mb-1">PCoA (axes 1 and 2)</h4>
+      <h4 class="text-xs font-bold uppercase tracking-widest text-on-surface-variant mb-1">PCoA (axes 1 and 2){betaView === 'envfit' ? ' with fitted variables' : ''}</h4>
       <p class="text-[11px] text-on-surface-variant mb-3 italic">
         Principal coordinates analysis (PCoA) of {distanceName} distances{params.distanceMetric === 'aitchison' ? ', which gives the same result as a PCA of the CLR-transformed abundances' : ' (not a PCA)'}.
         Samples clustering together are more similar in community composition.
         {params.colorBy ? `Points colored by ${params.colorBy}.` : 'Upload sample metadata to color by groups.'}
         {#if ellipses && params.colorBy}Ellipses mark the 95% region of each group (groups of fewer than 3 samples get none); the frame stays fitted to the points.{/if}
+        {#if shownFits.length > 0}Fitted variables (envfit): arrows point where a numeric variable increases, longer for a better fit (length √r²); diamonds mark group centroids.{/if}
       </p>
       {@render adjustedNote()}
       <PlotlyChart data={pcoaChart.data} layout={pcoaChart.layout} height={pcoaChart.height ?? 340} class="w-full" />
       {#if pcoaChart.note || pcoaChart.height}
         <p class="text-[11px] text-on-surface-variant mt-1 italic">{pcoaChart.note ?? 'One PCoA of all samples; each panel shows its own part of it.'}</p>
+      {/if}
+    </div>
+  {/if}
+
+  <!-- Constrained ordination -->
+  {#if isDbrda}
+    <div data-testid="dbrda">
+      <h4 class="text-xs font-bold uppercase tracking-widest text-on-surface-variant mb-1">Constrained ordination (dbRDA)</h4>
+      {#if constraints.length === 0}
+        <p class="text-[11px] text-on-surface-variant italic">Open the analysis of this block, choose the variables under <strong class="not-italic">Constrain by</strong>, and run it.</p>
+      {:else if fitError}
+        <p class="text-[11px] text-on-surface-variant italic">The dbRDA could not be calculated: {fitError}</p>
+      {:else if dbrda}
+        <p class="text-[11px] text-on-surface-variant mb-3 italic">
+          Distance-based redundancy analysis of {distanceName} distances (as <code>dbrda(dist ~ {dbrda.constraints.join(' + ')}{dbrda.covariates.length ? ` + Condition(${dbrda.covariates.join(' + ')})` : ''})</code> in vegan).
+          The dbRDA axes show only the variation that {dbrda.constraints.join(', ')} {dbrda.constraints.length > 1 ? 'explain' : 'explains'}{dbrda.constrainedAxes < 2 ? '; there is one such axis, so the second axis (MDS1) is the largest remaining difference' : ''}.
+          {#if dbrda.arrows.length > 0}Arrows point where a numeric variable increases; their length is its correlation with the axes.{/if}
+          {#if dbrda.centroids.length > 0}Diamonds mark the fitted position of each group.{/if}
+        </p>
+        <p class="text-[11px] text-on-surface mb-3" data-testid="dbrda-test">
+          <strong>{dbrda.constraints.join(', ')} {dbrda.constraints.length > 1 ? 'together explain' : 'explains'} {pct(dbrda.constrained)} of the variation</strong>
+          (adjusted R² {pct(dbrda.adjR2)}; F = {dbrda.fStat.toFixed(2)} on {dbrda.df} and {dbrda.dfResidual} df, p = {fmtP(dbrda.pValue)}, {dbrda.permutations} permutations, {dbrda.n} samples).
+          {#if dbrda.covariates.length > 0}The effect of {dbrda.covariates.join(', ')}, {pct(dbrda.conditioned)} of the variation, was removed first.{/if}
+          {#if dbrda.n < distanceMatrix.n}{distanceMatrix.n - dbrda.n} of {distanceMatrix.n} samples are left out because a value is missing.{/if}
+        </p>
+        <PlotlyChart data={pcoaChart.data} layout={pcoaChart.layout} height={pcoaChart.height ?? 380} class="w-full" />
+        {#if pcoaChart.note || pcoaChart.height}
+          <p class="text-[11px] text-on-surface-variant mt-1 italic">{pcoaChart.note ?? 'One dbRDA of all samples; each panel shows its own part of it. Arrows and centroids are shown only without panels.'}</p>
+        {/if}
+        {#if dbrda.terms.length > 0}
+          <div class="mt-4">
+            <TableView columns={termColumns} rows={dbrda.terms} rowKey={(r) => r.variable} sort={{ key: 'r2', dir: -1 }} pageSize={15}
+              noun="variables" csvName="dbrda_terms" emphasize={(r) => r.pValue < 0.05} emptyText="No variable." />
+            <p class="text-[10px] text-on-surface-variant mt-2 italic leading-snug">
+              Each variable tested after all others{dbrda.covariates.length ? ' and the adjustment variables' : ''} (as <code>anova(model, by = "margin")</code>), with {dbrda.permutations} permutations.
+              What overlapping variables explain together counts for none of them here, so these shares can add up to less than the total above.
+            </p>
+          </div>
+        {/if}
+      {/if}
+    </div>
+  {/if}
+
+  <!-- Variables fitted onto the PCoA -->
+  {#if (betaView === 'envfit' || (betaView === 'all' && envfit)) && (envfit || fitError)}
+    <div data-testid="envfit">
+      <h4 class="text-xs font-bold uppercase tracking-widest text-on-surface-variant mb-1">Variables on the PCoA (envfit)</h4>
+      {#if !envfit}
+        <p class="text-[11px] text-on-surface-variant italic">The variables could not be fitted: {fitError}</p>
+      {:else}
+        <p class="text-[11px] text-on-surface-variant mb-3 italic">
+          How well each metadata variable lines up with the first {envfit.axes} PCoA axes (as <code>envfit</code> in vegan), tested with {envfit.permutations} permutations.
+          The PCoA itself is calculated without the metadata, so the plot stays unbiased.{onFitShow ? ' Click a variable to draw it onto the PCoA or to remove it: an arrow for a numeric variable, centroids for groups.' : ''}
+        </p>
+        <TableView columns={fitColumns} rows={envfit.rows} rowKey={(r) => r.variable}
+          sort={{ key: 'r2', dir: -1 }} pageSize={15} searchable searchPlaceholder="Search variables…"
+          noun="variables" csvName="envfit_variables" maxHeight="28rem"
+          emphasize={(r) => r.qValue < 0.05} highlight={(r) => fitShow.includes(r.variable)}
+          emptyText="No variable matches the current filters." />
+        <p class="text-[10px] text-on-surface-variant mt-2 italic leading-snug">
+          r² here is about the {envfit.axes} axes shown, not about the whole community: a variable can matter in the PERMANOVA and still fit these axes poorly, when its effect lies on other axes.
+          Each variable is fitted on the samples that have a value for it. Bold rows have q &lt; 0.05.
+          {#if envfit.skipped.length > 0}Not fitted: {envfit.skipped.map(s => `${s.variable} (${s.reason})`).join('; ')}.{/if}
+        </p>
       {/if}
     </div>
   {/if}

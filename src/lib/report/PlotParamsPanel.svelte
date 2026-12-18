@@ -130,7 +130,8 @@
   /** Beta-diversity sub-view of this block (irrelevant for other plot types). */
   const betaView = $derived(p.betaView ?? 'all');
   /** Colour-by only matters where points are drawn: not for the scree plot, heatmap or PERMANOVA table. */
-  const usesGroup = $derived(!meta.distance || betaView === 'all' || betaView === 'ordination' || betaView === 'ordination3d' || betaView === 'simper');
+  const flat = $derived(betaView === 'all' || betaView === 'ordination' || betaView === 'dbrda' || betaView === 'envfit');
+  const usesGroup = $derived(!meta.distance || flat || betaView === 'ordination3d' || betaView === 'simper');
 
   // ─── Tabs ───────────────────────────────────────────────────────────────────
   type Tab = 'data' | 'text' | 'legend' | 'filters';
@@ -291,7 +292,7 @@
     </div>
   {/if}
 
-  {#if meta.facet && facetOptions.length > 0 && (!meta.distance || betaView === 'all' || betaView === 'ordination')}
+  {#if meta.facet && facetOptions.length > 0 && (!meta.distance || flat)}
     {@render facetPicker()}
   {/if}
 
@@ -515,7 +516,14 @@
       </select>
     </div>
 
-    {#if betaView === 'all' || betaView === 'ordination'}
+    {#if betaView === 'all' || betaView === 'ordination' || betaView === 'envfit'}
+      <div class="field sm:col-span-2">
+        <div class="name"><span>Variables on the plot</span><HelpTip about="Variables on the plot" text="Fits metadata variables onto the PCoA (envfit in vegan) and draws them: an arrow for a numeric variable, centroids for groups. The PCoA itself does not change. The fit is a statistic of the analysis, so run the analysis after choosing variables here for the first time. The view “Variables on the PCoA (envfit)” lists the fit of every variable." /></div>
+        <TaxonMultiSelect noun="variables" options={store.metadataColumns} selected={p.fitShow ?? []} onChange={(v) => set({ fitShow: v })}
+          placeholder={betaView === 'envfit' && p.fitShow === undefined ? 'The 5 best-fitting significant variables' : 'None'} />
+      </div>
+    {/if}
+    {#if flat}
     <div class="checkbox-row sm:col-span-2 flex items-center">
       <label class="flex items-center gap-2 cursor-pointer text-xs text-on-surface-variant" for="ellipse-{block.id}">
         <input id="ellipse-{block.id}" type="checkbox"

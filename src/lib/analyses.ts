@@ -49,7 +49,7 @@ export function analysisParams(a: Analysis, plotType: PlotType, own: Pick<PlotPa
     sampleFilter, taxonFilter, rankLevel, distanceMetric, normalization, covariates,
     ...(plotType === 'variable-screen'
       ? { daMethods: [a.screenMethod], minPrevalence, minComplete: a.minComplete }
-      : { adjustPcoa: a.adjustPcoa })
+      : { adjustPcoa: a.adjustPcoa, constrainBy: a.constrainBy ?? [] })
   };
 }
 

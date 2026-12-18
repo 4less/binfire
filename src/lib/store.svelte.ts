@@ -218,8 +218,10 @@ export class AppStore {
     const shown = this.analysisBlocks(a.id);
     // Not shown anywhere yet: what a Beta Diversity block and a Variable Screen block would need,
     // so that the analysis can be run first and the blocks added afterwards.
-    const blocks = shown.length > 0 ? shown : (['beta-diversity', 'variable-screen'] as const).map((plotType): PlotBlock => (
-      { id: '', kind: 'plot', order: 0, plotType, params: { ...defaultPlotParams(plotType), analysis: a.id } }));
+    const standIn = (plotType: PlotType, betaView?: BetaView): PlotBlock => (
+      { id: '', kind: 'plot', order: 0, plotType, params: { ...defaultPlotParams(plotType), analysis: a.id, ...(betaView ? { betaView } : {}) } });
+    const blocks = shown.length > 0 ? shown
+      : [standIn('beta-diversity'), standIn('variable-screen'), standIn('beta-diversity', 'envfit'), standIn('beta-diversity', 'dbrda')];
     for (const block of blocks) {
       for (const rankLevel of a.ranks) {
         for (const distanceMetric of a.distances) {

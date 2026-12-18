@@ -135,7 +135,9 @@ export const BETA_VIEW_LABELS: Record<string, string> = {
   simper: 'Taxa contributions (SIMPER)',
   ordination3d: 'PCoA (3D)',
   scree: 'Scree plot',
-  heatmap: 'Distance heatmap'
+  heatmap: 'Distance heatmap',
+  dbrda: 'Constrained ordination (dbRDA)',
+  envfit: 'Variables on the PCoA (envfit)'
 };
 
 export const ALPHA_METRIC_LABELS: Record<string, string> = {

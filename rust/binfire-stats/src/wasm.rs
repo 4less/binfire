@@ -439,3 +439,102 @@ pub unsafe extern "C" fn alpha_diversity(values: *const f64, n: usize, p: usize)
 pub unsafe extern "C" fn fdr(p: *const f64, n: usize) -> i32 {
     finish(Ok(crate::multiple::adjust(from_raw_parts(p, n), crate::multiple::Method::BenjaminiHochberg)))
 }
+
+/// dbRDA with constraints: the ordination of what the constraining variables explain, after the
+/// adjustment variables were removed (`dbrda(d ~ constraints + Condition(adjust))`), with a permutation
+/// test of all constraints together. Run on the samples that have every value.
+/// Result: samples m, constrained axes kc, residual axes ku, variation in total, removed by the adjustment,
+/// explained by the constraints and left over, df of the constraints, residual df, F, p, adjusted R²;
+/// then the m sample indices, kc eigenvalues, m rows of sample positions, m rows of fitted positions,
+/// ku eigenvalues and m rows of the residual axes, and per constraint its direction along the kc axes
+/// (NaN for groups, which are drawn as centroids).
+///
+/// # Safety
+/// `dist` must hold n * n numbers, `constraints` c * n, `constraint_kinds` c, `adjust` k * n and `kinds` k.
+#[no_mangle]
+pub unsafe extern "C" fn dbrda_constrained(dist: *const f64, n: usize, n_axes: usize, constraints: *const f64, constraint_kinds: *const f64, c: usize, adjust: *const f64, kinds: *const f64, k: usize, seed: u32, permutations: usize) -> i32 {
+    let run = || -> std::result::Result<Vec<f64>, String> {
+        let constraints = terms(constraints, constraint_kinds, c, n);
+        let adjust = terms(adjust, kinds, k, n);
+        let index = missing::complete_cases(&constraints.iter().chain(adjust.iter()).collect::<Vec<_>>());
+        let m = index.len();
+        if m < 4 {
+            return Err(format!("Only {m} samples have a value for every variable."));
+        }
+        let constraints: Vec<Term> = constraints.iter().map(|t| missing::subset(t, &index)).collect();
+        let adjust: Vec<Term> = adjust.iter().map(|t| missing::subset(t, &index)).collect();
+        let d = from_raw_parts(dist, n * n);
+        let g = if m == n { Gower::from_distances(d, m) } else { Gower::from_distances(&missing::submatrix(d, n, &index), m) }.map_err(text)?;
+        let x = model_matrix(&constraints, false).map_err(text)?.x;
+        let z = if adjust.is_empty() { None } else { Some(model_matrix(&adjust, false).map_err(text)?.x) };
+        let r = ordination::dbrda(&g, z.as_ref(), Some(&x), n_axes, 1).map_err(text)?;
+        let df = r.constraint_basis.len();
+        if m < r.condition_basis.len() + df + 2 {
+            return Err("The variables have too many different values for these samples, so nothing is left to test them against.".into());
+        }
+        let design = crate::design::PartialDesign::from_bases(r.condition_basis.clone(), r.constraint_basis.clone()).map_err(text)?;
+        let test = permanova::PartialTest::new(&g, &design).map_err(text)?;
+        let permuter = Permuter::new(m, &Scheme::Free, seed).map_err(text)?;
+        let (p, used) = crate::permute::p_value(&test.extreme(&permuter, 0..permutations), None);
+        let t = test.result(p, used);
+        let (ss, res, dfr) = (t.terms[0].ss, t.ss_residual, t.df_residual as f64);
+        let adjusted_r2 = ((res + ss) / (dfr + df as f64) - res / dfr) / (g.total / (m as f64 - 1.0));
+        let axes = r.constrained.as_ref().ok_or("No constraints.")?;
+        let rest = &r.unconstrained;
+        let mut out = vec![m as f64, axes.n_axes as f64, rest.n_axes as f64, r.total, r.conditioned, axes.total, rest.total, df as f64, dfr, t.terms[0].f, p, adjusted_r2];
+        out.extend(index.iter().map(|i| *i as f64));
+        out.extend(&axes.eigenvalues);
+        out.extend(r.weighted.as_ref().ok_or("No constraints.")?);
+        out.extend(&axes.coordinates);
+        out.extend(&rest.eigenvalues[..rest.n_axes]);
+        out.extend(&rest.coordinates);
+        for term in &constraints {
+            match term {
+                Term::Numeric(v) => out.extend(ordination::biplot(&r, v)),
+                Term::Factor(_) => out.extend(std::iter::repeat_n(f64::NAN, axes.n_axes)),
+            }
+        }
+        Ok(out)
+    };
+    finish(run())
+}
+
+/// Fits one variable onto an ordination (`vegan::envfit`), on the samples that have a value for it.
+/// `scores` holds n rows of k axes. Result: status (0 fitted, 1 too few samples, 2 one value, 3 all values
+/// unique, 5 no variation), samples, r², p; then for a numeric variable its direction (k numbers, length 1),
+/// for groups one centroid of k numbers per group code (NaN for groups without samples).
+///
+/// # Safety
+/// `scores` must hold n * k numbers and `variable` n.
+#[no_mangle]
+pub unsafe extern "C" fn envfit_variable(scores: *const f64, n: usize, k: usize, variable: *const f64, kind: f64, seed: u32, permutations: usize) -> i32 {
+    let variable = term(variable, n, kind);
+    let index = missing::complete_cases(&[&variable]);
+    let m = index.len();
+    let all = from_raw_parts(scores, n * k);
+    let run = || -> Vec<f64> {
+        if m < k + 2 {
+            return vec![1.0];
+        }
+        let variable = missing::subset(&variable, &index);
+        let distinct = missing::distinct(&variable);
+        if distinct < 2 {
+            return vec![2.0];
+        }
+        let points = Matrix::from_rows(m, k, index.iter().flat_map(|i| all[i * k..(i + 1) * k].iter().copied()).collect());
+        let Ok(permuter) = Permuter::new(m, &Scheme::Free, seed) else { return vec![1.0] };
+        let fit = crate::envfit::Fit { permutations, permuter: &permuter, threads: 1 };
+        match &variable {
+            Term::Numeric(v) => match crate::envfit::vector(&points, v, &fit) {
+                Ok(f) => [vec![0.0, m as f64, f.r2, f.p], f.direction].concat(),
+                Err(_) => vec![5.0],
+            },
+            Term::Factor(_) if distinct >= m => vec![3.0],
+            Term::Factor(codes) => match crate::envfit::factor(&points, codes, &fit) {
+                Ok(f) => [vec![0.0, m as f64, f.r2, f.p], f.centroids].concat(),
+                Err(_) => vec![5.0],
+            },
+        }
+    };
+    finish(Ok(run()))
+}

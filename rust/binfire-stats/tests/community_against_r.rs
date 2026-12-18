@@ -7,13 +7,13 @@
 use binfire_stats::design::{model_matrix, PartialDesign, Term};
 use binfire_stats::distance::{self, Metric};
 use binfire_stats::linalg::Matrix;
-use binfire_stats::ordination::{dbrda, forward_selection, SelectionOptions};
+use binfire_stats::ordination::{biplot, dbrda, forward_selection, SelectionOptions};
 use binfire_stats::permanova::{partial, sequential, Gower, Permutations};
 use binfire_stats::permute::{Permuter, Scheme};
 use binfire_stats::{dispersion, transform};
 
 const CASES: [&str; 4] = ["effect3", "null2", "weak4", "uneven"];
-const DISTANCES: [&str; 2] = ["bray", "aitchison"];
+const DISTANCES: [&str; 3] = ["bray", "jaccard", "aitchison"];
 
 fn read(name: &str) -> Vec<Vec<f64>> {
     let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -54,6 +54,7 @@ fn case(name: &str, which: &str) -> Case {
     let c = counts.concat();
     let dist = match which {
         "bray" => distance::matrix(Metric::BrayCurtis, &transform::relative(&c, n, p), n, p, 2),
+        "jaccard" => distance::matrix(Metric::Jaccard, &transform::presence_absence(&c), n, p, 2),
         _ => distance::matrix(Metric::Euclidean, &transform::clr(&c, n, p), n, p, 2),
     };
     let codes: Vec<u32> = read(&format!("{name}_groups.txt"))[0].iter().map(|v| *v as u32).collect();
@@ -208,6 +209,11 @@ fn adjusted_pcoa_and_dbrda_match_vegan() {
                 close(&format!("{tag} residual eigenvalue {k}"), m.unconstrained.eigenvalues[k], r[3 + kc + k], 1e-9);
             }
             same_axes(&format!("{tag} dbRDA"), &constrained.coordinates, constrained.n_axes, &points);
+            same_axes(&format!("{tag} dbRDA wa"), m.weighted.as_ref().unwrap(), constrained.n_axes, &read(&format!("{name}_{which}_dbrda_wa.txt")));
+            let arrow = biplot(&m, &c.x.columns()[0]);
+            for (k, r) in read(&format!("{name}_{which}_dbrda_biplot.txt"))[0].iter().enumerate() {
+                close(&format!("{tag} biplot {k}"), arrow[k].abs(), r.abs(), 1e-8);
+            }
         }
     }
 }

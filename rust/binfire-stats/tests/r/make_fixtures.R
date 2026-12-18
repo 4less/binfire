@@ -64,7 +64,7 @@ make_case <- function(name, n, p, k, effect, zeros, seed) {
   meta <- data.frame(g, x, z, batch, noise)
   rows <- function(a) cbind(a$Df, a$SumOfSqs, a$R2, a$F, a$`Pr(>F)`)
 
-  for (d in list(list("bray", bray), list("aitchison", aitchison))) {
+  for (d in list(list("bray", bray), list("jaccard", jaccard), list("aitchison", aitchison))) {
     D <- d[[2]]; tag <- paste0(name, "_", d[[1]])
     set.seed(1); write_matrix(rows(adonis2(D ~ x, permutations = 9999)), paste0(tag, "_numeric.txt"))
     set.seed(1); write_matrix(rows(adonis2(D ~ z + batch + g, data = meta, by = "margin", permutations = 9999)), paste0(tag, "_margin.txt"))
@@ -89,6 +89,9 @@ make_case <- function(name, n, p, k, effect, zeros, seed) {
     kc <- min(2, length(m2$CCA$eig))
     write_matrix(matrix(c(m2$tot.chi, m2$pCCA$tot.chi, m2$CCA$tot.chi, m2$CCA$eig[1:kc], m2$CA$eig[1:3]) * k1, nrow = 1), paste0(tag, "_dbrda_eigen.txt"))
     write_matrix(m2$CCA$u[, 1:kc] %*% diag(sqrt(m2$CCA$eig[1:kc] * k1), kc), paste0(tag, "_dbrda_points.txt"))
+    # Where the samples themselves lie (wa), and the direction of the numeric constraint x.
+    write_matrix(m2$CCA$wa[, 1:kc] %*% diag(sqrt(m2$CCA$eig[1:kc] * k1), kc), paste0(tag, "_dbrda_wa.txt"))
+    write_matrix(m2$CCA$biplot["x", 1:kc, drop = FALSE], paste0(tag, "_dbrda_biplot.txt"))
 
     # Forward selection. Candidates in this order: g, x, z, batch, noise (numbered from 0 in the output).
     set.seed(1)

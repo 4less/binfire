@@ -173,6 +173,8 @@ export interface PCoAResult {
   nAxes: number;
   /** Each axis' share of the total variation (its eigenvalue over the sum of all, as in ape::pcoa) */
   varianceExplained: number[];
+  /** Names of the axes when they are not principal coordinates, e.g. dbRDA1, dbRDA2, MDS1. */
+  axisNames?: string[];
   /** Set when the effect of metadata columns was removed; `varianceExplained` is then a share of what is left. */
   adjusted?: {
     covariates: string[];
@@ -207,6 +209,55 @@ export interface MetadataAssociation {
   pValue: number;
   /** Benjamini–Hochberg FDR across the tested variables. */
   qValue: number;
+}
+
+/** A metadata variable fitted onto the axes of an ordination (`vegan::envfit`). */
+export interface EnvfitRow {
+  variable: string;
+  kind: 'categorical' | 'numeric';
+  n: number;
+  /** How much of the variable (numeric) or of the spread of the points (groups) the axes account for. */
+  r2: number;
+  pValue: number;
+  qValue: number;
+  /** Numeric: direction of the arrow, length 1; draw it scaled by √r². */
+  direction?: number[];
+  /** Groups: mean position of each. */
+  centroids?: { level: string; at: number[] }[];
+}
+
+export interface EnvfitResult {
+  /** Number of axes the variables were fitted onto (the first ones). */
+  axes: number;
+  permutations: number;
+  /** Strongest first. */
+  rows: EnvfitRow[];
+  skipped: { variable: string; reason: string }[];
+}
+
+/** Constrained ordination: `dbrda(dist ~ constraints + Condition(covariates))`. */
+export interface DbrdaResult {
+  /** Sample positions: the constrained axes first, then axes of what is left. */
+  pcoaResult: PCoAResult;
+  constraints: string[];
+  covariates: string[];
+  n: number;
+  /** Shares of the total variation: explained by the constraints, and removed by the covariates. */
+  constrained: number;
+  conditioned: number;
+  constrainedAxes: number;
+  df: number;
+  dfResidual: number;
+  fStat: number;
+  pValue: number;
+  adjR2: number;
+  permutations: number;
+  /** Numeric constraints: correlation with each constrained axis. */
+  arrows: { variable: string; direction: number[] }[];
+  /** Groups of categorical constraints: their fitted position. */
+  centroids: { variable: string; level: string; at: number[] }[];
+  /** Each constraint tested after all others (by margin); empty for a single constraint. */
+  terms: { variable: string; df: number; r2: number; fStat: number; pValue: number }[];
 }
 
 export interface PermanovaResult {
@@ -320,6 +371,8 @@ export interface CompareAnalysis extends AnalysisBase {
   normalization: NormalizationMethod;
   /** Also remove the effect of the covariates from the PCoA. */
   adjustPcoa: boolean;
+  /** Variables whose effect the constrained ordination (dbRDA) shows. */
+  constrainBy?: string[];
   /** Variable screen: test and prevalence filter for single taxa, and samples to keep for the independent variables. */
   screenMethod: DAMethod;
   minPrevalence: number;
@@ -427,7 +480,7 @@ export interface ValueRecode {
  * (default); the others isolate one view so a composite block can be "pulled
  * apart" into separate, independently-placeable blocks.
  */
-export type BetaView = 'all' | 'ordination' | 'drivers' | 'simper' | 'ordination3d' | 'scree' | 'heatmap';
+export type BetaView = 'all' | 'ordination' | 'drivers' | 'simper' | 'ordination3d' | 'scree' | 'heatmap' | 'dbrda' | 'envfit';
 
 /** Scale of taxon abundances used as custom-plot variables. `raw` = the values as loaded. */
 export type TaxonScale = 'relative' | 'clr' | 'raw';
@@ -481,6 +534,10 @@ export interface PlotParams {
   nAxes?: number;
   /** Beta only: which sub-plot to show (default 'all' = every view stacked). */
   betaView?: BetaView;
+  /** Beta diversity: variables whose fit (envfit) is drawn onto the PCoA as arrows and centroids. */
+  fitShow?: string[];
+  /** From the analysis: variables the dbRDA is constrained by. */
+  constrainBy?: string[];
   /** Taxonomic barplot: number of top taxa to show before collapsing to "Other". */
   topN?: number;
   /** Taxonomic barplot: names (at the current rank) of taxa to highlight at the base of each bar. */

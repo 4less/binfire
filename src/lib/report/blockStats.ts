@@ -35,11 +35,18 @@ export function blockStatRequests(input: BlockInput, isRawCounts: boolean): Stat
   const covariates = p.covariates ?? [];
   const view = p.betaView ?? 'all';
   const requests: StatRequest[] = [];
+  const ordination = { distanceMetric, normalization, nAxes: p.nAxes ?? 3, ...(p.adjustPcoa ? { covariates } : {}) };
+  if (view === 'dbrda') {
+    const constraints = (p.constrainBy ?? []).filter(c => !covariates.includes(c));
+    return constraints.length > 0 ? [{ type: 'dbrda', viewSpec, params: { distanceMetric, normalization, nAxes: p.nAxes ?? 3, constraints, covariates } }] : [];
+  }
   if (view !== 'drivers' && view !== 'simper') {
-    requests.push({ type: 'ordination', viewSpec, params: { distanceMetric, normalization, nAxes: p.nAxes ?? 3, ...(p.adjustPcoa ? { covariates } : {}) } });
+    requests.push({ type: 'ordination', viewSpec, params: ordination });
+    // The variables are fitted onto the PCoA the block shows.
+    if (view === 'envfit' || ((view === 'all' || view === 'ordination') && (p.fitShow?.length ?? 0) > 0)) requests.push({ type: 'envfit', viewSpec, params: ordination });
   }
   if (view === 'all' || view === 'drivers') requests.push({ type: 'permanova', viewSpec, params: { distanceMetric, normalization, covariates } });
   return requests;
 }
 
-export const STAT_NAMES: Record<StatRequest['type'], string> = { ordination: 'PCoA', permanova: 'PERMANOVA', screen: 'Variable screen' };
+export const STAT_NAMES: Record<StatRequest['type'], string> = { ordination: 'PCoA', permanova: 'PERMANOVA', screen: 'Variable screen', dbrda: 'dbRDA', envfit: 'Variable fit (envfit)' };

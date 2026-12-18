@@ -26,6 +26,14 @@ pub struct Dbrda {
     pub constrained: Option<Axes>,
     /// What is left: the axes of a PCoA adjusted for everything above.
     pub unconstrained: Axes,
+    /// Where the samples themselves lie along the constrained axes (`wa` scores in vegan), laid out and
+    /// scaled like `constrained.coordinates`. Those hold the fitted positions (`lc`), which are the same
+    /// for all samples with the same values of the constraints; these are what a plot shows.
+    pub weighted: Option<Vec<f64>>,
+    /// The constraints' columns of the model with the adjustment variables removed, orthonormal.
+    pub constraint_basis: Vec<Vec<f64>>,
+    /// Intercept and adjustment variables, orthonormal.
+    pub condition_basis: Vec<Vec<f64>>,
 }
 
 fn axes(matrix: &[f64], m: usize, n_axes: usize, threads: usize) -> Result<Axes> {
@@ -58,6 +66,8 @@ pub fn dbrda(g: &Gower, condition: Option<&Matrix>, constraints: Option<&Matrix>
     let conditioned = g.total - (0..m).map(|i| after_condition[i * m + i]).sum::<f64>();
     basis.extend(conditioned_basis);
 
+    let mut weighted = None;
+    let mut constraint_basis = Vec::new();
     let (constrained, rest) = match constraints {
         None => (None, after_condition),
         Some(x) => {
@@ -80,6 +90,7 @@ pub fn dbrda(g: &Gower, condition: Option<&Matrix>, constraints: Option<&Matrix>
             let e = linalg::eigen_symmetric(&small)?;
             let keep = n_axes.min(k);
             let mut coordinates = vec![0.0; m * keep];
+            let mut wa = vec![0.0; m * keep];
             for axis in 0..keep {
                 let scale = e.values[axis].max(0.0).sqrt();
                 let mut u = vec![0.0; m];
@@ -94,14 +105,37 @@ pub fn dbrda(g: &Gower, condition: Option<&Matrix>, constraints: Option<&Matrix>
                 let sign = if largest < 0.0 { -1.0 } else { 1.0 };
                 for i in 0..m {
                     coordinates[i * keep + axis] = sign * scale * u[i];
+                    // R u / λ: the sample's own position; its fitted part is u.
+                    if e.values[axis] > 0.0 {
+                        wa[i * keep + axis] = sign * scale * dot(&after_condition[i * m..(i + 1) * m], &u) / e.values[axis];
+                    }
                 }
             }
+            weighted = Some(wa);
+            constraint_basis = q.clone();
             let total = e.values.iter().sum();
             let constrained = Axes { eigenvalues: e.values[..keep].to_vec(), coordinates, n_axes: keep, total };
             (Some(constrained), project_out(&after_condition, m, &q))
         }
     };
-    Ok(Dbrda { total: g.total, conditioned, constrained, unconstrained: axes(&rest, m, n_axes, threads)? })
+    Ok(Dbrda { total: g.total, conditioned, constrained, unconstrained: axes(&rest, m, n_axes, threads)?, weighted, constraint_basis, condition_basis: basis })
+}
+
+/// Direction of a numeric constraint in a dbRDA plot (`biplot` scores in vegan): the correlation of
+/// the variable with each constrained axis.
+pub fn biplot(r: &Dbrda, values: &[f64]) -> Vec<f64> {
+    let Some(axes) = &r.constrained else { return Vec::new() };
+    let m = values.len();
+    let mean = values.iter().sum::<f64>() / m as f64;
+    let x: Vec<f64> = values.iter().map(|v| v - mean).collect();
+    let length = dot(&x, &x).sqrt();
+    (0..axes.n_axes)
+        .map(|a| {
+            let u: Vec<f64> = (0..m).map(|i| axes.coordinates[i * axes.n_axes + a]).collect();
+            let norm = dot(&u, &u).sqrt();
+            if length > 0.0 && norm > 0.0 { dot(&x, &u) / (length * norm) } else { 0.0 }
+        })
+        .collect()
 }
 
 // ─── Forward selection ────────────────────────────────────────────────────────

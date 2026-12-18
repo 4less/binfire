@@ -1,8 +1,8 @@
 <script lang="ts">
-  import type { PlotBlock, AlphaParams, AlphaDiversityResult, BetaParams, SampleQCMetrics, SampleView, PermanovaResult } from '$lib/types.js';
+  import type { PlotBlock, AlphaParams, AlphaDiversityResult, BetaParams, SampleQCMetrics, SampleView, PermanovaResult, EnvfitResult } from '$lib/types.js';
   import type { AppStore, BlockInput } from '$lib/store.svelte.js';
   import { deriveSampleView, alphaNormalizations, distanceNormalizations, validNormalization, type BarplotOptions, type BarplotResult } from '$lib/computations.js';
-  import { compute, STOPPED, type OrdinationResult, type ViewSpec } from '$lib/compute.js';
+  import { compute, STOPPED, type DbrdaOrdination, type OrdinationResult, type StatRequest, type ViewSpec } from '$lib/compute.js';
   import type { ScreenOptions, VariableScreenResult } from '$lib/variableScreen.js';
   import { blockMethods } from './daMethods.js';
   import VariableScreen from './VariableScreen.svelte';
@@ -163,7 +163,7 @@
     switch (block.plotType) {
       case 'alpha-diversity': return JSON.stringify({ ...alphaParams, groupBy: null });
       // Only what the points depend on: colours, ellipses and the PERMANOVA settings change nothing here.
-      case 'beta-diversity': return JSON.stringify(betaView === 'drivers' || betaView === 'simper' ? null : {
+      case 'beta-diversity': return JSON.stringify(betaView === 'drivers' || betaView === 'simper' || betaView === 'dbrda' ? null : {
         distanceMetric: betaParams.distanceMetric,
         normalization: betaParams.normalization,
         nAxes: betaParams.nAxes,
@@ -254,6 +254,31 @@
     compute.permanova(viewSpec, JSON.parse(permanovaKey), block.id)
       .then(r => { if (!cancelled) { permanova = r; permanovaBusy = false; } })
       .catch(e => { if (!cancelled) { permanova = null; permanovaError = e instanceof Error ? e.message : String(e); permanovaBusy = false; } });
+    return () => { cancelled = true; };
+  });
+
+  // ─── dbRDA and variables on the PCoA (envfit): read from the analysis' results ─
+  let dbrda = $state.raw<DbrdaOrdination | null>(null);
+  let envfit = $state.raw<EnvfitResult | null>(null);
+  let fitError = $state<string | null>(null);
+  const fitKey = $derived(shouldRender ? JSON.stringify((statRequests ?? []).filter(r => r.type === 'dbrda' || r.type === 'envfit')) : '[]');
+
+  $effect(() => {
+    const requests = JSON.parse(fitKey) as StatRequest[];
+    fitError = null;
+    if (!view || notRun || requests.length === 0) {
+      dbrda = null;
+      envfit = null;
+      return;
+    }
+    let cancelled = false;
+    const failed = (e: unknown) => { if (!cancelled) fitError = e instanceof Error ? e.message : String(e); };
+    for (const r of requests) {
+      if (r.type === 'dbrda') compute.dbrda(r.viewSpec, r.params, block.id).then(v => { if (!cancelled) dbrda = v; }, failed);
+      if (r.type === 'envfit') compute.envfit(r.viewSpec, r.params, block.id).then(v => { if (!cancelled) envfit = v; }, failed);
+    }
+    if (!requests.some(r => r.type === 'dbrda')) dbrda = null;
+    if (!requests.some(r => r.type === 'envfit')) envfit = null;
     return () => { cancelled = true; };
   });
 
@@ -497,8 +522,13 @@
               excludeAbsent={params.excludeAbsent ?? false} combine={params.combine} />
           {:else if block.plotType === 'alpha-diversity' && loaded.alpha}
             <AlphaDiversity results={loaded.alpha} params={alphaParams} phyloseqData={loaded.view} {facetBy} {freeY} />
-          {:else if block.plotType === 'beta-diversity' && (loaded.ordination || betaView === 'drivers' || betaView === 'simper')}
-            <BetaDiversity ordination={loaded.ordination ?? null} params={betaParams} phyloseqData={loaded.view} {betaView}
+          {:else if block.plotType === 'beta-diversity' && (loaded.ordination || betaView === 'drivers' || betaView === 'simper' || betaView === 'dbrda' || betaView === 'envfit')}
+            <BetaDiversity ordination={betaView === 'dbrda'
+                ? dbrda && { pcoaResult: dbrda.pcoaResult, distanceMatrix: { sampleNames: dbrda.sampleNames, values: new Float64Array(0), n: dbrda.sampleNames.length } }
+                : loaded.ordination ?? null}
+              params={betaParams} phyloseqData={loaded.view} {betaView}
+              {dbrda} {envfit} {fitError} constraints={params.constrainBy ?? []} fitShow={params.fitShow}
+              onFitShow={(v) => store.updatePlotParams(block.id, { fitShow: v })}
               {permanova} {permanovaBusy} {permanovaError} ellipses={params.ellipses ?? false} {facetBy} simper={runSimper} onColorBy={(v) => store.updatePlotParams(block.id, { groupBy: v })} />
           {/if}
         </ResizablePlot>

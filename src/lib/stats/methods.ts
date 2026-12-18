@@ -7,7 +7,7 @@
  * are spread over the workers of `pool.ts`.
  */
 import type {
-  AlphaDiversityResult, AlphaParams, BetaParams, DAMethod, DAOptions, DifferentialAbundance, DistanceMatrix,
+  AlphaDiversityResult, AlphaParams, BetaParams, DAMethod, DAOptions, DbrdaResult, DifferentialAbundance, DistanceMatrix, EnvfitResult, EnvfitRow,
   MetadataAssociation, NormalizationMethod, PairwiseComparison, PCoAResult, PermanovaResult, PhyloseqData,
   SampleMetadata, SimperResult, SimperRow, TaxonDA
 } from '../types.js';
@@ -215,6 +215,111 @@ export async function computeMetadataPermanova(dist: DistanceMatrix, sampleData:
   // Strongest first by adjusted R², the measure that is comparable across variables.
   rows.sort((a, b) => (Number.isFinite(b.adjR2) ? b.adjR2 : -Infinity) - (Number.isFinite(a.adjR2) ? a.adjR2 : -Infinity));
   return { permutations, covariates: opts.covariates ?? [], rows, skipped };
+}
+
+// ─── Constrained ordination (dbRDA) and variables on the PCoA (envfit) ─────────
+
+const PERMUTATIONS = 999;
+
+/**
+ * Ordination of what `constraints` explain after `covariates` were removed, as
+ * `dbrda(dist ~ constraints + Condition(covariates))`, with a test of all
+ * constraints together and of each after the others. On the samples that have every value.
+ */
+export async function computeDbrda(dist: DistanceMatrix, sampleData: SampleMetadata[], constraints: string[], covariates: string[], nAxes = 3): Promise<DbrdaResult> {
+  const n = dist.n;
+  const column = (v: string) => encode(Array.from({ length: n }, (_, i) => sampleData[i]?.[v]));
+  const x = constraints.map(column), z = covariates.map(column);
+  const out = withStats(call => call.run('dbrda_constrained', call.put(dist.values), n, nAxes, ...putVariables(call, x, n), ...putVariables(call, z, n), SEED, PERMUTATIONS));
+  const [m, kc, ku, total, conditioned, explained, , df, dfResidual, fStat, pValue, adjR2] = out;
+  let at = 12;
+  const take = (len: number) => out.subarray(at, (at += len));
+  const samples = Array.from(take(m)), eigen = take(kc), wa = take(m * kc), lc = take(m * kc), restEigen = take(ku), rest = take(m * ku), arrows = take(constraints.length * kc);
+
+  // The constrained axes first; what is left fills up to the number of axes asked for.
+  const fill = Math.max(0, Math.min(ku, Math.max(2, nAxes) - kc));
+  const k = kc + fill;
+  const coordinates = new Float64Array(m * k);
+  for (let i = 0; i < m; i++) {
+    for (let a = 0; a < kc; a++) coordinates[i * k + a] = wa[i * kc + a];
+    for (let a = 0; a < fill; a++) coordinates[i * k + kc + a] = rest[i * ku + a];
+  }
+  const left = total - conditioned;
+  const share = (e: number) => (left > 0 ? Math.max(e, 0) / left : 0);
+  const pad = (v: number[]) => Array.from({ length: k }, (_, a) => v[a] ?? 0);
+
+  const centroids: DbrdaResult['centroids'] = [];
+  constraints.forEach((variable, j) => {
+    if (x[j].kind === 0) return;
+    x[j].levels.forEach((level, code) => {
+      const members = samples.map((s, i) => (x[j].data[s] === code ? i : -1)).filter(i => i >= 0);
+      if (members.length === 0) return;
+      centroids.push({ variable, level, at: pad(Array.from({ length: kc }, (_, a) => members.reduce((sum, i) => sum + lc[i * kc + a], 0) / members.length)) });
+    });
+  });
+
+  // Each constraint after all others and the covariates; with one constraint that is the test above.
+  const terms = constraints.length < 2 ? [] : await withHeld({ dist: dist.values }, ({ dist: d }) => Promise.all(constraints.map(async (variable, j) => {
+    const others = [...x.filter((_, o) => o !== j), ...z];
+    let head: Float64Array | null = null;
+    const p = await permutationP(PERMUTATIONS, 0, async (from, to) => {
+      const piece = await pool().run({ method: 'permanova_variable', args: [d, n, { put: x[j].data }, x[j].kind, ...variableArgs(others, n), SEED + 1 + j, from, to] });
+      head ??= piece.slice(0, 6);
+      return piece[0] === 0 ? piece.subarray(6) : new Float64Array(to - from);
+    });
+    const h = head!;
+    return h[0] === 0 ? { variable, df: h[2], r2: h[3], fStat: h[5], pValue: p } : { variable, df: 0, r2: NaN, fStat: NaN, pValue: NaN };
+  })));
+
+  return {
+    pcoaResult: {
+      coordinates, nSamples: m, nAxes: k,
+      varianceExplained: [...Array.from(eigen, share), ...Array.from(restEigen.subarray(0, fill), share)],
+      axisNames: [...Array.from({ length: kc }, (_, a) => `dbRDA${a + 1}`), ...Array.from({ length: fill }, (_, a) => `MDS${a + 1}`)],
+      adjusted: { covariates, removed: total > 0 ? conditioned / total : 0, samples }
+    },
+    constraints, covariates, n: m,
+    constrained: total > 0 ? explained / total : 0, conditioned: total > 0 ? conditioned / total : 0, constrainedAxes: kc,
+    df, dfResidual, fStat, pValue, adjR2, permutations: PERMUTATIONS,
+    arrows: constraints.flatMap((variable, j) => (x[j].kind === 0 ? [{ variable, direction: pad(Array.from(arrows.subarray(j * kc, (j + 1) * kc))) }] : [])),
+    centroids, terms
+  };
+}
+
+/** Axes the variables are fitted onto: the two a PCoA plot shows, as `vegan::envfit` does by default. */
+const FIT_AXES = 2;
+
+/** Fits every metadata variable onto the first axes of an ordination (`vegan::envfit`), each on the samples that have a value. */
+export async function computeEnvfit(pcoa: PCoAResult, sampleData: SampleMetadata[]): Promise<EnvfitResult> {
+  const samples = pcoa.adjusted?.samples ?? Array.from({ length: pcoa.nSamples }, (_, i) => i);
+  const m = samples.length, k = Math.min(FIT_AXES, pcoa.nAxes);
+  const scores = new Float64Array(m * k);
+  for (let i = 0; i < m; i++) for (let a = 0; a < k; a++) scores[i * k + a] = pcoa.coordinates[i * pcoa.nAxes + a];
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (const s of samples) for (const key of Object.keys(sampleData[s] ?? {})) if (key !== 'sample_id' && !seen.has(key)) { seen.add(key); names.push(key); }
+
+  const fits = await withHeld({ scores }, ({ scores: held }) => Promise.all(names.map(async (variable, index) => {
+    const v = encode(samples.map(s => sampleData[s]?.[variable]));
+    return { variable, v, out: await pool().run({ method: 'envfit_variable', args: [held, m, k, { put: v.data }, v.kind, SEED + index, PERMUTATIONS] }) };
+  })));
+
+  const rows: EnvfitRow[] = [];
+  const skipped: EnvfitResult['skipped'] = [];
+  for (const { variable, v, out } of fits) {
+    if (out[0] !== 0) { skipped.push({ variable, reason: out[0] === 1 ? 'too few samples with a value' : SKIPPED[out[0]] }); continue; }
+    const values = Array.from(out.subarray(4));
+    rows.push({
+      variable, kind: v.kind === 0 ? 'numeric' : 'categorical', n: out[1], r2: out[2], pValue: out[3], qValue: 1,
+      ...(v.kind === 0 ? { direction: values } : {
+        centroids: v.levels.map((level, code) => ({ level, at: values.slice(code * k, (code + 1) * k) })).filter(c => c.at.length === k && c.at.every(Number.isFinite))
+      })
+    });
+  }
+  const q = withStats(call => fdr(call, rows.map(r => r.pValue)));
+  rows.forEach((r, i) => { r.qValue = q[i]; });
+  rows.sort((a, b) => b.r2 - a.r2);
+  return { axes: k, permutations: PERMUTATIONS, rows, skipped };
 }
 
 // ─── Variable screen ──────────────────────────────────────────────────────────

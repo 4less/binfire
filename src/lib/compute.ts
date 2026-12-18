@@ -4,7 +4,7 @@
  * The dataset is sent to the workers once per upload and cached there, so each
  * beta request only ships the (small) spec and gets typed-array results back.
  */
-import type { AlphaDiversityResult, AlphaParams, SampleQCMetrics, TaxonScale, DAOptions, SampleMetadata, PhyloseqData, BetaParams, SavedFilter, RankLevel, DistanceMatrix, PCoAResult, DifferentialAbundance, PermanovaResult, SimperResult } from './types.js';
+import type { AlphaDiversityResult, AlphaParams, SampleQCMetrics, TaxonScale, DAOptions, SampleMetadata, PhyloseqData, BetaParams, SavedFilter, RankLevel, DistanceMatrix, PCoAResult, DifferentialAbundance, PermanovaResult, SimperResult, DbrdaResult, EnvfitResult } from './types.js';
 import { type BarplotResult, type BarplotOptions } from './computations.js';
 import type { SampleFeatures, TaxonValues } from './sampleFeatures.js';
 import type { ScreenOptions, VariableScreenResult } from './variableScreen.js';
@@ -42,7 +42,9 @@ export const STOPPED = 'stopped';
 export type StatRequest =
   | { type: 'ordination'; viewSpec: ViewSpec; params: DistanceParams & { nAxes: number; covariates?: string[] } }
   | { type: 'permanova'; viewSpec: ViewSpec; params: DistanceParams & { covariates?: string[] } }
-  | { type: 'screen'; viewSpec: ViewSpec; options: ScreenOptions };
+  | { type: 'screen'; viewSpec: ViewSpec; options: ScreenOptions }
+  | { type: 'dbrda'; viewSpec: ViewSpec; params: DbrdaParams }
+  | { type: 'envfit'; viewSpec: ViewSpec; params: DistanceParams & { nAxes: number; covariates?: string[] } };
 
 /** A running variable screen and the blocks waiting for it. */
 interface ScreenJob {
@@ -51,9 +53,18 @@ interface ScreenJob {
 }
 
 type DistanceParams = Pick<BetaParams, 'distanceMetric' | 'normalization'>;
+type DbrdaParams = DistanceParams & { nAxes: number; constraints: string[]; covariates: string[] };
+
+/** A dbRDA as blocks draw it: with the sample names its positions refer to. */
+export interface DbrdaOrdination extends DbrdaResult {
+  sampleNames: string[];
+}
 
 const permanovaRequest = (viewSpec: ViewSpec, p: DistanceParams & { covariates?: string[] }): unknown[] =>
   ['permanova', viewSpec, p.distanceMetric, p.normalization, p.covariates ?? []];
+
+const dbrdaRequest = (viewSpec: ViewSpec, p: DbrdaParams): unknown[] =>
+  ['dbrda', viewSpec, p.distanceMetric, p.normalization, p.nAxes, p.constraints, p.covariates];
 
 function ordinationRequest(viewSpec: ViewSpec, p: DistanceParams & { nAxes: number; covariates?: string[] }): unknown[] {
   const covariates = p.covariates ?? [];
@@ -62,7 +73,11 @@ function ordinationRequest(viewSpec: ViewSpec, p: DistanceParams & { nAxes: numb
 
 /** Identifies the result of a statistic in the cache. */
 export function statKey(r: StatRequest): string {
-  return JSON.stringify(r.type === 'screen' ? ['screen', r.viewSpec, r.options] : r.type === 'permanova' ? permanovaRequest(r.viewSpec, r.params) : ordinationRequest(r.viewSpec, r.params));
+  return JSON.stringify(r.type === 'screen' ? ['screen', r.viewSpec, r.options]
+    : r.type === 'permanova' ? permanovaRequest(r.viewSpec, r.params)
+    : r.type === 'dbrda' ? dbrdaRequest(r.viewSpec, r.params)
+    : r.type === 'envfit' ? ['envfit', ...ordinationRequest(r.viewSpec, r.params).slice(1)]
+    : ordinationRequest(r.viewSpec, r.params));
 }
 
 class ComputeService {
@@ -92,6 +107,8 @@ class ComputeService {
   run(r: StatRequest, analysisId: string, onProgress: (progress: string) => void): Promise<unknown> {
     const owner = `${analysisId}:${statKey(r)}`;
     if (r.type === 'screen') return this.screen(r.viewSpec, r.options, owner, onProgress);
+    if (r.type === 'dbrda') return this.dbrda(r.viewSpec, r.params, owner);
+    if (r.type === 'envfit') return this.envfit(r.viewSpec, r.params, owner);
     return r.type === 'permanova' ? this.permanova(r.viewSpec, r.params, owner) : this.ordination(r.viewSpec, r.params, owner);
   }
 
@@ -394,6 +411,25 @@ class ComputeService {
       const pcoaResult = await this.ask<PCoAResult>('ordination', { type: 'pcoa', viewSpec, dist, nAxes: p.nAxes, covariates });
       const values = dist.n <= HEATMAP_MAX_SAMPLES ? dist.values.slice() : new Float64Array(0);
       return { distanceMatrix: { ...dist, values }, pcoaResult };
+    });
+  }
+
+  /** Ordination constrained by metadata variables, with its tests. Resolves null if < 3 samples. */
+  dbrda(viewSpec: ViewSpec, p: DbrdaParams, owner?: string): Promise<DbrdaOrdination | null> {
+    return this.cached(owner, 'dbrda', dbrdaRequest(viewSpec, p), async () => {
+      const dist = await this.getDistances(viewSpec, p);
+      if (!dist) return null;
+      const result = await this.ask<DbrdaResult>('slow', { type: 'dbrda', viewSpec, dist, nAxes: p.nAxes, constraints: p.constraints, covariates: p.covariates });
+      return { ...result, sampleNames: dist.sampleNames };
+    });
+  }
+
+  /** Every metadata variable fitted onto the first two axes of the PCoA. Resolves null if < 3 samples. */
+  envfit(viewSpec: ViewSpec, p: DistanceParams & { nAxes: number; covariates?: string[] }, owner?: string): Promise<EnvfitResult | null> {
+    return this.cached(owner, 'envfit', ['envfit', ...ordinationRequest(viewSpec, p).slice(1)], async () => {
+      // Not under this owner: the PCoA is only needed here, and a block that shows it asks for it itself.
+      const ordination = await this.ordination(viewSpec, p);
+      return ordination && this.ask<EnvfitResult>('slow', { type: 'envfit', viewSpec, pcoa: ordination.pcoaResult });
     });
   }
 

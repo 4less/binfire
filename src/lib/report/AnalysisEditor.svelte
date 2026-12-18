@@ -115,6 +115,12 @@
       <input id="an-pcoa-{a.id}" type="checkbox" checked={a.adjustPcoa} onchange={(e) => set({ adjustPcoa: e.currentTarget.checked })} />
     </SettingRow>
   {/if}
+  {#if a.kind === 'compare'}
+    <SettingRow label="Constrain by" help="Constrained ordination (dbRDA, as dbrda in vegan). The plot then shows only the variation these variables explain, with a permutation test of all of them together and of each after the others. Variables under Adjust for are removed first (partial dbRDA). Shown by a Beta Diversity block with the view “Constrained ordination (dbRDA)”.">
+      <TaxonMultiSelect noun="variables" options={store.metadataColumns.filter(c => !a.covariates.includes(c))} selected={(a.constrainBy ?? []).filter(c => !a.covariates.includes(c))}
+        onChange={(v) => set({ constrainBy: v })} placeholder="Nothing (no dbRDA)" />
+    </SettingRow>
+  {/if}
   {#if a.kind === 'taxa'}{@render prevalence(a.minPrevalence)}{/if}
 
   {#if a.kind === 'compare' && screened}
