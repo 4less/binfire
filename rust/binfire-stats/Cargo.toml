@@ -1,0 +1,13 @@
+[package]
+name = "binfire-stats"
+version = "0.1.0"
+edition = "2021"
+description = "The statistics of binfire. Runs in the browser as WebAssembly and is tested against R."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
