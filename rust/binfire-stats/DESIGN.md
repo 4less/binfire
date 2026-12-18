@@ -145,11 +145,14 @@ Where R packages disagree with each other, the chosen reference is stated.
 | `simper` | done, matches `vegan::simper` |
 | `envfit`: arrows for numeric variables, centroids for groups, r² and permutation p | done, matches `vegan::envfit` |
 | Still open in layer 5: UniFrac, Faith's PD and trees, NMDS, PCA/RDA/CCA on raw tables, ANOSIM, Mantel, MRPP, variance partitioning, PERMDISP to spatial medians, CSS, robust CLR with matrix completion, pairwise PERMANOVA | not started |
-| `diffabund`, `screen`, `confounding` | not started (step 5) |
+| `diffabund`: five methods, grouping or numeric variable, covariates, pairwise tests, FDR | done, 3,500 taxon results match base R |
+| `association`: tests and strength between two metadata variables, separability | done, matches R |
+| `screen`: PERMANOVA and PERMDISP for every variable, with missing values | done, matches `adonis2` and `betadisper` |
+| `missing`: complete cases, subsets | done |
+| Still open in differential abundance: ALDEx2, ANCOM-BC2, LinDA | not started (step 7) |
 
-What binfire uses today and is still only in TypeScript: the five differential abundance
-methods as a per-taxon pipeline, the Variable Screen as a whole, and the checks between
-metadata variables. Their building blocks (rank tests, models, FDR, Fisher, chi-square) are done.
+Every statistic binfire calculates today now has a tested Rust version. The app itself still
+runs the TypeScript versions until step 6 connects it.
 
 ## 6. Order of work
 
