@@ -117,7 +117,8 @@
     ranks: [params.rankLevel ?? ''],
     method: blockMethods(params.daMethods)[0] ?? 'clr-rank',
     minPrevalence: (params.minPrevalence ?? 0) / 100,
-    minComplete: (params.minComplete ?? 70) / 100
+    minComplete: (params.minComplete ?? 70) / 100,
+    ...(params.variables ? { variables: params.variables } : {})
   } satisfies ScreenOptions));
   const screenOptions = $derived(JSON.parse(screenKey) as ScreenOptions);
 
@@ -243,7 +244,8 @@
     ? JSON.stringify({
       distanceMetric: betaParams.distanceMetric,
       normalization: betaParams.normalization,
-      covariates: betaParams.covariates
+      covariates: betaParams.covariates,
+      ...(params.variables ? { variables: params.variables } : {})
     }) : null);
 
   $effect(() => {

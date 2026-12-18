@@ -163,7 +163,7 @@ export async function computeMetadataPermanova(dist: DistanceMatrix, sampleData:
   const names: string[] = [];
   const seen = new Set<string>();
   for (const rec of sampleData) {
-    for (const k of Object.keys(rec ?? {})) if (k !== 'sample_id' && !seen.has(k)) { seen.add(k); names.push(k); }
+    for (const k of Object.keys(rec ?? {})) if (k !== 'sample_id' && !seen.has(k)) { seen.add(k); if (!opts.variables || opts.variables.includes(k) || opts.covariates?.includes(k)) names.push(k); }
   }
   const column = new Map(names.map(v => [v, encode(Array.from({ length: n }, (_, i) => sampleData[i]?.[v]))]));
   const adjustFor = (variable: string) => (opts.covariates ?? []).filter(c => c !== variable && seen.has(c));
@@ -290,14 +290,14 @@ export async function computeDbrda(dist: DistanceMatrix, sampleData: SampleMetad
 const FIT_AXES = 2;
 
 /** Fits every metadata variable onto the first axes of an ordination (`vegan::envfit`), each on the samples that have a value. */
-export async function computeEnvfit(pcoa: PCoAResult, sampleData: SampleMetadata[]): Promise<EnvfitResult> {
+export async function computeEnvfit(pcoa: PCoAResult, sampleData: SampleMetadata[], only?: string[]): Promise<EnvfitResult> {
   const samples = pcoa.adjusted?.samples ?? Array.from({ length: pcoa.nSamples }, (_, i) => i);
   const m = samples.length, k = Math.min(FIT_AXES, pcoa.nAxes);
   const scores = new Float64Array(m * k);
   for (let i = 0; i < m; i++) for (let a = 0; a < k; a++) scores[i * k + a] = pcoa.coordinates[i * pcoa.nAxes + a];
   const names: string[] = [];
   const seen = new Set<string>();
-  for (const s of samples) for (const key of Object.keys(sampleData[s] ?? {})) if (key !== 'sample_id' && !seen.has(key)) { seen.add(key); names.push(key); }
+  for (const s of samples) for (const key of Object.keys(sampleData[s] ?? {})) if (key !== 'sample_id' && !seen.has(key)) { seen.add(key); if (!only || only.includes(key)) names.push(key); }
 
   const fits = await withHeld({ scores }, ({ scores: held }) => Promise.all(names.map(async (variable, index) => {
     const v = encode(samples.map(s => sampleData[s]?.[variable]));
@@ -526,6 +526,7 @@ export async function computeVariableScreen(
 ): Promise<VariableScreenResult> {
   const permanova = await computeMetadataPermanova(dist, sampleData, {
     covariates: options.covariates,
+    variables: options.variables,
     budget: 1.5e11,
     minPermutations: 199,
     stopAfter: STOP_AFTER,

@@ -5,6 +5,7 @@
   import TableView, { type TableColumn } from '../report/TableView.svelte';
   import { themedLayout, COLORS } from '../plotTheme.js';
   import type { AssociationsResult } from '../types.js';
+  import { groupsAt } from '../associationGroups.js';
 
   interface Props {
     result: AssociationsResult;
@@ -30,21 +31,7 @@
   const pairOf = (a: number, b: number) => byPair.get(Math.min(a, b) * k + Math.max(a, b));
 
   /** Groups of variables joined at or above the cut-off, in the order of the tree. */
-  const groups = $derived.by(() => {
-    const parent = Array.from({ length: 2 * k }, (_, i) => i);
-    const root = (i: number): number => { while (parent[i] !== i) i = parent[i] = parent[parent[i]]; return i; };
-    const node = (v: number) => (v < 0 ? -v - 1 : k + v - 1);
-    result.merge.forEach(([a, b, height], m) => {
-      const ra = root(node(a)), rb = root(node(b));
-      if (height <= 1 - cutoff + 1e-12) { parent[ra] = k + m; parent[rb] = k + m; }
-    });
-    const found = new Map<number, number[]>();
-    for (const v of result.order) {
-      const r = root(v);
-      found.set(r, [...(found.get(r) ?? []), v]);
-    }
-    return [...found.values()].filter(g => g.length > 1);
-  });
+  const groups = $derived(groupsAt(result, cutoff));
 
   const chart = $derived.by(() => {
     const z: (number | null)[][] = [], text: string[][] = [];

@@ -42,10 +42,10 @@ type InMsg =
   | { type: 'setSampleData'; id: number; sampleData: SampleMetadata[] }
   | { type: 'distances'; id: number; viewSpec: ViewSpec; distanceMetric: BetaParams['distanceMetric']; normalization: BetaParams['normalization'] }
   | { type: 'pcoa'; id: number; viewSpec: ViewSpec; dist: DistanceMatrix; nAxes: number; covariates: string[] }
-  | { type: 'permanova'; id: number; viewSpec: ViewSpec; dist: DistanceMatrix; covariates: string[] }
+  | { type: 'permanova'; id: number; viewSpec: ViewSpec; dist: DistanceMatrix; covariates: string[]; variables?: string[] }
   | { type: 'associations'; id: number; viewSpec: ViewSpec; variables: string[] }
   | { type: 'dbrda'; id: number; viewSpec: ViewSpec; dist: DistanceMatrix; nAxes: number; constraints: string[]; covariates: string[] }
-  | { type: 'envfit'; id: number; viewSpec: ViewSpec; pcoa: PCoAResult }
+  | { type: 'envfit'; id: number; viewSpec: ViewSpec; pcoa: PCoAResult; variables?: string[] }
   | { type: 'simper'; id: number; viewSpec: ViewSpec; betaParams: BetaParams; groupBy: string; groupA: string; groupB: string }
   | { type: 'diff'; id: number; viewSpec: ViewSpec; options: DAOptions }
   | { type: 'screen'; id: number; viewSpec: ViewSpec; dist: DistanceMatrix; options: ScreenOptions }
@@ -136,7 +136,7 @@ self.onmessage = async (e: MessageEvent<InMsg>) => {
       }
       case 'permanova': {
         const { sampleData } = deriveSampleView(dataset, msg.viewSpec);
-        post({ id: msg.id, result: await computeMetadataPermanova(msg.dist, sampleData, { covariates: msg.covariates }) });
+        post({ id: msg.id, result: await computeMetadataPermanova(msg.dist, sampleData, { covariates: msg.covariates, variables: msg.variables }) });
         return;
       }
       case 'associations': {
@@ -152,7 +152,7 @@ self.onmessage = async (e: MessageEvent<InMsg>) => {
       }
       case 'envfit': {
         const { sampleData } = deriveSampleView(dataset, msg.viewSpec);
-        post({ id: msg.id, result: await computeEnvfit(msg.pcoa, sampleData) });
+        post({ id: msg.id, result: await computeEnvfit(msg.pcoa, sampleData, msg.variables) });
         return;
       }
       case 'simper': {

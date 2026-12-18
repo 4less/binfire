@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { variablePicker } from './variablePicker.svelte.js';
   import type { Analysis, CompareAnalysis, DAMethod, NormalizationMethod } from '$lib/types.js';
   import type { AppStore } from '$lib/store.svelte.js';
   import type { AnalysisChanges } from '$lib/analyses.js';
@@ -70,6 +71,25 @@
     <button type="button" class="link" onclick={onOpenFilters}>Edit filters</button>
   </SettingRow>
 
+  {#if a.kind === 'compare' || a.kind === 'metadata'}
+    <SettingRow label="Variables" for="an-vf-{a.id}" help={a.kind === 'metadata'
+      ? 'The metadata variables that are compared with each other. To leave some out, or to use only some, choose a variable filter. Once this analysis has been run, “Select variables” opens a window that lists every variable with its values, groups related ones and suggests one per group. The selection is saved as a filter and is not applied to this analysis by itself.'
+      : 'The metadata variables that are tested: in the PERMANOVA table, the Variable Screen and the fit onto the PCoA (envfit). To leave some out, or to use only some, choose a variable filter. Filters are made under Filters, or with “Select variables” in a Metadata associations analysis that has been run. Variables under Adjust for are always tested. Fewer variables also mean a milder correction for multiple testing.'}>
+      <select id="an-vf-{a.id}" class="select-field" value={a.variableFilter ?? ''} onchange={(e) => set({ variableFilter: e.currentTarget.value || null })}>
+        <option value="">All variables</option>
+        {#each store.variableFilters as f}<option value={f.id}>{f.name} ({store.filteredVariables(f.id)?.length ?? 0})</option>{/each}
+      </select>
+      {#if a.kind === 'metadata'}
+        <button type="button" class="link" data-testid="open-picker" disabled={!store.associationsRun(a.id)}
+          title={store.associationsRun(a.id) ? 'Select variables with their values and groups in view' : 'Run this analysis first: the groups of related variables come from its result'}
+          onclick={() => variablePicker.show({ analysisId: a.id })}>Select variables</button>
+        {#if !store.associationsRun(a.id)}<span class="note">after a run</span>{/if}
+      {:else}
+        <button type="button" class="link" onclick={onOpenFilters}>Edit filters</button>
+      {/if}
+    </SettingRow>
+  {/if}
+
   {#if store.taxonFilters.length > 0 && a.kind !== 'metadata'}
     <SettingRow label="Taxa" for="an-tf-{a.id}">
       <select id="an-tf-{a.id}" class="select-field" value={a.taxonFilter ?? ''} onchange={(e) => set({ taxonFilter: e.currentTarget.value || null })}>
@@ -79,11 +99,7 @@
     </SettingRow>
   {/if}
 
-  {#if a.kind === 'metadata'}
-    <SettingRow label="Variables" help="The metadata variables to compare with each other. Leave empty to compare all of them. Variables with a single value, and categories where every sample has its own value, are left out.">
-      <TaxonMultiSelect noun="variables" options={store.metadataColumns} selected={a.variables} onChange={(v) => set({ variables: v })} placeholder="All variables" />
-    </SettingRow>
-  {:else}
+  {#if a.kind !== 'metadata'}
   <SettingRow label="Ranks" help={a.kind === 'taxa' ? 'Each rank is tested separately.' : 'Each rank is calculated separately. A block shows one of them; with several, pick it under “Rank level” in the parameters of the block.'}>
     <TaxonMultiSelect noun="ranks" options={['', ...store.taxonomyRanks]} labels={{ '': 'OTU / ASV' }} selected={a.ranks}
       onChange={setRanks} placeholder="Pick at least one rank" />
@@ -152,5 +168,7 @@
   .settings { display: flex; flex-direction: column; gap: 0.5rem; padding: 1rem; border-radius: 0.5rem; background: var(--md-sys-color-surface-container); border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 40%, transparent); }
   h3 { margin-top: 0.5rem; font-size: 0.75rem; font-weight: 700; color: var(--md-sys-color-on-surface-variant); }
   .link { flex-shrink: 0; font-size: 0.75rem; color: var(--md-sys-color-primary); }
+  .link:disabled { opacity: 0.4; cursor: not-allowed; }
+  .note { flex-shrink: 0; font-size: 0.6875rem; color: var(--md-sys-color-on-surface-variant); }
   .link:hover { text-decoration: underline; }
 </style>

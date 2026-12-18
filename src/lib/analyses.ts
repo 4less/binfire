@@ -25,7 +25,7 @@ export const needsAnalysis = (plotType: PlotType) => ANALYSIS_KIND[plotType] !==
 
 export function newAnalysis(kind: Analysis['kind']): Omit<CompareAnalysis, 'id'> | Omit<TaxaAnalysis, 'id'> | Omit<AlphaAnalysis, 'id'> | Omit<MetadataAnalysis, 'id'> {
   const base = { name: '', sampleFilter: null, taxonFilter: null };
-  if (kind === 'metadata') return { kind, ...base, ranks: [''], variables: [] };
+  if (kind === 'metadata') return { kind, ...base, ranks: [''] };
   if (kind === 'alpha') return { kind, ...base, ranks: [''], normalization: 'rarefaction' };
   return kind === 'taxa'
     ? { kind, ...base, covariates: [], minPrevalence: 10, variable: null, ranks: [], methods: [...DEFAULT_DA_METHODS] }
@@ -38,7 +38,7 @@ export function analysisParams(a: Analysis, plotType: PlotType, own: Pick<PlotPa
   const { sampleFilter, taxonFilter } = a;
   // The block shows one of the analysis' ranks.
   const rankLevel = (a.ranks.includes(rank ?? '') ? rank : a.ranks[0]) || null;
-  if (a.kind === 'metadata') return { sampleFilter, taxonFilter: null, rankLevel: null, variables: a.variables };
+  if (a.kind === 'metadata') return { sampleFilter, taxonFilter: null, rankLevel: null };
   if (a.kind === 'alpha') return { sampleFilter, taxonFilter, rankLevel, normalization: a.normalization };
   const { covariates, minPrevalence } = a;
   if (plotType === 'abundance-plot' && a.kind === 'taxa') {

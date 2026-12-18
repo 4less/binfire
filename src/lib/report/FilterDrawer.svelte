@@ -1,6 +1,8 @@
 <script lang="ts">
   import type { AppStore } from '$lib/store.svelte.js';
   import FilterEditor from './FilterEditor.svelte';
+  import TaxonMultiSelect from './TaxonMultiSelect.svelte';
+  import { variablePicker } from './variablePicker.svelte.js';
 
   interface Props {
     store: AppStore;
@@ -63,6 +65,43 @@
             <FilterEditor filter={f} fields={store.taxonomyRanks}
               onChange={(u) => store.updateTaxonFilter(f.id, u)}
               onRemove={() => store.removeTaxonFilter(f.id)} />
+          {/each}
+        </div>
+      {/if}
+    </section>
+
+    <!-- Variable filters -->
+    <section data-testid="variable-filters">
+      <div class="flex items-center justify-between mb-3">
+        <span class="text-[10px] uppercase font-bold tracking-widest text-on-surface-variant">Variable filters</span>
+        <button onclick={() => variablePicker.show()} data-testid="new-variable-filter"
+          class="text-primary hover:bg-primary/10 rounded px-2 py-0.5 text-[11px] flex items-center gap-1">
+          <span class="material-symbols-outlined text-xs">add</span>New
+        </button>
+      </div>
+      {#if store.variableFilters.length === 0}
+        <p class="text-[11px] text-on-surface-variant/60 italic">No variable filters yet. Choose which metadata variables an analysis looks at.</p>
+      {:else}
+        <div class="space-y-3">
+          {#each store.variableFilters as f (f.id)}
+            <div class="rounded border border-outline-variant/30 p-3 space-y-2">
+              <div class="flex items-center gap-2">
+                <input class="select-field flex-1 min-w-0" value={f.name} aria-label="Name of the filter"
+                  onchange={(e) => store.updateVariableFilter(f.id, { name: e.currentTarget.value.trim() || f.name })} />
+                <button onclick={() => store.removeVariableFilter(f.id)} class="text-on-surface-variant hover:text-on-surface" aria-label="Delete filter" title="Delete filter">
+                  <span class="material-symbols-outlined text-sm">delete</span>
+                </button>
+              </div>
+              <select class="select-field w-full" value={f.mode} aria-label="How the list is used"
+                onchange={(e) => store.updateVariableFilter(f.id, { mode: e.currentTarget.value as 'include' | 'exclude' })}>
+                <option value="exclude">All variables except these</option>
+                <option value="include">Only these variables</option>
+              </select>
+              <TaxonMultiSelect noun="variables" options={store.metadataColumns} selected={f.variables}
+                onChange={(v) => store.updateVariableFilter(f.id, { variables: v })} placeholder="Pick variables" />
+              <p class="text-[10px] text-on-surface-variant">{store.filteredVariables(f.id)?.length ?? 0} of {store.metadataColumns.length} variables are used.
+                <button type="button" class="text-primary underline" onclick={() => variablePicker.show({ filterId: f.id })}>Select in a window</button></p>
+            </div>
           {/each}
         </div>
       {/if}

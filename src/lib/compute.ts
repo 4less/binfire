@@ -41,11 +41,11 @@ export const STOPPED = 'stopped';
 /** A statistic that an analysis runs and blocks read. */
 export type StatRequest =
   | { type: 'ordination'; viewSpec: ViewSpec; params: DistanceParams & { nAxes: number; covariates?: string[] } }
-  | { type: 'permanova'; viewSpec: ViewSpec; params: DistanceParams & { covariates?: string[] } }
+  | { type: 'permanova'; viewSpec: ViewSpec; params: DistanceParams & { covariates?: string[]; variables?: string[] } }
   | { type: 'screen'; viewSpec: ViewSpec; options: ScreenOptions }
   | { type: 'associations'; viewSpec: ViewSpec; variables: string[] }
   | { type: 'dbrda'; viewSpec: ViewSpec; params: DbrdaParams }
-  | { type: 'envfit'; viewSpec: ViewSpec; params: DistanceParams & { nAxes: number; covariates?: string[] } };
+  | { type: 'envfit'; viewSpec: ViewSpec; params: EnvfitParams };
 
 /** A running variable screen and the blocks waiting for it. */
 interface ScreenJob {
@@ -54,6 +54,7 @@ interface ScreenJob {
 }
 
 type DistanceParams = Pick<BetaParams, 'distanceMetric' | 'normalization'>;
+type EnvfitParams = DistanceParams & { nAxes: number; covariates?: string[]; variables?: string[] };
 type DbrdaParams = DistanceParams & { nAxes: number; constraints: string[]; covariates: string[] };
 
 /** A dbRDA as blocks draw it: with the sample names its positions refer to. */
@@ -61,8 +62,11 @@ export interface DbrdaOrdination extends DbrdaResult {
   sampleNames: string[];
 }
 
-const permanovaRequest = (viewSpec: ViewSpec, p: DistanceParams & { covariates?: string[] }): unknown[] =>
-  ['permanova', viewSpec, p.distanceMetric, p.normalization, p.covariates ?? []];
+const permanovaRequest = (viewSpec: ViewSpec, p: DistanceParams & { covariates?: string[]; variables?: string[] }): unknown[] =>
+  ['permanova', viewSpec, p.distanceMetric, p.normalization, p.covariates ?? [], ...(p.variables ? [p.variables] : [])];
+
+const envfitRequest = (viewSpec: ViewSpec, p: EnvfitParams): unknown[] =>
+  ['envfit', ...ordinationRequest(viewSpec, p).slice(1), ...(p.variables ? [{ variables: p.variables }] : [])];
 
 const dbrdaRequest = (viewSpec: ViewSpec, p: DbrdaParams): unknown[] =>
   ['dbrda', viewSpec, p.distanceMetric, p.normalization, p.nAxes, p.constraints, p.covariates];
@@ -78,7 +82,7 @@ export function statKey(r: StatRequest): string {
     : r.type === 'associations' ? ['associations', r.viewSpec, r.variables]
     : r.type === 'permanova' ? permanovaRequest(r.viewSpec, r.params)
     : r.type === 'dbrda' ? dbrdaRequest(r.viewSpec, r.params)
-    : r.type === 'envfit' ? ['envfit', ...ordinationRequest(r.viewSpec, r.params).slice(1)]
+    : r.type === 'envfit' ? envfitRequest(r.viewSpec, r.params)
     : ordinationRequest(r.viewSpec, r.params));
 }
 
@@ -433,19 +437,19 @@ class ComputeService {
   }
 
   /** Every metadata variable fitted onto the first two axes of the PCoA. Resolves null if < 3 samples. */
-  envfit(viewSpec: ViewSpec, p: DistanceParams & { nAxes: number; covariates?: string[] }, owner?: string): Promise<EnvfitResult | null> {
-    return this.cached(owner, 'envfit', ['envfit', ...ordinationRequest(viewSpec, p).slice(1)], async () => {
+  envfit(viewSpec: ViewSpec, p: EnvfitParams, owner?: string): Promise<EnvfitResult | null> {
+    return this.cached(owner, 'envfit', envfitRequest(viewSpec, p), async () => {
       // Not under this owner: the PCoA is only needed here, and a block that shows it asks for it itself.
       const ordination = await this.ordination(viewSpec, p);
-      return ordination && this.ask<EnvfitResult>('slow', { type: 'envfit', viewSpec, pcoa: ordination.pcoaResult });
+      return ordination && this.ask<EnvfitResult>('slow', { type: 'envfit', viewSpec, pcoa: ordination.pcoaResult, variables: p.variables });
     });
   }
 
   /** PERMANOVA of every metadata variable. Resolves null if < 3 samples. */
-  permanova(viewSpec: ViewSpec, p: DistanceParams & { covariates?: string[] }, owner?: string): Promise<PermanovaResult | null> {
+  permanova(viewSpec: ViewSpec, p: DistanceParams & { covariates?: string[]; variables?: string[] }, owner?: string): Promise<PermanovaResult | null> {
     return this.cached(owner, 'permanova', permanovaRequest(viewSpec, p), async () => {
       const dist = await this.getDistances(viewSpec, p);
-      return dist && this.ask<PermanovaResult>('slow', { type: 'permanova', viewSpec, dist, covariates: p.covariates ?? [] });
+      return dist && this.ask<PermanovaResult>('slow', { type: 'permanova', viewSpec, dist, covariates: p.covariates ?? [], variables: p.variables });
     });
   }
 }

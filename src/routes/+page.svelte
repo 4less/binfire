@@ -9,6 +9,8 @@
   import { analysisView } from '$lib/report/analysisView.svelte.js';
   import SaveDialog from '$lib/report/SaveDialog.svelte';
   import SettingsDialog from '$lib/report/SettingsDialog.svelte';
+  import VariableSelectDialog from '$lib/report/VariableSelectDialog.svelte';
+  import { variablePicker } from '$lib/report/variablePicker.svelte.js';
   import PdfDialog from '$lib/report/PdfDialog.svelte';
   import PdfProgress from '$lib/report/PdfProgress.svelte';
   import { pdfJob, pdfBlocks, type PdfBlocks } from '$lib/report/pdfJob.svelte.js';
@@ -288,8 +290,8 @@
       <button onclick={() => toggleDrawer('filters')}
         class="btn-secondary flex items-center gap-2 text-xs py-1.5 {drawer === 'filters' ? '!text-primary' : ''}">
         <span class="material-symbols-outlined text-sm">filter_alt</span>Filters
-        {#if store.sampleFilters.length + store.taxonFilters.length > 0}
-          <span class="text-[9px] font-mono">{store.sampleFilters.length + store.taxonFilters.length}</span>
+        {#if store.sampleFilters.length + store.taxonFilters.length + store.variableFilters.length > 0}
+          <span class="text-[9px] font-mono">{store.sampleFilters.length + store.taxonFilters.length + store.variableFilters.length}</span>
         {/if}
       </button>
       <label class="btn-secondary flex items-center gap-2 text-xs py-1.5 cursor-pointer"
@@ -434,6 +436,9 @@
 {/if}
 <PdfProgress onPrint={exportPdf} />
 
+{#if variablePicker.open}
+  <VariableSelectDialog {store} />
+{/if}
 {#if settingsOpen}
   <SettingsDialog onClose={() => (settingsOpen = false)} />
 {/if}

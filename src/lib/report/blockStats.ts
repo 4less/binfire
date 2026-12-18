@@ -20,7 +20,8 @@ export function screenOptionsOf(input: BlockInput, isRawCounts: boolean): Screen
     ranks: [p.rankLevel ?? ''],
     method: blockMethods(p.daMethods)[0] ?? 'clr-rank',
     minPrevalence: (p.minPrevalence ?? 0) / 100,
-    minComplete: (p.minComplete ?? 70) / 100
+    minComplete: (p.minComplete ?? 70) / 100,
+    ...(p.variables ? { variables: p.variables } : {})
   };
 }
 
@@ -38,6 +39,8 @@ export function blockStatRequests(input: BlockInput, isRawCounts: boolean): Stat
   const covariates = p.covariates ?? [];
   const view = p.betaView ?? 'all';
   const requests: StatRequest[] = [];
+  // Set by a variable filter of the analysis.
+  const only = p.variables ? { variables: p.variables } : {};
   const ordination = { distanceMetric, normalization, nAxes: p.nAxes ?? 3, ...(p.adjustPcoa ? { covariates } : {}) };
   if (view === 'dbrda') {
     const constraints = (p.constrainBy ?? []).filter(c => !covariates.includes(c));
@@ -46,9 +49,9 @@ export function blockStatRequests(input: BlockInput, isRawCounts: boolean): Stat
   if (view !== 'drivers' && view !== 'simper') {
     requests.push({ type: 'ordination', viewSpec, params: ordination });
     // The variables are fitted onto the PCoA the block shows.
-    if (view === 'envfit' || ((view === 'all' || view === 'ordination') && (p.fitShow?.length ?? 0) > 0)) requests.push({ type: 'envfit', viewSpec, params: ordination });
+    if (view === 'envfit' || ((view === 'all' || view === 'ordination') && (p.fitShow?.length ?? 0) > 0)) requests.push({ type: 'envfit', viewSpec, params: { ...ordination, ...only } });
   }
-  if (view === 'all' || view === 'drivers') requests.push({ type: 'permanova', viewSpec, params: { distanceMetric, normalization, covariates } });
+  if (view === 'all' || view === 'drivers') requests.push({ type: 'permanova', viewSpec, params: { distanceMetric, normalization, covariates, ...only } });
   return requests;
 }
 

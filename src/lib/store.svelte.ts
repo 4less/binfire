@@ -16,6 +16,7 @@ import type {
   BetaView,
   SampleFilter,
   TaxonFilter,
+  VariableFilter,
   SavedFilter,
   RankLevel,
   RunningTask,
@@ -104,6 +105,7 @@ export class AppStore {
   analyses = $state<Analysis[]>([]);
   sampleFilters = $state<SampleFilter[]>([]);
   taxonFilters = $state<TaxonFilter[]>([]);
+  variableFilters = $state<VariableFilter[]>([]);
   /** Metadata value remappings, applied to the dataset in order. */
   recodes = $state<ValueRecode[]>([]);
   /** Column types set by the user; columns not listed are inferred from their values. */
@@ -192,7 +194,9 @@ export class AppStore {
     const { analysis: id, ...own } = block.params;
     const analysis = this.getAnalysis(id);
     // Only the settings count, not which analysis they come from.
-    const params = analysis ? { ...own, ...analysisParams(analysis, block.plotType, own) } : own;
+    // A variable filter is passed on as the variables it leaves, so that a changed filter changes the request.
+    const variables = analysis ? this.filteredVariables(analysis.variableFilter) : null;
+    const params = analysis ? { ...own, ...analysisParams(analysis, block.plotType, own), ...(variables ? { variables } : {}) } : own;
     return {
       plotType: block.plotType,
       params,
@@ -236,6 +240,23 @@ export class AppStore {
       }
     }
     return [...found.values()];
+  }
+
+  /**
+   * The Metadata associations that were already run: of one analysis, else the run over the most
+   * variables of any analysis. Null when nothing was run; nothing is calculated here.
+   */
+  associationsRun(analysisId?: string | null): Extract<StatRequest, { type: 'associations' }> | null {
+    void this.statsVersion;
+    let best: Extract<StatRequest, { type: 'associations' }> | null = null;
+    const size = (r: { variables: string[] }) => (r.variables.length === 0 ? Infinity : r.variables.length);
+    for (const a of this.analyses) {
+      if (a.kind !== 'metadata' || (analysisId && a.id !== analysisId)) continue;
+      for (const { request } of this.analysisRequests(a)) {
+        if (request.type === 'associations' && compute.has(request) && (!best || size(request) > size(best))) best = request;
+      }
+    }
+    return best;
   }
 
   /** The statistics of an analysis that were not calculated yet. */
@@ -694,7 +715,7 @@ export class AppStore {
   describeAnalysis(a: Analysis): string {
     const sampleFilter = this.getSampleFilter(a.sampleFilter), taxonFilter = this.getTaxonFilter(a.taxonFilter);
     if (a.kind === 'taxa') return describeTaxaAnalysis(a, sampleFilter, taxonFilter);
-    if (a.kind === 'metadata') return [sampleFilter?.name ?? 'All samples', a.variables.length > 0 ? `${a.variables.length} variables` : 'all variables'].join(' · ');
+    if (a.kind === 'metadata') return [sampleFilter?.name ?? 'All samples', this.getVariableFilter(a.variableFilter)?.name ?? 'all variables'].join(' · ');
     const shown = { ...a, rankLevel: a.ranks.map(r => r || 'OTU / ASV').join(', ') };
     return a.kind === 'alpha' ? describeAlpha(shown, sampleFilter, taxonFilter, this.isRawCounts) : describeSettings(shown, sampleFilter, taxonFilter);
   }
@@ -833,6 +854,34 @@ export class AppStore {
     for (const a of this.analyses) if (a.taxonFilter === id) a.taxonFilter = null;
   }
 
+  addVariableFilter(): VariableFilter {
+    const f: VariableFilter = { id: uid('f'), name: `Variable filter ${this.variableFilters.length + 1}`, mode: 'exclude', variables: [] };
+    this.variableFilters.push(f);
+    return f;
+  }
+
+  updateVariableFilter(id: string, updates: Partial<VariableFilter>) {
+    const f = this.variableFilters.find(x => x.id === id);
+    if (f) Object.assign(f, updates);
+  }
+
+  removeVariableFilter(id: string) {
+    this.variableFilters = this.variableFilters.filter(x => x.id !== id);
+    for (const a of this.analyses) if (a.variableFilter === id) a.variableFilter = null;
+  }
+
+  getVariableFilter(id: string | null | undefined): VariableFilter | null {
+    return id ? this.variableFilters.find(f => f.id === id) ?? null : null;
+  }
+
+  /** The metadata variables a filter leaves, in the order of the dataset; null without a filter. */
+  filteredVariables(id: string | null | undefined): string[] | null {
+    const f = this.getVariableFilter(id);
+    if (!f) return null;
+    const listed = new Set(f.variables);
+    return this.metadataColumns.filter(c => listed.has(c) === (f.mode === 'include'));
+  }
+
   getSampleFilter(id: string | null | undefined): SampleFilter | null {
     return id ? this.sampleFilters.find(f => f.id === id) ?? null : null;
   }
@@ -860,6 +909,7 @@ export class AppStore {
     this.columnInfo = [];
     this.sampleFilters = [];
     this.taxonFilters = [];
+    this.variableFilters = [];
     this.appliedInputs = {};
     this.tasks = [];
     this.daResults = {};
@@ -881,6 +931,7 @@ export class AppStore {
       if (config.blocks) this.adoptBlocks(config.blocks, config.analyses);
       if (config.sampleFilters) this.sampleFilters = config.sampleFilters;
       if (config.taxonFilters) this.taxonFilters = config.taxonFilters;
+      if (config.variableFilters) this.variableFilters = config.variableFilters;
       if (config.recodes) this.recodes = config.recodes;
       if (config.columnTypes) this.columnTypes = config.columnTypes;
       if (config.spacing) this.spacing = config.spacing;
@@ -900,6 +951,7 @@ export class AppStore {
       analyses: this.analyses,
       sampleFilters: this.sampleFilters,
       taxonFilters: this.taxonFilters,
+      variableFilters: this.variableFilters,
       recodes: this.recodes,
       columnTypes: this.columnTypes,
       spacing: this.spacing,
@@ -947,6 +999,7 @@ export class AppStore {
     const saved = config.blocks ?? [];
     this.sampleFilters = config.sampleFilters ?? [];
     this.taxonFilters = config.taxonFilters ?? [];
+    this.variableFilters = config.variableFilters ?? [];
     this.analyses = config.analyses ?? [];
     // Blocks whose saved results belong to their saved settings stay up to date when those move.
     const current = saved.filter(b => b.kind === 'plot' && stats?.appliedInputs[b.id] === this.blockInputKey(b)).map(b => b.id);

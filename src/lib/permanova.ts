@@ -177,6 +177,8 @@ export function partialTest(d2: Float64Array, m: number, design: Pick<Design, 'b
 export interface PermanovaOptions {
   /** Metadata columns to adjust every test for. */
   covariates?: string[];
+  /** Variables to test; unset = all. */
+  variables?: string[];
   /** Upper bound on permutations per variable (default 999). */
   maxPermutations?: number;
   seed?: number;

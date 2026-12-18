@@ -30,6 +30,8 @@ export interface ScreenOptions {
   minPrevalence: number;
   /** The selection keeps at least this share of samples; variables with too many gaps are left out (0–1). */
   minComplete: number;
+  /** Variables to screen; unset = all. */
+  variables?: string[];
 }
 
 /** Associated taxa of one variable at one rank; null when the variable cannot be tested. */

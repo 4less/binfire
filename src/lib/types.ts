@@ -348,6 +348,14 @@ export interface SavedFilter {
   /** How conditions combine. */
   combine: 'and' | 'or';
 }
+/** A named choice of metadata variables for the analyses that look at every variable. */
+export interface VariableFilter {
+  id: string;
+  name: string;
+  /** Use only the listed variables, or all but the listed ones. */
+  mode: 'include' | 'exclude';
+  variables: string[];
+}
 export type SampleFilter = SavedFilter;
 export type TaxonFilter = SavedFilter;
 
@@ -357,6 +365,8 @@ interface AnalysisBase {
   name: string;
   sampleFilter: string | null;
   taxonFilter: string | null;
+  /** Which metadata variables are looked at, where an analysis looks at all of them; none = all. */
+  variableFilter?: string | null;
 }
 
 /** A comparison of samples, shown by Beta Diversity and Variable Screen blocks. */
@@ -407,8 +417,6 @@ export interface MetadataAnalysis extends AnalysisBase {
   kind: 'metadata';
   /** Unused: metadata has no ranks. Kept so that every analysis has the field. */
   ranks: string[];
-  /** Variables to compare; empty = all. */
-  variables: string[];
 }
 
 export type Analysis = CompareAnalysis | TaxaAnalysis | AlphaAnalysis | MetadataAnalysis;
@@ -557,7 +565,7 @@ export interface PlotParams {
   nAxes?: number;
   /** Beta only: which sub-plot to show (default 'all' = every view stacked). */
   betaView?: BetaView;
-  /** Metadata associations: from the analysis, the variables compared (empty = all). */
+  /** From the analysis' variable filter: the metadata variables looked at (unset = all). */
   variables?: string[];
   /** Metadata associations: variables at least this strongly related (0 to 1) form a group. */
   cutoff?: number;
@@ -719,6 +727,7 @@ export interface ReportConfig {
   analyses?: Analysis[];
   sampleFilters: SampleFilter[];
   taxonFilters: TaxonFilter[];
+  variableFilters?: VariableFilter[];
   /** Metadata value remappings, applied to the dataset in order. */
   recodes?: ValueRecode[];
   /** Column types set by the user, by column name; all other columns are inferred. */
