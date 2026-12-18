@@ -90,7 +90,7 @@ pub unsafe extern "C" fn permanova_permute(d2: *const f64, m: usize, codes: *con
 
 use crate::design::{intercept, model_matrix, orthonormal_addition, Term};
 use crate::linalg::{dot, Matrix};
-use crate::permanova::{Gower, Permutations};
+use crate::permanova::Gower;
 use crate::permute::{Permuter, Scheme};
 use crate::{alpha, diffabund, htest, missing, ordination, screen, simper, transform};
 use std::cell::RefCell;
@@ -221,20 +221,25 @@ pub unsafe extern "C" fn pcoa_adjusted(dist: *const f64, n: usize, n_axes: usize
     finish(run())
 }
 
-/// PERMANOVA of one variable, adjusted for others, on the samples that have all values.
+/// PERMANOVA of one variable, adjusted for others, on the samples that have all values; of its
+/// permutations only `from .. to` are done, so that one test can be spread over several workers.
 /// Result: status (0 tested, 1 too few samples, 2 one value, 3 all values unique, 4 not separable from the
-/// adjustment variables, 5 no variation), samples, df, R², adjusted R², F, p, permutations used.
+/// adjustment variables, 5 no variation), samples, df, R², adjusted R², F; then one number per permutation,
+/// 1 where it was at least as extreme as the data (see `permutation_p`).
 ///
 /// # Safety
 /// `dist` must hold n * n numbers, `variable` n, `adjust` k * n and `kinds` k.
 #[no_mangle]
-pub unsafe extern "C" fn permanova_variable(dist: *const f64, n: usize, variable: *const f64, kind: f64, adjust: *const f64, kinds: *const f64, k: usize, permutations: usize, stop_after: usize, seed: u32) -> i32 {
+pub unsafe extern "C" fn permanova_variable(dist: *const f64, n: usize, variable: *const f64, kind: f64, adjust: *const f64, kinds: *const f64, k: usize, seed: u32, from: usize, to: usize) -> i32 {
     let variable = term(variable, n, kind);
     let adjust = terms(adjust, kinds, k, n);
-    let options = screen::Options { permutations, stop_after: (stop_after > 0).then_some(stop_after), min_spread_group: 3, seed, threads: 1 };
     let d = from_raw_parts(dist, n * n);
-    finish(Ok(match screen::test_variable(d, n, &variable, &adjust.iter().collect::<Vec<_>>(), &options, seed) {
-        Ok(r) => vec![0.0, r.n as f64, r.df as f64, r.r2, r.adjusted_r2, r.f, r.p, r.permutations as f64],
+    finish(Ok(match screen::test_variable_piece(d, n, &variable, &adjust.iter().collect::<Vec<_>>(), seed, from..to) {
+        Ok((r, flags)) => {
+            let mut out = vec![0.0, r.n as f64, r.df as f64, r.r2, r.adjusted_r2, r.f];
+            out.extend(flags.iter().map(|f| *f as u8 as f64));
+            out
+        }
         Err(reason) => vec![match reason {
             screen::Skipped::TooFewSamples => 1.0,
             screen::Skipped::OneValue => 2.0,
@@ -257,34 +262,57 @@ pub unsafe extern "C" fn group_spread(dist: *const f64, n: usize, codes: *const 
     }))
 }
 
-/// Forward selection of variables (dbRDA). All variables must be complete.
-/// Result: starting adjusted R², adjusted R² of all candidates (NaN when there are too many), number of
-/// steps s, number of other candidates r; then s times (candidate, df, adjusted R², gain, F, p); then r times
-/// (candidate, gain, the chosen candidate it overlaps with most or -1, the share it has in common with it).
+struct SelectionInput {
+    g: Gower,
+    columns: Vec<Matrix>,
+    condition: Option<Matrix>,
+    chosen: Vec<usize>,
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn selection_input(dist: *const f64, n: usize, candidates: *const f64, candidate_kinds: *const f64, c: usize, adjust: *const f64, kinds: *const f64, k: usize, chosen: *const f64, n_chosen: usize) -> std::result::Result<SelectionInput, String> {
+    Ok(SelectionInput {
+        g: Gower::from_distances(from_raw_parts(dist, n * n), n).map_err(text)?,
+        columns: terms(candidates, candidate_kinds, c, n).iter().map(|t| Matrix::from_columns(&t.columns())).collect(),
+        condition: if k > 0 { Some(model_matrix(&terms(adjust, kinds, k, n), false).map_err(text)?.x) } else { None },
+        chosen: indices(chosen, n_chosen),
+    })
+}
+
+fn selection_options(max_steps: usize) -> ordination::SelectionOptions {
+    ordination::SelectionOptions { p_enter: 0.05, stop_at_full: true, first_may_exceed_full: true, max_steps }
+}
+
+/// One step of the forward selection of variables (dbRDA), without its permutation test: which candidate
+/// comes next after the ones in `chosen`? All variables must be complete.
+/// Result: starting adjusted R², adjusted R² of all candidates (NaN when there are too many), whether there
+/// is a next candidate (1 or 0), its index, df, adjusted R², gain and F; then the number r of candidates not
+/// chosen and r times (candidate, gain, the chosen candidate it overlaps with most or -1, the share it has
+/// in common with it).
 ///
 /// # Safety
-/// `dist` must hold n * n numbers, `candidates` c * n with `candidate_kinds` c, `adjust` k * n with `kinds` k.
+/// `dist` must hold n * n numbers, `candidates` c * n with `candidate_kinds` c, `adjust` k * n with `kinds` k,
+/// `chosen` n_chosen indices.
 #[no_mangle]
-pub unsafe extern "C" fn select_variables(dist: *const f64, n: usize, candidates: *const f64, candidate_kinds: *const f64, c: usize, adjust: *const f64, kinds: *const f64, k: usize, permutations: usize, stop_after: usize, max_steps: usize, seed: u32) -> i32 {
+pub unsafe extern "C" fn selection_propose(dist: *const f64, n: usize, candidates: *const f64, candidate_kinds: *const f64, c: usize, adjust: *const f64, kinds: *const f64, k: usize, chosen: *const f64, n_chosen: usize, max_steps: usize) -> i32 {
     let run = || -> std::result::Result<Vec<f64>, String> {
-        let g = Gower::from_distances(from_raw_parts(dist, n * n), n).map_err(text)?;
-        let columns: Vec<Matrix> = terms(candidates, candidate_kinds, c, n).iter().map(|t| Matrix::from_columns(&t.columns())).collect();
-        let condition = if k > 0 { Some(model_matrix(&terms(adjust, kinds, k, n), false).map_err(text)?.x) } else { None };
-        let permuter = Permuter::new(n, &Scheme::Free, seed).map_err(text)?;
-        let perms = Permutations { count: permutations, stop_after: (stop_after > 0).then_some(stop_after), permuter: &permuter, threads: 1 };
-        let options = ordination::SelectionOptions { p_enter: 0.05, stop_at_full: true, first_may_exceed_full: true, max_steps };
-        let s = ordination::forward_selection(&g, &columns, condition.as_ref(), &options, &perms).map_err(text)?;
-
-        let own = |candidate: usize| orthonormal_addition(&(0..columns[candidate].cols).map(|j| columns[candidate].column(j)).collect::<Vec<_>>(), &[intercept(n)]);
-        let chosen: Vec<(usize, Vec<Vec<f64>>)> = s.steps.iter().map(|step| (step.candidate, own(step.candidate))).collect();
-        let mut out = vec![s.start_adjusted_r2, s.full_adjusted_r2.unwrap_or(f64::NAN), s.steps.len() as f64, s.rest.len() as f64];
-        for step in &s.steps {
-            out.extend([step.candidate as f64, step.df as f64, step.adjusted_r2, step.gain, step.f, step.p]);
+        let input = selection_input(dist, n, candidates, candidate_kinds, c, adjust, kinds, k, chosen, n_chosen)?;
+        let p = ordination::propose(&input.g, &input.columns, input.condition.as_ref(), &input.chosen, &selection_options(max_steps)).map_err(text)?;
+        let mut out = vec![p.start_adjusted_r2, p.full_adjusted_r2.unwrap_or(f64::NAN)];
+        match &p.best {
+            Some((step, design)) => {
+                let f = crate::permanova::PartialTest::new(&input.g, design).map_err(text)?.f;
+                out.extend([1.0, step.candidate as f64, step.df as f64, step.adjusted_r2, step.gain, f]);
+            }
+            None => out.extend([0.0; 6]),
         }
-        for (candidate, gain) in &s.rest {
+        let own = |candidate: usize| orthonormal_addition(&(0..input.columns[candidate].cols).map(|j| input.columns[candidate].column(j)).collect::<Vec<_>>(), &[intercept(n)]);
+        let spaces: Vec<(usize, Vec<Vec<f64>>)> = input.chosen.iter().map(|candidate| (*candidate, own(*candidate))).collect();
+        out.push(p.rest.len() as f64);
+        for (candidate, gain) in &p.rest {
             let space = own(*candidate);
             let (mut like, mut most) = (-1.0, 0.0);
-            for (other, basis) in &chosen {
+            for (other, basis) in &spaces {
                 let shared = space.iter().map(|a| basis.iter().map(|b| dot(a, b).powi(2)).sum::<f64>()).sum::<f64>() / space.len().max(1) as f64;
                 if shared > most {
                     (like, most) = (*other as f64, shared);
@@ -295,6 +323,38 @@ pub unsafe extern "C" fn select_variables(dist: *const f64, n: usize, candidates
         Ok(out)
     };
     finish(run())
+}
+
+/// Permutations `from .. to` of the test of the next candidate (see `selection_propose`).
+/// Result: one number per permutation, 1 where it was at least as extreme as the data.
+///
+/// # Safety
+/// As `selection_propose`.
+#[no_mangle]
+pub unsafe extern "C" fn selection_permute(dist: *const f64, n: usize, candidates: *const f64, candidate_kinds: *const f64, c: usize, adjust: *const f64, kinds: *const f64, k: usize, chosen: *const f64, n_chosen: usize, max_steps: usize, seed: u32, from: usize, to: usize) -> i32 {
+    let run = || -> std::result::Result<Vec<f64>, String> {
+        let input = selection_input(dist, n, candidates, candidate_kinds, c, adjust, kinds, k, chosen, n_chosen)?;
+        let p = ordination::propose(&input.g, &input.columns, input.condition.as_ref(), &input.chosen, &selection_options(max_steps)).map_err(text)?;
+        let Some((_, design)) = &p.best else { return Err("There is no candidate left to test.".into()) };
+        let test = crate::permanova::PartialTest::new(&input.g, design).map_err(text)?;
+        let permuter = Permuter::new(n, &Scheme::Free, seed).map_err(text)?;
+        Ok(test.extreme(&permuter, from..to).iter().map(|e| *e as u8 as f64).collect())
+    };
+    finish(run())
+}
+
+/// The p-value from the outcomes of permutations taken in order (1 = at least as extreme as the data);
+/// with `stop_after` > 0, sampling counts as ended once that many were extreme. Result: p, permutations
+/// used, and 1 if the stopping rule ended the test.
+///
+/// # Safety
+/// `extreme` must hold n numbers.
+#[no_mangle]
+pub unsafe extern "C" fn permutation_p(extreme: *const f64, n: usize, stop_after: usize) -> i32 {
+    let flags: Vec<bool> = from_raw_parts(extreme, n).iter().map(|v| *v != 0.0).collect();
+    let (p, used) = crate::permute::p_value(&flags, (stop_after > 0).then_some(stop_after));
+    let stopped = stop_after > 0 && flags.iter().filter(|f| **f).count() >= stop_after;
+    finish(Ok(vec![p, used as f64, stopped as u8 as f64]))
 }
 
 /// Differential abundance of every taxon for the samples `samples` of a table (taxa-major, n samples).

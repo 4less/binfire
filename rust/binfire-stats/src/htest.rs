@@ -92,10 +92,12 @@ pub enum Exactness {
     Normal,
 }
 
+type RankSumCache = std::collections::HashMap<(usize, usize), std::rc::Rc<Vec<f64>>>;
+
 thread_local! {
     /// Null distributions of the rank-sum statistic already worked out: testing many taxa on the
     /// same two groups needs each only once.
-    static RANK_SUM_COUNTS: std::cell::RefCell<std::collections::HashMap<(usize, usize), std::rc::Rc<Vec<f64>>>> = std::cell::RefCell::new(std::collections::HashMap::new());
+    static RANK_SUM_COUNTS: std::cell::RefCell<RankSumCache> = std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
 /// How many of the equally likely rank assignments give each value 0..=m*n of the rank-sum statistic.

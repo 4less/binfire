@@ -158,7 +158,8 @@ Every statistic binfire calculates today has a tested Rust version.
 | Part | State |
 |---|---|
 | 6a. Browser interface (`src/wasm.rs`), loader and input preparation in the app (`src/lib/stats/`), compute worker switched over: normalization, alpha diversity, distances, PCoA, adjusted PCoA, PERMANOVA per variable, Variable Screen, differential abundance, SIMPER | done; old and new code agree on the public PRJEB15371 dataset (see below) |
-| 6b. Several workers at once, each with its own instance, for distances, permutations and taxa | not started |
+| 6b. Several workers at once, each with its own copy of the library (`src/lib/stats/pool.ts`): PERMANOVA per variable with its permutations in pieces, spread checks, associated taxa per variable, the permutation tests of the forward selection, differential abundance per method | done; results do not depend on the number of workers |
+| 6b, open: distances and PCoA still use one core; differential abundance is split by method, not by taxon | not started |
 | 6c. Move the checks between metadata variables (`association`) and the custom-plot transformations to Rust; delete the TypeScript statistics | not started |
 
 The module is built with `just wasm` and kept in the repository as
@@ -168,6 +169,13 @@ Agreement of the old TypeScript code with the Rust code on PRJEB15371 (122 sampl
 metadata: statistics, R², F, effects, p- and q-values of the model-based tests to 1e-9 or better;
 permutation p-values within 0.04; the same variables in the same order from the forward selection;
 the same counts of associated taxa. Intended differences:
+
+Speed in the browser (Chrome, 12 cores, 8 pool workers) on a synthetic dataset of 1,700 samples,
+1,000 taxa and 40 metadata variables: Variable Screen 23.1 s with the old TypeScript, 25.0 s with
+Rust on one pool worker, 7.7 s with the pool; differential abundance (5 methods, 2 ranks) 13.4 s,
+4.8 s and 3.8 s. Permutation tests do several permutations per pass over the distance matrix
+(`permanova::quadratic_forms`): the matrix is far larger than the cache, and workers that each
+stream it once per permutation wait on memory instead of computing.
 
 - PCoA: the old power iteration was accurate to about 4 digits; axes can come out mirrored.
 - Two-group rank tests give the exact p-value for groups below 50 samples without ties, as R does.

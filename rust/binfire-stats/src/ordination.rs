@@ -145,72 +145,82 @@ pub struct Selection {
     pub rest: Vec<(usize, f64)>,
 }
 
-/// Adds variables one at a time, always the one that raises the adjusted R² most, until the next one
-/// is not significant or a stopping rule applies (`ordiR2step` on a dbRDA).
-/// Each candidate is a matrix of its columns; `condition` is adjusted for throughout.
-pub fn forward_selection(g: &Gower, candidates: &[Matrix], condition: Option<&Matrix>, options: &SelectionOptions, permutations: &Permutations) -> Result<Selection> {
+/// Where a selection stands after some variables were chosen, and which one would come next.
+pub struct Proposal {
+    pub start_adjusted_r2: f64,
+    pub full_adjusted_r2: Option<f64>,
+    /// The candidate that raises the adjusted R² most, if no stopping rule speaks against it: its
+    /// step (without F and p, which the permutation test gives) and the design of that test.
+    pub best: Option<(SelectionStep, PartialDesign)>,
+    /// All candidates not chosen so far: (index, what each would add to the adjusted R²).
+    pub rest: Vec<(usize, f64)>,
+}
+
+/// One step of the forward selection, without the permutation test: given the candidates chosen so far
+/// (in order), which one is next? Separate from the test so that the test's permutations can be spread out.
+pub fn propose(g: &Gower, candidates: &[Matrix], condition: Option<&Matrix>, chosen: &[usize], options: &SelectionOptions) -> Result<Proposal> {
     let m = g.m;
     let columns_of = |x: &Matrix| (0..x.cols).map(|j| x.column(j)).collect::<Vec<_>>();
+    let explained = |columns: &[Vec<f64>]| columns.iter().map(|q| quadratic_form(&g.values, m, q)).sum::<f64>();
     let mut base = vec![intercept(m)];
     if let Some(z) = condition {
         let added = orthonormal_addition(&columns_of(z), &base);
         base.extend(added);
     }
-    let explained = |columns: &[Vec<f64>]| columns.iter().map(|q| quadratic_form(&g.values, m, q)).sum::<f64>();
     let mut ss = explained(&base[1..]);
-    let mut current = adjusted_r2(ss, g.total, base.len() - 1, m);
-    let start_adjusted_r2 = current;
+    let start_adjusted_r2 = adjusted_r2(ss, g.total, base.len() - 1, m);
 
     let everything: Vec<Vec<f64>> = candidates.iter().flat_map(columns_of).collect();
     let all = orthonormal_addition(&everything, &base);
     let df_all = base.len() - 1 + all.len();
     let full_adjusted_r2 = if m > df_all + 3 { Some(adjusted_r2(ss + explained(&all), g.total, df_all, m)) } else { None };
 
-    struct Option_ {
-        candidate: usize,
-        tested: Vec<Vec<f64>>,
-        added: f64,
-        adjusted: f64,
+    for c in chosen {
+        let tested = orthonormal_addition(&columns_of(&candidates[*c]), &base);
+        ss += explained(&tested);
+        base.extend(tested);
     }
-    let mut open: Vec<usize> = (0..candidates.len()).collect();
-    let evaluate = |open: &[usize], base: &[Vec<f64>], ss: f64, current: f64| -> Vec<Option_> {
-        let mut out: Vec<Option_> = open
-            .iter()
-            .map(|c| {
-                let tested = orthonormal_addition(&columns_of(&candidates[*c]), base);
-                let added = explained(&tested);
-                let adjusted = if tested.is_empty() { current } else { adjusted_r2(ss + added, g.total, base.len() - 1 + tested.len(), m) };
-                Option_ { candidate: *c, tested, added, adjusted }
-            })
-            .collect();
-        out.sort_by(|a, b| b.adjusted.total_cmp(&a.adjusted).then(a.candidate.cmp(&b.candidate)));
-        out
-    };
+    let current = if chosen.is_empty() { start_adjusted_r2 } else { adjusted_r2(ss, g.total, base.len() - 1, m) };
 
+    let mut choices: Vec<(usize, Vec<Vec<f64>>, f64)> = (0..candidates.len())
+        .filter(|c| !chosen.contains(c))
+        .map(|c| {
+            let tested = orthonormal_addition(&columns_of(&candidates[c]), &base);
+            let adjusted = if tested.is_empty() { current } else { adjusted_r2(ss + explained(&tested), g.total, base.len() - 1 + tested.len(), m) };
+            (c, tested, adjusted)
+        })
+        .collect();
+    choices.sort_by(|a, b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)));
+    let rest = choices.iter().map(|c| (c.0, (c.2 - current).max(0.0))).collect();
+
+    let mut best = None;
+    if let Some((candidate, tested, adjusted)) = choices.into_iter().next() {
+        let usable = !tested.is_empty() && m >= base.len() + tested.len() + 2 && !adjusted.is_nan() && adjusted > current;
+        let exempt = chosen.is_empty() && options.first_may_exceed_full;
+        let beyond_full = options.stop_at_full && !exempt && full_adjusted_r2.is_some_and(|full| adjusted > full + 1e-12);
+        if usable && !beyond_full && chosen.len() < options.max_steps {
+            let step = SelectionStep { candidate, df: tested.len(), adjusted_r2: adjusted, gain: adjusted - current, f: f64::NAN, p: f64::NAN };
+            best = Some((step, PartialDesign::from_bases(base, tested)?));
+        }
+    }
+    Ok(Proposal { start_adjusted_r2, full_adjusted_r2, best, rest })
+}
+
+/// Adds variables one at a time, always the one that raises the adjusted R² most, until the next one
+/// is not significant or a stopping rule applies (`ordiR2step` on a dbRDA).
+/// Each candidate is a matrix of its columns; `condition` is adjusted for throughout.
+pub fn forward_selection(g: &Gower, candidates: &[Matrix], condition: Option<&Matrix>, options: &SelectionOptions, permutations: &Permutations) -> Result<Selection> {
     let mut steps: Vec<SelectionStep> = Vec::new();
-    let mut choices = evaluate(&open, &base, ss, current);
-    while !choices.is_empty() && steps.len() < options.max_steps {
-        let best = &choices[0];
-        if best.tested.is_empty() || m < base.len() + best.tested.len() + 2 || best.adjusted.is_nan() || best.adjusted <= current {
-            break;
-        }
-        let exempt = steps.is_empty() && options.first_may_exceed_full;
-        if options.stop_at_full && !exempt && full_adjusted_r2.is_some_and(|full| best.adjusted > full + 1e-12) {
-            break;
-        }
-        let design = PartialDesign::from_bases(base.clone(), best.tested.clone())?;
+    loop {
+        let chosen: Vec<usize> = steps.iter().map(|s| s.candidate).collect();
+        let proposal = propose(g, candidates, condition, &chosen, options)?;
+        let done = |steps| Selection { start_adjusted_r2: proposal.start_adjusted_r2, full_adjusted_r2: proposal.full_adjusted_r2, steps, rest: proposal.rest.clone() };
+        let Some((mut step, design)) = proposal.best else { return Ok(done(steps)) };
         let test = partial(g, &design, permutations)?;
         if test.terms[0].p > options.p_enter {
-            break;
+            return Ok(done(steps));
         }
-        steps.push(SelectionStep { candidate: best.candidate, df: best.tested.len(), adjusted_r2: best.adjusted, gain: best.adjusted - current, f: test.terms[0].f, p: test.terms[0].p });
-        ss += best.added;
-        current = best.adjusted;
-        let chosen = best.candidate;
-        base.extend(best.tested.clone());
-        open.retain(|c| *c != chosen);
-        choices = evaluate(&open, &base, ss, current);
+        (step.f, step.p) = (test.terms[0].f, test.terms[0].p);
+        steps.push(step);
     }
-    let rest = choices.iter().map(|c| (c.candidate, (c.adjusted - current).max(0.0))).collect();
-    Ok(Selection { start_adjusted_r2, full_adjusted_r2, steps, rest })
 }

@@ -68,36 +68,31 @@
             {#if a.name.trim()}<p class="text-sm">{store.describeAnalysis(a)}</p>{/if}
           </div>
           <div class="actions">
-            {#if outdated.length > 0}
-              <button type="button" class="btn-primary text-xs py-1.5 px-4" onclick={() => outdated.forEach(b => store.applyBlock(b.id))}>
-                Update {outdated.length} {outdated.length === 1 ? 'block' : 'blocks'}
+            <!-- One run button for every kind of analysis, always in the same place. -->
+            {#if a.kind === 'compare' && task}
+              <button type="button" class="link" onclick={() => store.stopAnalysis(a.id)}>Stop</button>
+            {:else if a.kind === 'taxa' && store.analysisIsRunning(a.id)}
+              <span class="small" data-testid="run-status">Running…</span>
+            {:else}
+              {@const todo = a.kind === 'taxa'
+                ? (!store.canRunDifferentialAbundance(a) ? `Choose ${[!a.variable && 'a variable', a.ranks.length === 0 && 'a rank', a.methods.length === 0 && 'a method'].filter(Boolean).join(' and ') || 'a method'} first` : !store.daRun(a) || store.daIsStale(a) ? '' : 'Results are up to date')
+                : a.kind === 'alpha' ? (outdated.length > 0 ? '' : blocks.length === 0 ? 'Calculated automatically once a block shows it' : 'Up to date (calculated automatically)')
+                  : missing.length + outdated.length > 0 ? '' : 'Results are up to date'}
+              {#if todo}<span class="small" data-testid="run-status">{todo}</span>{/if}
+              <button type="button" class="btn-primary text-xs py-1.5 px-4" data-testid="run-button" disabled={todo !== ''} title={todo || 'Calculate the statistics of this analysis'}
+                onclick={() => { outdated.forEach(b => store.applyBlock(b.id)); if (a.kind !== 'alpha') void store.runAnalysis(a); }}>
+                {a.kind === 'taxa' && store.daRun(a) ? 'Re-run statistics' : 'Run statistics'}
               </button>
-            {:else if a.kind === 'alpha' && blocks.length > 0}
-              <span class="small" data-testid="run-status">Blocks are up to date</span>
-            {/if}
-            {#if a.kind === 'compare' && blocks.length > 0}
-              {#if task}
-                <button type="button" class="link" onclick={() => store.stopAnalysis(a.id)}>Stop</button>
-              {:else if missing.length > 0}
-                <button type="button" class="btn-primary text-xs py-1.5 px-4" onclick={() => store.runAnalysis(a)}>Run statistics</button>
-              {:else}
-                <span class="small" data-testid="run-status">Results are up to date</span>
-              {/if}
-            {/if}
-            {#if a.kind === 'taxa' && store.canRunDifferentialAbundance(a)}
-              {#if store.analysisIsRunning(a.id)}
-                <span class="small" data-testid="run-status">Running…</span>
-              {:else if !store.daRun(a) || store.daIsStale(a)}
-                <button type="button" class="btn-primary text-xs py-1.5 px-4" onclick={() => store.runDifferentialAbundance(a)}>
-                  {store.daRun(a) ? 'Re-run statistics' : 'Run statistics'}
-                </button>
-              {:else}
-                <span class="small" data-testid="run-status">Results are up to date</span>
-              {/if}
             {/if}
             <button type="button" class="link" onclick={() => { const id = store.copyAnalysis(a.id); if (id) analysisView.show(id); }}>Copy</button>
-            <button type="button" class="link" disabled={blocks.length > 0} onclick={() => store.removeAnalysis(a.id)}
-              title={blocks.length > 0 ? 'Still shown in the report' : 'Delete this analysis'}>Delete</button>
+            <button type="button" class="link" data-testid="delete-analysis"
+              title={blocks.length > 0 ? `Deletes this analysis and the ${blocks.length === 1 ? 'block' : `${blocks.length} blocks`} that show it` : 'Delete this analysis'}
+              onclick={() => {
+                // Blocks cannot exist without their analysis, so they go with it, after asking.
+                if (blocks.length > 0 && !confirm(`Delete this analysis and the ${blocks.length === 1 ? 'block' : `${blocks.length} blocks`} in the report that ${blocks.length === 1 ? 'shows' : 'show'} it?`)) return;
+                blocks.forEach(b => store.removeBlock(b.id));
+                store.removeAnalysis(a.id);
+              }}>Delete</button>
           </div>
         </header>
 
@@ -106,8 +101,8 @@
             <span class="material-symbols-outlined animate-spin" style="font-size:16px">progress_activity</span>
             Step {task.done + 1} of {task.total} · {task.label}
           </p>
-        {:else if a.kind === 'compare' && missing.length > 0 && blocks.length > 0}
-          <p class="used" data-testid="run-todo">Not calculated yet: {missing.length} of {store.analysisRequests(a).length} statistics (every block at every rank and distance).</p>
+        {:else if a.kind === 'compare' && missing.length > 0}
+          <p class="used" data-testid="run-todo">Not calculated yet: {missing.length} of {store.analysisRequests(a).length} statistics ({blocks.length > 0 ? 'every block' : 'PCoA, PERMANOVA and Variable Screen'} at every rank and distance).</p>
         {/if}
         {#if store.runErrors[a.id]}<p class="used">Could not be calculated: {store.runErrors[a.id]}</p>{/if}
         <p class="used">

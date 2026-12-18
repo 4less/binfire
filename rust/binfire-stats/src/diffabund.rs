@@ -226,9 +226,17 @@ impl Tester {
                     return None;
                 }
                 let options = glm::Options::default();
-                let small = glm::fit(base, y, Family::Binomial, &options).ok()?;
                 let large = glm::fit(full, y, Family::Binomial, &options).ok()?;
-                let lr = glm::compare(&small, &large).ok()?;
+                let lr = if base.cols == 1 {
+                    // Without covariates the smaller model is the null model, which the fit already knows.
+                    let (statistic, df) = (large.null_deviance - large.deviance, large.df_null - large.df_residual);
+                    if df <= 0.0 {
+                        return None;
+                    }
+                    glm::LikelihoodRatio { statistic, df, p: crate::dist::chi2::sf(statistic.max(0.0), df) }
+                } else {
+                    glm::compare(&glm::fit(base, y, Family::Binomial, &options).ok()?, &large).ok()?
+                };
                 let effect = if *single { large.coefficients[full.cols - 1] * per_unit } else { f64::NAN };
                 Some(Raw { statistic: lr.statistic, p: lr.p, effect, rises: effect >= 0.0 })
             }

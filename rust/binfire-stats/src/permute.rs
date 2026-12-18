@@ -86,13 +86,22 @@ pub fn run<F>(permutations: usize, stop_after: Option<usize>, threads: usize, is
 where
     F: Fn(usize) -> bool + Sync,
 {
+    run_ranges(permutations, stop_after, threads, |range| range.map(&is_extreme).collect())
+}
+
+/// As `run`, for tests that are cheaper when they do several permutations at once: `extreme(range)`
+/// gives the outcome of each permutation of the range.
+pub fn run_ranges<F>(permutations: usize, stop_after: Option<usize>, threads: usize, extreme_of: F) -> (f64, usize)
+where
+    F: Fn(std::ops::Range<usize>) -> Vec<bool> + Sync,
+{
     let threads = threads.max(1);
     let mut extreme: Vec<bool> = Vec::with_capacity(permutations);
     while extreme.len() < permutations {
         let from = extreme.len();
         let to = (from + BLOCK * threads).min(permutations);
         let pieces = par::ranges(to - from, threads);
-        let done = par::map(pieces.len(), threads, |k| pieces[k].clone().map(|i| is_extreme(from + i)).collect::<Vec<bool>>());
+        let done = par::map(pieces.len(), threads, |k| extreme_of(from + pieces[k].start..from + pieces[k].end));
         extreme.extend(done.into_iter().flatten());
         if let Some(stop) = stop_after {
             if extreme.iter().filter(|e| **e).count() >= stop {

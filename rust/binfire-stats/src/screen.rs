@@ -68,10 +68,14 @@ pub struct Screen {
     pub skipped: Vec<(usize, Skipped)>,
 }
 
-/// PERMANOVA of one variable on the samples that have a value for it and for everything in `adjust`.
-/// `dist` is the full n x n distance matrix; missing values are NaN or `missing::MISSING`.
-/// The row has `variable` 0, no q-value and no spread.
-pub fn test_variable(dist: &[f64], n: usize, variable: &Term, adjust: &[&Term], options: &Options, seed: u32) -> std::result::Result<Row, Skipped> {
+/// A variable's test, set up: its samples, their distances and the design.
+struct Prepared {
+    m: usize,
+    g: Gower,
+    design: PartialDesign,
+}
+
+fn prepare(dist: &[f64], n: usize, variable: &Term, adjust: &[&Term]) -> std::result::Result<Prepared, Skipped> {
     let index = missing::complete_cases(&std::iter::once(variable).chain(adjust.iter().copied()).collect::<Vec<_>>());
     let m = index.len();
     if m < 3 {
@@ -85,8 +89,7 @@ pub fn test_variable(dist: &[f64], n: usize, variable: &Term, adjust: &[&Term], 
     if matches!(term, Term::Factor(_)) && distinct >= m {
         return Err(Skipped::AllUnique);
     }
-    let sub = if m == n { dist.to_vec() } else { missing::submatrix(dist, n, &index) };
-    let g = Gower::from_distances(&sub, m).map_err(|_| Skipped::NoVariation)?;
+    let g = if m == n { Gower::from_distances(dist, m) } else { Gower::from_distances(&missing::submatrix(dist, n, &index), m) }.map_err(|_| Skipped::NoVariation)?;
     if g.total <= 0.0 {
         return Err(Skipped::NoVariation);
     }
@@ -100,13 +103,36 @@ pub fn test_variable(dist: &[f64], n: usize, variable: &Term, adjust: &[&Term], 
         Ok(_) | Err(StatError::TooFewObservations { .. }) => return Err(Skipped::TooFewSamples),
         Err(_) => return Err(Skipped::Inseparable),
     };
-    let permuter = Permuter::new(m, &Scheme::Free, seed).map_err(|_| Skipped::TooFewSamples)?;
-    let perms = Permutations { count: options.permutations, stop_after: options.stop_after, permuter: &permuter, threads: options.threads };
-    let test = partial(&g, &design, &perms).map_err(|_| Skipped::NoVariation)?;
+    Ok(Prepared { m, g, design })
+}
+
+fn row_of(test: &crate::permanova::ModelResult, total: f64, m: usize) -> Row {
     let t = &test.terms[0];
     let (res, dfr) = (test.ss_residual, test.df_residual as f64);
-    let adjusted_r2 = ((res + t.ss) / (dfr + t.df as f64) - res / dfr) / (g.total / (m as f64 - 1.0));
-    Ok(Row { variable: 0, n: m, df: t.df, r2: t.r2, adjusted_r2, f: t.f, p: t.p, q: f64::NAN, permutations: t.permutations, spread: None })
+    let adjusted_r2 = ((res + t.ss) / (dfr + t.df as f64) - res / dfr) / (total / (m as f64 - 1.0));
+    Row { variable: 0, n: m, df: t.df, r2: t.r2, adjusted_r2, f: t.f, p: t.p, q: f64::NAN, permutations: t.permutations, spread: None }
+}
+
+/// PERMANOVA of one variable on the samples that have a value for it and for everything in `adjust`.
+/// `dist` is the full n x n distance matrix; missing values are NaN or `missing::MISSING`.
+/// The row has `variable` 0, no q-value and no spread.
+pub fn test_variable(dist: &[f64], n: usize, variable: &Term, adjust: &[&Term], options: &Options, seed: u32) -> std::result::Result<Row, Skipped> {
+    let p = prepare(dist, n, variable, adjust)?;
+    let permuter = Permuter::new(p.m, &Scheme::Free, seed).map_err(|_| Skipped::TooFewSamples)?;
+    let perms = Permutations { count: options.permutations, stop_after: options.stop_after, permuter: &permuter, threads: options.threads };
+    let test = partial(&p.g, &p.design, &perms).map_err(|_| Skipped::NoVariation)?;
+    Ok(row_of(&test, p.g.total, p.m))
+}
+
+/// The same test with only the permutations `range` done: the row (with p = NaN) and, per permutation,
+/// whether it was at least as extreme as the data. For spreading one test over several workers;
+/// `permute::p_value` turns the outcomes of all pieces, in order, into the p-value.
+pub fn test_variable_piece(dist: &[f64], n: usize, variable: &Term, adjust: &[&Term], seed: u32, range: std::ops::Range<usize>) -> std::result::Result<(Row, Vec<bool>), Skipped> {
+    let p = prepare(dist, n, variable, adjust)?;
+    let permuter = Permuter::new(p.m, &Scheme::Free, seed).map_err(|_| Skipped::TooFewSamples)?;
+    let test = crate::permanova::PartialTest::new(&p.g, &p.design).map_err(|_| Skipped::NoVariation)?;
+    let flags = test.extreme(&permuter, range);
+    Ok((row_of(&test.result(f64::NAN, 0), p.g.total, p.m), flags))
 }
 
 /// Do the groups of a variable differ in spread (PERMDISP)? On the samples with a value, leaving out groups

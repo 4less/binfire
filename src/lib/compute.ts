@@ -106,11 +106,27 @@ class ComputeService {
     this.cache.dropWhere(e => e.owner.startsWith(`${analysisId}:`) && !keys.has(e.key));
   }
 
+  /** Most CPU threads the statistics may use at once; 0 = automatic. Kept per browser, not in the report. */
+  threads = typeof localStorage === 'undefined' ? 0 : Math.max(0, Number(localStorage.getItem('binfire-threads')) || 0);
+
+  /** What "automatic" comes to on this machine: all cores but two, at most 8. */
+  get automaticThreads(): number {
+    return Math.max(1, Math.min(8, (typeof navigator === 'undefined' ? 4 : navigator.hardwareConcurrency || 4) - 2));
+  }
+
+  /** Applies from the next run on. */
+  setThreads(threads: number): void {
+    this.threads = Math.max(0, Math.floor(threads) || 0);
+    if (typeof localStorage !== 'undefined') localStorage.setItem('binfire-threads', String(this.threads));
+    for (const worker of Object.values(this.workers)) worker?.postMessage({ type: 'threads', id: 0, threads: this.threads });
+  }
+
   private ensureWorker(lane: Lane): Worker | null {
     if (typeof Worker === 'undefined') return null; // SSR / unsupported
     let worker = this.workers[lane];
     if (!worker) {
       worker = this.workers[lane] = new Worker(new URL('./compute.worker.ts', import.meta.url), { type: 'module' });
+      worker.postMessage({ type: 'threads', id: 0, threads: this.threads });
       worker.onmessage = (e: MessageEvent<{ id: number }>) => {
         const { id, ...rest } = e.data;
         const resolve = this.pending.get(id);
@@ -290,6 +306,7 @@ class ComputeService {
           else resolve(e.data.result ?? null);
         };
         worker.onerror = e => fail(e.message || 'the worker failed');
+        worker.postMessage({ type: 'threads', id: 0, threads: this.threads });
         worker.postMessage({ type: 'setData', id: 1, data: this.data });
         worker.postMessage({ type: 'screen', id: 2, viewSpec, dist, options });
       }).catch(fail);

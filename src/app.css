@@ -115,6 +115,10 @@
     @apply bg-gradient-to-r from-primary to-primary-container text-on-primary px-5 py-2 text-sm font-bold uppercase tracking-wider rounded-md hover:opacity-90 transition-all cursor-pointer active:scale-95;
   }
 
+  .btn-primary:disabled {
+    @apply opacity-40 cursor-not-allowed hover:opacity-40 active:scale-100;
+  }
+
   .btn-secondary {
     @apply bg-transparent border border-outline-variant text-primary px-4 py-2 text-sm font-medium hover:bg-surface-container transition-all cursor-pointer active:scale-95;
   }

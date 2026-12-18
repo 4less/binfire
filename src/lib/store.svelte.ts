@@ -215,7 +215,12 @@ export class AppStore {
   analysisRequests(a: Analysis): { request: StatRequest; label: string }[] {
     if (a.kind !== 'compare' || !this.phyloseqData) return [];
     const found = new Map<string, { request: StatRequest; label: string }>();
-    for (const block of this.analysisBlocks(a.id)) {
+    const shown = this.analysisBlocks(a.id);
+    // Not shown anywhere yet: what a Beta Diversity block and a Variable Screen block would need,
+    // so that the analysis can be run first and the blocks added afterwards.
+    const blocks = shown.length > 0 ? shown : (['beta-diversity', 'variable-screen'] as const).map((plotType): PlotBlock => (
+      { id: '', kind: 'plot', order: 0, plotType, params: { ...defaultPlotParams(plotType), analysis: a.id } }));
+    for (const block of blocks) {
       for (const rankLevel of a.ranks) {
         for (const distanceMetric of a.distances) {
           const input = JSON.parse(this.blockInputKey({ ...block, params: { ...block.params, rankLevel, distanceMetric } })) as BlockInput;

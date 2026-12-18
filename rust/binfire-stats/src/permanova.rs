@@ -178,6 +178,35 @@ pub fn quadratic_form(r: &[f64], m: usize, q: &[f64]) -> f64 {
     out
 }
 
+/// Dot product with four running sums: the additions do not wait for each other.
+fn dot4(a: &[f64], b: &[f64]) -> f64 {
+    let (mut s0, mut s1, mut s2, mut s3) = (0.0, 0.0, 0.0, 0.0);
+    let ((ca, ra), (cb, rb)) = (a.as_chunks::<4>(), b.as_chunks::<4>());
+    for (x, y) in ca.iter().zip(cb) {
+        s0 += x[0] * y[0];
+        s1 += x[1] * y[1];
+        s2 += x[2] * y[2];
+        s3 += x[3] * y[3];
+    }
+    let tail: f64 = ra.iter().zip(rb).map(|(x, y)| x * y).sum();
+    (s0 + s1) + (s2 + s3) + tail
+}
+
+/// q' R q for several vectors in one pass over the symmetric m x m matrix. The matrix is far larger than
+/// the processor's cache while a row and a handful of vectors fit, so one pass for many vectors costs
+/// little more than one pass for a single vector.
+pub fn quadratic_forms(r: &[f64], m: usize, vectors: &[Vec<f64>]) -> Vec<f64> {
+    let mut out = vec![0.0; vectors.len()];
+    for a in 0..m {
+        let above = &r[a * m + a + 1..(a + 1) * m];
+        let diagonal = r[a * m + a];
+        for (k, q) in vectors.iter().enumerate() {
+            out[k] += q[a] * (2.0 * dot4(above, &q[a + 1..]) + diagonal * q[a]);
+        }
+    }
+    out
+}
+
 /// A symmetric matrix with the orthonormal columns `basis` projected out on both sides.
 pub fn project_out(matrix: &[f64], m: usize, basis: &[Vec<f64>]) -> Vec<f64> {
     let mut r = matrix.to_vec();
@@ -229,6 +258,86 @@ pub struct Permutations<'a> {
     pub threads: usize,
 }
 
+/// Vectors handled in one pass over the matrix: together they should stay within the processor's cache.
+const VECTORS_PER_PASS: usize = 24;
+
+/// A variable's test after adjusting for others, set up once so that its permutations can be done in pieces
+/// (on several threads, or by several workers that each set it up for themselves).
+pub struct PartialTest<'a> {
+    design: &'a PartialDesign,
+    /// The Gower matrix with the covariates removed.
+    r: Vec<f64>,
+    covariates: Vec<Vec<f64>>,
+    m: usize,
+    total: f64,
+    pub trace: f64,
+    pub ss: f64,
+    pub f: f64,
+}
+
+impl<'a> PartialTest<'a> {
+    pub fn new(g: &Gower, design: &'a PartialDesign) -> Result<PartialTest<'a>> {
+        let m = g.m;
+        if design.n != m {
+            return Err(StatError::SizeMismatch("The design and the distance matrix have different numbers of samples.".into()));
+        }
+        let covariates: Vec<Vec<f64>> = design.base.iter().filter(|q| !is_constant(q)).cloned().collect();
+        let r = if covariates.is_empty() { g.values.clone() } else { project_out(&g.values, m, &covariates) };
+        let trace: f64 = (0..m).map(|i| r[i * m + i]).sum();
+        let ss: f64 = quadratic_forms(&r, m, &design.tested).iter().sum();
+        if trace <= 0.0 {
+            return Err(StatError::Constant("All distances are zero after the adjustment.".into()));
+        }
+        let mut test = PartialTest { design, r, covariates, m, total: g.total, trace, ss, f: 0.0 };
+        test.f = test.f_of(ss, 0.0);
+        Ok(test)
+    }
+
+    fn f_of(&self, explained: f64, covariate: f64) -> f64 {
+        (explained / self.design.tested.len() as f64) / ((self.trace - covariate - explained) / self.design.df_residual as f64)
+    }
+
+    /// For each permutation of `range`: does it give a statistic at least as large as the observed one?
+    /// Several permutations share each pass over the matrix (see `quadratic_forms`); the outcome of a
+    /// permutation does not depend on which others it is grouped with.
+    pub fn extreme(&self, permuter: &Permuter, range: std::ops::Range<usize>) -> Vec<bool> {
+        let (k, c) = (self.design.tested.len(), self.covariates.len());
+        let together = (VECTORS_PER_PASS / (k + c)).max(1);
+        let mut out = Vec::with_capacity(range.len());
+        let mut from = range.start;
+        while from < range.end {
+            let to = (from + together).min(range.end);
+            let mut vectors = Vec::with_capacity((to - from) * (k + c));
+            for i in from..to {
+                let order = permuter.permutation(i);
+                vectors.extend(self.design.tested.iter().chain(&self.covariates).map(|q| permuted(q, &order)));
+            }
+            let forms = quadratic_forms(&self.r, self.m, &vectors);
+            for one in forms.chunks(k + c) {
+                // Permuted residuals correlate with the covariates again by chance; that part is removed as in the model fit.
+                out.push(self.f_of(one[..k].iter().sum(), one[k..].iter().sum()) >= self.f * (1.0 - 1e-10));
+            }
+            from = to;
+        }
+        out
+    }
+
+    /// Whether permutation `i` gives a statistic at least as large as the observed one.
+    pub fn is_extreme(&self, permuter: &Permuter, i: usize) -> bool {
+        self.extreme(permuter, i..i + 1)[0]
+    }
+
+    pub fn result(&self, p: f64, permutations: usize) -> ModelResult {
+        let k = self.design.tested.len();
+        ModelResult {
+            terms: vec![TermResult { df: k, ss: self.ss, r2: self.ss / self.total, f: self.f, p, permutations }],
+            ss_residual: self.trace - self.ss,
+            df_residual: self.design.df_residual,
+            ss_total: self.trace,
+        }
+    }
+}
+
 /// Tests a variable after adjusting for others: `adonis2(d ~ covariates + variable, by = "margin")`
 /// for the variable. The residuals of the model without the variable are permuted (Freedman-Lane),
 /// as vegan does. `design.base` holds the intercept and the covariates. Works for numeric variables
@@ -236,35 +345,9 @@ pub struct Permutations<'a> {
 ///
 /// The result has one term (the variable). `ss_total` is the variation left after the covariates.
 pub fn partial(g: &Gower, design: &PartialDesign, permutations: &Permutations) -> Result<ModelResult> {
-    let m = g.m;
-    if design.n != m {
-        return Err(StatError::SizeMismatch("The design and the distance matrix have different numbers of samples.".into()));
-    }
-    let covariates: Vec<&Vec<f64>> = design.base.iter().filter(|q| !is_constant(q)).collect();
-    let owned: Vec<Vec<f64>> = covariates.iter().map(|q| (*q).clone()).collect();
-    let r = if owned.is_empty() { g.values.clone() } else { project_out(&g.values, m, &owned) };
-    let trace: f64 = (0..m).map(|i| r[i * m + i]).sum();
-    let k = design.tested.len();
-    let df = design.df_residual;
-    let ss: f64 = design.tested.iter().map(|q| quadratic_form(&r, m, q)).sum();
-    if trace <= 0.0 {
-        return Err(StatError::Constant("All distances are zero after the adjustment.".into()));
-    }
-    let f_of = |explained: f64, covariate: f64| (explained / k as f64) / ((trace - covariate - explained) / df as f64);
-    let observed = f_of(ss, 0.0);
-    let (p, used) = permute::run(permutations.count, permutations.stop_after, permutations.threads, |i| {
-        let order = permutations.permuter.permutation(i);
-        let explained: f64 = design.tested.iter().map(|q| quadratic_form(&r, m, &permuted(q, &order))).sum();
-        // Permuted residuals correlate with the covariates again by chance; that part is removed as in the model fit.
-        let covariate: f64 = owned.iter().map(|q| quadratic_form(&r, m, &permuted(q, &order))).sum();
-        f_of(explained, covariate) >= observed * (1.0 - 1e-10)
-    });
-    Ok(ModelResult {
-        terms: vec![TermResult { df: k, ss, r2: ss / g.total, f: observed, p, permutations: used }],
-        ss_residual: trace - ss,
-        df_residual: df,
-        ss_total: trace,
-    })
+    let test = PartialTest::new(g, design)?;
+    let (p, used) = permute::run_ranges(permutations.count, permutations.stop_after, permutations.threads, |range| test.extreme(permutations.permuter, range));
+    Ok(test.result(p, used))
 }
 
 /// Tests the terms of a model in the order given, each after the ones before it:

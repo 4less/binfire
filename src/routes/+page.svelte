@@ -8,6 +8,7 @@
   import AnalysisPage from '$lib/report/AnalysisPage.svelte';
   import { analysisView } from '$lib/report/analysisView.svelte.js';
   import SaveDialog from '$lib/report/SaveDialog.svelte';
+  import SettingsDialog from '$lib/report/SettingsDialog.svelte';
   import PdfDialog from '$lib/report/PdfDialog.svelte';
   import PdfProgress from '$lib/report/PdfProgress.svelte';
   import { pdfJob, pdfBlocks, type PdfBlocks } from '$lib/report/pdfJob.svelte.js';
@@ -18,6 +19,7 @@
 
   // ─── WebR instance ──────────────────────────────────────────────────────────
   let webr: WebR | null = null;
+  let settingsOpen = $state(false);
   let dragOver = $state(false);
   let shareTooltip = $state(false);
 
@@ -317,6 +319,10 @@
         </div>
       {/if}
     </div>
+    <button onclick={() => (settingsOpen = true)} data-testid="open-settings" title="Settings" aria-label="Settings"
+      class="w-8 h-8 rounded-full flex items-center justify-center text-on-surface-variant hover:text-primary hover:bg-primary/10 transition-colors">
+      <span class="material-symbols-outlined" style="font-size:20px">settings</span>
+    </button>
     <button onclick={() => theme.toggle()} class="w-8 h-8 rounded-full flex items-center justify-center text-on-surface-variant hover:text-primary hover:bg-primary/10 transition-colors"
       title={theme.screen === 'dark' ? 'Light mode' : 'Dark mode'} aria-label={theme.screen === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}>
       <span class="material-symbols-outlined" style="font-size:20px">{theme.screen === 'dark' ? 'light_mode' : 'dark_mode'}</span>
@@ -428,6 +434,9 @@
 {/if}
 <PdfProgress onPrint={exportPdf} />
 
+{#if settingsOpen}
+  <SettingsDialog onClose={() => (settingsOpen = false)} />
+{/if}
 {#if saveStats}
   <SaveDialog fileName={`${reportBaseName}.binfire`} stats={saveStats} onSave={downloadBundle} onClose={() => (saveStats = null)} />
 {/if}

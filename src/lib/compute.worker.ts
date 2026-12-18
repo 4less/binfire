@@ -22,10 +22,13 @@ import {
   computePCoA, computeSimper, computeVariableScreen, normalize
 } from './stats/methods.js';
 import { loadStats } from './stats/wasm.js';
+import { setPoolLimit, setPoolWorkers } from './stats/pool.js';
 import statsUrl from './stats/binfire_stats.wasm?url';
 
 /** The statistics library; every request waits for it. */
 const statsReady = loadStats(statsUrl);
+// Independent tests run on several cores, in workers of this worker.
+setPoolWorkers(() => new Worker(new URL('./stats/pool.worker.ts', import.meta.url), { type: 'module' }));
 
 interface ViewSpec {
   sampleFilter: SavedFilter | null;
@@ -35,6 +38,7 @@ interface ViewSpec {
 
 type InMsg =
   | { type: 'setData'; id: number; data: PhyloseqData }
+  | { type: 'threads'; id: number; threads: number }
   | { type: 'setSampleData'; id: number; sampleData: SampleMetadata[] }
   | { type: 'distances'; id: number; viewSpec: ViewSpec; distanceMetric: BetaParams['distanceMetric']; normalization: BetaParams['normalization'] }
   | { type: 'pcoa'; id: number; viewSpec: ViewSpec; dist: DistanceMatrix; nAxes: number; covariates: string[] }
@@ -86,6 +90,12 @@ self.onmessage = async (e: MessageEvent<InMsg>) => {
     return;
   }
 
+  // How many cores the statistics may use (0 = automatic).
+  if (msg.type === 'threads') {
+    setPoolLimit(msg.threads);
+    return;
+  }
+
   // Metadata-only update (value recodes): keep the abundance matrix, drop caches.
   if (msg.type === 'setSampleData') {
     if (dataset) dataset = { ...dataset, sampleData: msg.sampleData };
@@ -123,7 +133,7 @@ self.onmessage = async (e: MessageEvent<InMsg>) => {
       }
       case 'permanova': {
         const { sampleData } = deriveSampleView(dataset, msg.viewSpec);
-        post({ id: msg.id, result: computeMetadataPermanova(msg.dist, sampleData, { covariates: msg.covariates }) });
+        post({ id: msg.id, result: await computeMetadataPermanova(msg.dist, sampleData, { covariates: msg.covariates }) });
         return;
       }
       case 'simper': {
@@ -136,7 +146,7 @@ self.onmessage = async (e: MessageEvent<InMsg>) => {
       }
       case 'diff': {
         const view = getView(msg.viewSpec);
-        post({ id: msg.id, result: computeDifferentialAbundance(view, msg.options) });
+        post({ id: msg.id, result: await computeDifferentialAbundance(view, msg.options) });
         return;
       }
       case 'screen': {
@@ -148,7 +158,7 @@ self.onmessage = async (e: MessageEvent<InMsg>) => {
         };
         const { sampleData } = deriveSampleView(dataset, msg.viewSpec);
         const atRank = (rank: string) => getView({ ...msg.viewSpec, rankLevel: rank || null });
-        post({ id: msg.id, result: computeVariableScreen(msg.dist, sampleData, atRank, msg.options, report) });
+        post({ id: msg.id, result: await computeVariableScreen(msg.dist, sampleData, atRank, msg.options, report) });
         return;
       }
       case 'barplot': {
