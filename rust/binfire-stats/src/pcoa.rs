@@ -25,9 +25,9 @@ pub fn gower(dist: &[f64], n: usize) -> Vec<f64> {
         row_mean[i] /= n as f64;
     }
     let mut grand = 0.0;
-    for j in 0..n {
-        col_mean[j] /= n as f64;
-        grand += col_mean[j];
+    for mean in col_mean.iter_mut() {
+        *mean /= n as f64;
+        grand += *mean;
     }
     grand /= n as f64;
     for i in 0..n {
@@ -65,7 +65,7 @@ pub fn pcoa(dist: &[f64], n: usize, n_axes: usize, threads: usize) -> Pcoa {
     let mut eigenvalues = Vec::with_capacity(axes);
     let mut coordinates = vec![0.0; n * axes];
     for k in 0..axes {
-        let mut vec: Vec<f64> = (0..n).map(|_| rng.next() - 0.5).collect();
+        let mut vec: Vec<f64> = (0..n).map(|_| rng.uniform() - 0.5).collect();
         for _ in 0..2000 {
             let next = multiply(&b, n, &vec, threads);
             let norm = next.iter().map(|v| v * v).sum::<f64>().sqrt();
@@ -126,7 +126,7 @@ mod tests {
     fn same_result_with_any_number_of_threads() {
         let n = 300;
         let mut rng = Rng::new(9);
-        let pts: Vec<f64> = (0..n * 4).map(|_| rng.next()).collect();
+        let pts: Vec<f64> = (0..n * 4).map(|_| rng.uniform()).collect();
         let mut dist = vec![0.0; n * n];
         for i in 0..n {
             for j in 0..n {

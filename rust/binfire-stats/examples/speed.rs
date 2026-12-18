@@ -5,7 +5,7 @@ use std::time::Instant;
 fn main() {
     let (n, p) = (1700, 1000);
     let mut rng = Rng::new(42);
-    let values: Vec<f64> = (0..n * p).map(|_| if rng.next() < 0.8 { 0.0 } else { (rng.next() * 1000.0).floor() + 1.0 }).collect();
+    let values: Vec<f64> = (0..n * p).map(|_| if rng.uniform() < 0.8 { 0.0 } else { (rng.uniform() * 1000.0).floor() + 1.0 }).collect();
     let codes: Vec<u32> = (0..n).map(|i| (i % 3) as u32).collect();
     let all = std::thread::available_parallelism().map_or(1, |t| t.get());
     println!("{n} samples x {p} taxa");

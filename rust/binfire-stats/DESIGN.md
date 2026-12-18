@@ -124,6 +124,8 @@ Where R packages disagree with each other, the chosen reference is stated.
 | Area | State |
 |---|---|
 | `rng`, `par` | done |
+| `special`, `dist` (10 distributions) | done, matches R to 11 digits or better |
+| `describe`, `cor` (Pearson, Spearman, Kendall) | done, matches R |
 | `transform`: relative, CLR | done, matches R |
 | `distance`: Bray-Curtis, Jaccard, Aitchison | done, matches `vegan` |
 | `ordination`: PCoA | done, matches `cmdscale` and `ape`; needs a faster eigen solver |

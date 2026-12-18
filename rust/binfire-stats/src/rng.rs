@@ -19,7 +19,7 @@ impl Rng {
     }
 
     /// Uniform in [0, 1).
-    pub fn next(&mut self) -> f64 {
+    pub fn uniform(&mut self) -> f64 {
         self.0 = self.0.wrapping_add(0x6d2b_79f5);
         let mut t = self.0;
         t = (t ^ (t >> 15)).wrapping_mul(t | 1);
@@ -30,7 +30,7 @@ impl Rng {
     /// Fisher-Yates shuffle.
     pub fn shuffle<T>(&mut self, items: &mut [T]) {
         for i in (1..items.len()).rev() {
-            let j = (self.next() * (i as f64 + 1.0)).floor() as usize;
+            let j = (self.uniform() * (i as f64 + 1.0)).floor() as usize;
             items.swap(i, j);
         }
     }
@@ -46,15 +46,15 @@ mod tests {
         let mut r = Rng::new(42);
         let expected = [0.6011037519201636, 0.44829055899754167, 0.8524657934904099];
         for e in expected {
-            assert!((r.next() - e).abs() < 1e-15);
+            assert!((r.uniform() - e).abs() < 1e-15);
         }
     }
 
     #[test]
     fn streams_differ_and_repeat() {
-        let a: Vec<f64> = (0..4).map(|_| Rng::stream(1, 0).next()).collect();
+        let a: Vec<f64> = (0..4).map(|_| Rng::stream(1, 0).uniform()).collect();
         assert!(a.iter().all(|v| *v == a[0]));
-        assert_ne!(Rng::stream(1, 0).next(), Rng::stream(1, 1).next());
+        assert_ne!(Rng::stream(1, 0).uniform(), Rng::stream(1, 1).uniform());
     }
 
     #[test]

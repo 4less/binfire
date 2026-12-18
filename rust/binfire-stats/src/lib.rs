@@ -9,10 +9,14 @@
 //!
 //! Abundance matrices are taxa-major, as in the app: `matrix[taxon * n_samples + sample]`.
 
+pub mod cor;
+pub mod describe;
+pub mod dist;
 pub mod distance;
 pub mod par;
 pub mod pcoa;
 pub mod permanova;
 pub mod rng;
+pub mod special;
 pub mod transform;
 pub mod wasm;

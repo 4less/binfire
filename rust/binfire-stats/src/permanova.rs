@@ -194,7 +194,7 @@ mod tests {
     #[test]
     fn same_result_with_any_number_of_threads() {
         let mut rng = Rng::new(11);
-        let x: Vec<f64> = (0..90).map(|i| rng.next() + if i % 3 == 0 { 0.15 } else { 0.0 }).collect();
+        let x: Vec<f64> = (0..90).map(|i| rng.uniform() + if i % 3 == 0 { 0.15 } else { 0.0 }).collect();
         let codes: Vec<u32> = (0..90).map(|i| i % 3).collect();
         let dist = line(&x);
         for stop in [None, Some(10)] {
@@ -212,7 +212,7 @@ mod tests {
         let apart: Vec<f64> = (0..40).map(|i| (i % 2) as f64 * 10.0 + (i as f64) * 0.01).collect();
         assert!(test(&line(&apart), 40, &codes, 999, None, 1, 2).p <= 0.001);
         let mut rng = Rng::new(4);
-        let noise: Vec<f64> = (0..40).map(|_| rng.next()).collect();
+        let noise: Vec<f64> = (0..40).map(|_| rng.uniform()).collect();
         assert!(test(&line(&noise), 40, &codes, 999, None, 1, 2).p > 0.05);
     }
 }

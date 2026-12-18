@@ -102,7 +102,7 @@ mod tests {
     fn symmetric_with_zero_diagonal_and_independent_of_threads() {
         let (n, p) = (17, 9);
         let mut rng = crate::rng::Rng::new(5);
-        let values: Vec<f64> = (0..n * p).map(|_| (rng.next() * 6.0).floor()).collect();
+        let values: Vec<f64> = (0..n * p).map(|_| (rng.uniform() * 6.0).floor()).collect();
         for metric in [Metric::BrayCurtis, Metric::Jaccard, Metric::Euclidean] {
             let one = matrix(metric, &values, n, p, 1);
             for i in 0..n {
