@@ -92,8 +92,17 @@ pub enum Exactness {
     Normal,
 }
 
-/// P(W <= q) for the rank-sum statistic of groups of size m and n without ties (R's `pwilcox`), as (lower, upper = P(W >= q)).
-fn rank_sum_tails(q: f64, m: usize, n: usize) -> (f64, f64) {
+thread_local! {
+    /// Null distributions of the rank-sum statistic already worked out: testing many taxa on the
+    /// same two groups needs each only once.
+    static RANK_SUM_COUNTS: std::cell::RefCell<std::collections::HashMap<(usize, usize), std::rc::Rc<Vec<f64>>>> = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// How many of the equally likely rank assignments give each value 0..=m*n of the rank-sum statistic.
+fn rank_sum_counts(m: usize, n: usize) -> std::rc::Rc<Vec<f64>> {
+    if let Some(known) = RANK_SUM_COUNTS.with(|c| c.borrow().get(&(m, n)).cloned()) {
+        return known;
+    }
     // ways[j][s]: number of ways to pick j of the ranks seen so far with rank sum s
     let total = m + n;
     let max_sum = m * total;
@@ -109,7 +118,20 @@ fn rank_sum_tails(q: f64, m: usize, n: usize) -> (f64, f64) {
         }
     }
     let offset = m * (m + 1) / 2;
-    let counts = &ways[m][offset..=offset + m * n];
+    let counts = std::rc::Rc::new(ways[m][offset..=offset + m * n].to_vec());
+    RANK_SUM_COUNTS.with(|c| {
+        let mut cache = c.borrow_mut();
+        if cache.len() >= 64 {
+            cache.clear();
+        }
+        cache.insert((m, n), counts.clone());
+    });
+    counts
+}
+
+/// P(W <= q) for the rank-sum statistic of groups of size m and n without ties (R's `pwilcox`), as (lower, upper = P(W >= q)).
+fn rank_sum_tails(q: f64, m: usize, n: usize) -> (f64, f64) {
+    let counts = rank_sum_counts(m, n);
     let all: f64 = counts.iter().sum();
     let q = q.round() as i64;
     let lower: f64 = counts.iter().enumerate().filter(|(w, _)| (*w as i64) <= q).map(|(_, c)| c).sum();

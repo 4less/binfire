@@ -68,8 +68,67 @@ pub struct Screen {
     pub skipped: Vec<(usize, Skipped)>,
 }
 
-/// `dist` is the full n x n distance matrix; `covariates` are indices into `variables`
-/// (a covariate is not adjusted for itself). Missing values are NaN or `missing::MISSING`.
+/// PERMANOVA of one variable on the samples that have a value for it and for everything in `adjust`.
+/// `dist` is the full n x n distance matrix; missing values are NaN or `missing::MISSING`.
+/// The row has `variable` 0, no q-value and no spread.
+pub fn test_variable(dist: &[f64], n: usize, variable: &Term, adjust: &[&Term], options: &Options, seed: u32) -> std::result::Result<Row, Skipped> {
+    let index = missing::complete_cases(&std::iter::once(variable).chain(adjust.iter().copied()).collect::<Vec<_>>());
+    let m = index.len();
+    if m < 3 {
+        return Err(Skipped::TooFewSamples);
+    }
+    let term = missing::subset(variable, &index);
+    let distinct = missing::distinct(&term);
+    if distinct < 2 {
+        return Err(Skipped::OneValue);
+    }
+    if matches!(term, Term::Factor(_)) && distinct >= m {
+        return Err(Skipped::AllUnique);
+    }
+    let sub = if m == n { dist.to_vec() } else { missing::submatrix(dist, n, &index) };
+    let g = Gower::from_distances(&sub, m).map_err(|_| Skipped::NoVariation)?;
+    if g.total <= 0.0 {
+        return Err(Skipped::NoVariation);
+    }
+    let base = if adjust.is_empty() {
+        Matrix::from_columns(&[vec![1.0; m]])
+    } else {
+        model_matrix(&adjust.iter().map(|c| missing::subset(c, &index)).collect::<Vec<_>>(), true).map_err(|_| Skipped::Inseparable)?.x
+    };
+    let design = match PartialDesign::new(&base, &Matrix::from_columns(&term.columns())) {
+        Ok(d) if d.df_residual >= 1 => d,
+        Ok(_) | Err(StatError::TooFewObservations { .. }) => return Err(Skipped::TooFewSamples),
+        Err(_) => return Err(Skipped::Inseparable),
+    };
+    let permuter = Permuter::new(m, &Scheme::Free, seed).map_err(|_| Skipped::TooFewSamples)?;
+    let perms = Permutations { count: options.permutations, stop_after: options.stop_after, permuter: &permuter, threads: options.threads };
+    let test = partial(&g, &design, &perms).map_err(|_| Skipped::NoVariation)?;
+    let t = &test.terms[0];
+    let (res, dfr) = (test.ss_residual, test.df_residual as f64);
+    let adjusted_r2 = ((res + t.ss) / (dfr + t.df as f64) - res / dfr) / (g.total / (m as f64 - 1.0));
+    Ok(Row { variable: 0, n: m, df: t.df, r2: t.r2, adjusted_r2, f: t.f, p: t.p, q: f64::NAN, permutations: t.permutations, spread: None })
+}
+
+/// Do the groups of a variable differ in spread (PERMDISP)? On the samples with a value, leaving out groups
+/// below `min_group` samples. None when fewer than two groups are left or the spread cannot be compared.
+pub fn spread(dist: &[f64], n: usize, variable: &Term, min_group: usize) -> Option<Spread> {
+    let Term::Factor(all) = variable else { return None };
+    let mut sizes = std::collections::BTreeMap::new();
+    for c in all.iter().filter(|c| **c != missing::MISSING) {
+        *sizes.entry(*c).or_insert(0usize) += 1;
+    }
+    let large: Vec<u32> = sizes.iter().filter(|(_, s)| **s >= min_group.max(2)).map(|(c, _)| *c).collect();
+    if large.len() < 2 {
+        return None;
+    }
+    let keep: Vec<usize> = (0..n).filter(|i| large.contains(&all[*i])).collect();
+    let dense: Vec<u32> = keep.iter().map(|i| large.iter().position(|c| *c == all[*i]).unwrap() as u32).collect();
+    let d = dispersion::betadisper(&missing::submatrix(dist, n, &keep), keep.len(), &dense, true).ok()?;
+    (d.f.is_finite()).then_some(Spread { f: d.f, p: d.p, q: f64::NAN })
+}
+
+/// Tests every variable. `covariates` are indices into `variables` (a covariate is not adjusted for itself).
+/// The spread check uses the same samples as the PERMANOVA of its variable.
 pub fn screen(dist: &[f64], n: usize, variables: &[Term], covariates: &[usize], options: &Options) -> Result<Screen> {
     if dist.len() != n * n || variables.iter().any(|v| v.len() != n) {
         return Err(StatError::SizeMismatch("The distance matrix and every variable need the same samples.".into()));
@@ -78,80 +137,23 @@ pub fn screen(dist: &[f64], n: usize, variables: &[Term], covariates: &[usize], 
     let mut skipped = Vec::new();
     for (v, variable) in variables.iter().enumerate() {
         let adjust: Vec<&Term> = covariates.iter().filter(|c| **c != v).map(|c| &variables[*c]).collect();
-        let index = missing::complete_cases(&std::iter::once(variable).chain(adjust.iter().copied()).collect::<Vec<_>>());
-        let m = index.len();
-        if m < 3 {
-            skipped.push((v, Skipped::TooFewSamples));
-            continue;
-        }
-        let term = missing::subset(variable, &index);
-        let distinct = missing::distinct(&term);
-        if distinct < 2 {
-            skipped.push((v, Skipped::OneValue));
-            continue;
-        }
-        if matches!(term, Term::Factor(_)) && distinct >= m {
-            skipped.push((v, Skipped::AllUnique));
-            continue;
-        }
-        let sub = if m == n { dist.to_vec() } else { missing::submatrix(dist, n, &index) };
-        let g = Gower::from_distances(&sub, m)?;
-        if g.total <= 0.0 {
-            skipped.push((v, Skipped::NoVariation));
-            continue;
-        }
-        let base = if adjust.is_empty() {
-            Matrix::from_columns(&[vec![1.0; m]])
-        } else {
-            model_matrix(&adjust.iter().map(|c| missing::subset(c, &index)).collect::<Vec<_>>(), true)?.x
-        };
-        let design = match PartialDesign::new(&base, &Matrix::from_columns(&term.columns())) {
-            Ok(d) if d.df_residual >= 1 => d,
-            Ok(_) => {
-                skipped.push((v, Skipped::TooFewSamples));
-                continue;
-            }
-            Err(StatError::TooFewObservations { .. }) => {
-                skipped.push((v, Skipped::TooFewSamples));
-                continue;
-            }
-            Err(_) => {
-                skipped.push((v, Skipped::Inseparable));
-                continue;
-            }
-        };
-        let permuter = Permuter::new(m, &Scheme::Free, options.seed.wrapping_add(v as u32))?;
-        let perms = Permutations { count: options.permutations, stop_after: options.stop_after, permuter: &permuter, threads: options.threads };
-        let test = match partial(&g, &design, &perms) {
-            Ok(t) => t,
-            Err(_) => {
-                skipped.push((v, Skipped::NoVariation));
-                continue;
-            }
-        };
-        let t = &test.terms[0];
-        let (res, dfr) = (test.ss_residual, test.df_residual as f64);
-        let adjusted_r2 = ((res + t.ss) / (dfr + t.df as f64) - res / dfr) / (g.total / (m as f64 - 1.0));
-
-        // Spread of the groups, on the groups that are large enough.
-        let spread = match &term {
-            Term::Numeric(_) => None,
-            Term::Factor(codes) => {
-                let mut sizes = std::collections::BTreeMap::new();
-                for c in codes {
-                    *sizes.entry(*c).or_insert(0usize) += 1;
+        match test_variable(dist, n, variable, &adjust, options, options.seed.wrapping_add(v as u32)) {
+            Err(reason) => skipped.push((v, reason)),
+            Ok(mut row) => {
+                row.variable = v;
+                // Samples without a covariate are left out of the spread check as well.
+                let mut tested = variable.clone();
+                if let Term::Factor(codes) = &mut tested {
+                    for i in 0..n {
+                        if adjust.iter().any(|c| missing::is_missing(c, i)) {
+                            codes[i] = missing::MISSING;
+                        }
+                    }
                 }
-                let large: Vec<u32> = sizes.iter().filter(|(_, s)| **s >= options.min_spread_group.max(2)).map(|(c, _)| *c).collect();
-                let keep: Vec<usize> = (0..m).filter(|i| large.contains(&codes[*i])).collect();
-                if large.len() < 2 {
-                    None
-                } else {
-                    let dense: Vec<u32> = keep.iter().map(|i| large.iter().position(|c| *c == codes[*i]).unwrap() as u32).collect();
-                    dispersion::betadisper(&missing::submatrix(&sub, m, &keep), keep.len(), &dense, true).ok().map(|d| Spread { f: d.f, p: d.p, q: f64::NAN })
-                }
+                row.spread = spread(dist, n, &tested, options.min_spread_group);
+                rows.push(row);
             }
-        };
-        rows.push(Row { variable: v, n: m, df: t.df, r2: t.r2, adjusted_r2, f: t.f, p: t.p, q: f64::NAN, permutations: t.permutations, spread });
+        }
     }
     let q = multiple::adjust(&rows.iter().map(|r| r.p).collect::<Vec<_>>(), multiple::Method::BenjaminiHochberg);
     let spread_q = multiple::adjust(&rows.iter().map(|r| r.spread.as_ref().map_or(f64::NAN, |s| s.p)).collect::<Vec<_>>(), multiple::Method::BenjaminiHochberg);

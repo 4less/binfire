@@ -3,7 +3,8 @@
  * Runs in the compute worker; the page only ever receives these small results.
  */
 import type { PhyloseqData, TaxonScale } from './types.js';
-import { computeAlphaDiversity, computeSampleQC } from './computations.js';
+import { computeSampleQC } from './computations.js';
+import { computeAlphaDiversity } from './stats/methods.js';
 import { clr, relative } from './diffAbundance.js';
 
 /** Computed diversity / QC features: field key → one value per sample, in the view's sample order. */

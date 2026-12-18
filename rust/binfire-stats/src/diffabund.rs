@@ -236,24 +236,30 @@ impl Tester {
     }
 }
 
-/// The values each method analyses, taxa-major like the input.
-pub fn response(values: &[f64], n: usize, p: usize, method: Method) -> Vec<f64> {
-    match method {
+/// The values each method analyses for the samples `samples`, taxa-major (`out[taxon * samples.len() + k]`).
+/// Transformations that look at a whole sample (CLR, relative abundance) use the full table, so the values
+/// of a sample do not depend on which other samples are tested.
+pub fn response(values: &[f64], n: usize, p: usize, samples: &[usize], method: Method) -> Vec<f64> {
+    let full = match method {
         Method::ClrRank | Method::ClrLinear => transform::clr(values, n, p),
-        Method::RelRank => transform::relative(values, n, p).iter().map(|v| 100.0 * v).collect(),
+        Method::RelRank | Method::RelLinear => transform::relative(values, n, p).iter().map(|v| 100.0 * v).collect(),
         Method::Presence => transform::presence_absence(values),
-        Method::RelLinear => {
-            let mut out: Vec<f64> = transform::relative(values, n, p).iter().map(|v| 100.0 * v).collect();
-            for t in 0..p {
-                let row = &mut out[t * n..(t + 1) * n];
-                let min = row.iter().copied().filter(|v| *v > 0.0).fold(f64::INFINITY, f64::min);
-                for v in row.iter_mut() {
-                    *v = (if *v > 0.0 { *v } else { min / 2.0 }).log2();
-                }
+    };
+    let m = samples.len();
+    let mut out = Vec::with_capacity(p * m);
+    for t in 0..p {
+        out.extend(samples.iter().map(|s| full[t * n + s]));
+    }
+    if method == Method::RelLinear {
+        for t in 0..p {
+            let row = &mut out[t * m..(t + 1) * m];
+            let min = row.iter().copied().filter(|v| *v > 0.0).fold(f64::INFINITY, f64::min);
+            for v in row.iter_mut() {
+                *v = (if *v > 0.0 { *v } else { min / 2.0 }).log2();
             }
-            out
         }
     }
+    out
 }
 
 fn run_tester(tester: &Tester, y: &[f64], n: usize, taxa: &[usize], positions: Option<&[usize]>, options: &Options) -> Vec<Option<Tested>> {
@@ -272,7 +278,13 @@ fn run_tester(tester: &Tester, y: &[f64], n: usize, taxa: &[usize], positions: O
 /// Tests every taxon of a table against `variable`. `values` holds the abundances of the samples to test,
 /// taxa-major (`values[taxon * n + sample]`); variable and covariates must be complete (see `missing`).
 pub fn run(values: &[f64], n: usize, p: usize, variable: &Term, covariates: &[Term], options: &Options) -> Result<Outcome> {
-    if values.len() != n * p || variable.len() != n || covariates.iter().any(|c| c.len() != n) {
+    run_on(values, n, p, &(0..n).collect::<Vec<_>>(), variable, covariates, options)
+}
+
+/// As `run`, for some samples of a larger table: `variable` and `covariates` hold one value per entry of `samples`.
+pub fn run_on(values: &[f64], full_n: usize, p: usize, samples: &[usize], variable: &Term, covariates: &[Term], options: &Options) -> Result<Outcome> {
+    let n = samples.len();
+    if values.len() != full_n * p || variable.len() != n || covariates.iter().any(|c| c.len() != n) || samples.iter().any(|s| *s >= full_n) {
         return Err(StatError::SizeMismatch("The table, the variable and the covariates need the same samples.".into()));
     }
     if missing::complete_cases(&std::iter::once(variable).chain(covariates.iter()).collect::<Vec<_>>()).len() < n {
@@ -292,9 +304,9 @@ pub fn run(values: &[f64], n: usize, p: usize, variable: &Term, covariates: &[Te
     };
     let (main, test, effect) = tester(options.method, variable, covariates, options)?;
 
-    let prevalence: Vec<f64> = (0..p).map(|t| values[t * n..(t + 1) * n].iter().filter(|v| **v > 0.0).count() as f64 / n as f64).collect();
+    let prevalence: Vec<f64> = (0..p).map(|t| samples.iter().filter(|i| values[t * full_n + **i] > 0.0).count() as f64 / n as f64).collect();
     let taxa: Vec<usize> = (0..p).filter(|t| prevalence[*t] > 0.0 && prevalence[*t] >= options.min_prevalence).collect();
-    let y = response(values, n, p, options.method);
+    let y = response(values, full_n, p, samples, options.method);
     let overall = run_tester(&main, &y, n, &taxa, None, options);
 
     // Every pair of groups on its own, when there are more than two.

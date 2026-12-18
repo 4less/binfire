@@ -151,8 +151,29 @@ Where R packages disagree with each other, the chosen reference is stated.
 | `missing`: complete cases, subsets | done |
 | Still open in differential abundance: ALDEx2, ANCOM-BC2, LinDA | not started (step 7) |
 
-Every statistic binfire calculates today now has a tested Rust version. The app itself still
-runs the TypeScript versions until step 6 connects it.
+Every statistic binfire calculates today has a tested Rust version.
+
+### Step 6: the app on Rust
+
+| Part | State |
+|---|---|
+| 6a. Browser interface (`src/wasm.rs`), loader and input preparation in the app (`src/lib/stats/`), compute worker switched over: normalization, alpha diversity, distances, PCoA, adjusted PCoA, PERMANOVA per variable, Variable Screen, differential abundance, SIMPER | done; old and new code agree on the public PRJEB15371 dataset (see below) |
+| 6b. Several workers at once, each with its own instance, for distances, permutations and taxa | not started |
+| 6c. Move the checks between metadata variables (`association`) and the custom-plot transformations to Rust; delete the TypeScript statistics | not started |
+
+The module is built with `just wasm` and kept in the repository as
+`src/lib/stats/binfire_stats.wasm`, so that building the app does not need Rust.
+
+Agreement of the old TypeScript code with the Rust code on PRJEB15371 (122 samples) with made-up
+metadata: statistics, R², F, effects, p- and q-values of the model-based tests to 1e-9 or better;
+permutation p-values within 0.04; the same variables in the same order from the forward selection;
+the same counts of associated taxa. Intended differences:
+
+- PCoA: the old power iteration was accurate to about 4 digits; axes can come out mirrored.
+- Two-group rank tests give the exact p-value for groups below 50 samples without ties, as R does.
+- Rarefaction is seeded and draws without replacement, as `vegan::rrarefy`.
+- SIMPER uses every pair of samples (the old code took a random subset above 250,000 pairs).
+- Chao1 is the bias-corrected form of `vegan::estimateR`.
 
 ## 6. Order of work
 

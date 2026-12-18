@@ -4,7 +4,7 @@
  * Holds a copy of the parsed dataset and runs the expensive pipelines
  * (beta-diversity ordination, differential abundance, taxonomic-barplot
  * aggregation, taxon ranking) so the UI thread stays free for rendering.
- * Plain TypeScript — no WASM threads needed; a dedicated Worker is enough.
+ * The statistics themselves are calculated by the Rust library in `stats/`.
  *
  * Derived views (filter + rank-aggregate) are cached by spec, so several
  * requests sharing the same view (e.g. a barplot and its taxon picker) only
@@ -13,26 +13,19 @@
  * Two of these run side by side, see `Lane` in compute.ts.
  */
 import type { DAOptions, PhyloseqData, AlphaParams, TaxonScale, BetaParams, SavedFilter, RankLevel, DistanceMatrix, SampleMetadata } from './types.js';
-import { computeMetadataPermanova } from './permanova.js';
-import { computeSimper } from './simper.js';
-import { computeDifferentialAbundance } from './diffAbundance.js';
 import { groupLabel } from './metadata.js';
-import { computeVariableScreen, type ScreenOptions } from './variableScreen.js';
+import type { ScreenOptions } from './variableScreen.js';
 import { computeSampleFeatures, computeTaxonValues } from './sampleFeatures.js';
+import { deriveView, deriveSampleView, computeSampleQC, computeBarplotSeries, computeTaxaByAbundance, type BarplotOptions } from './computations.js';
 import {
-  deriveView,
-  deriveSampleView,
-  computeSampleQC,
-  computeAlphaDiversity,
-  computeDistanceMatrix,
-  computePCoA,
-  computeAdjustedPCoA,
-  computeBarplotSeries,
-  computeTaxaByAbundance,
-  rarefy,
-  normalizeRelative,
-  type BarplotOptions
-} from './computations.js';
+  computeAdjustedPCoA, computeAlphaDiversity, computeDifferentialAbundance, computeDistanceMatrix, computeMetadataPermanova,
+  computePCoA, computeSimper, computeVariableScreen, normalize
+} from './stats/methods.js';
+import { loadStats } from './stats/wasm.js';
+import statsUrl from './stats/binfire_stats.wasm?url';
+
+/** The statistics library; every request waits for it. */
+const statsReady = loadStats(statsUrl);
 
 interface ViewSpec {
   sampleFilter: SavedFilter | null;
@@ -83,7 +76,7 @@ function getView(spec: ViewSpec): PhyloseqData {
 const post = (msg: Record<string, unknown>, transfer: Transferable[] = []) =>
   (self as unknown as Worker).postMessage(msg, transfer);
 
-self.onmessage = (e: MessageEvent<InMsg>) => {
+self.onmessage = async (e: MessageEvent<InMsg>) => {
   const msg = e.data;
 
   if (msg.type === 'setData') {
@@ -107,6 +100,7 @@ self.onmessage = (e: MessageEvent<InMsg>) => {
   }
 
   try {
+    await statsReady;
     switch (msg.type) {
       case 'distances': {
         const view = getView(msg.viewSpec);
@@ -135,7 +129,7 @@ self.onmessage = (e: MessageEvent<InMsg>) => {
       case 'simper': {
         const view = getView(msg.viewSpec);
         // SIMPER decomposes Bray-Curtis: the block passes a normalization valid for it.
-        const matrix = msg.betaParams.normalization === 'rarefaction' ? rarefy(view) : normalizeRelative(view);
+        const matrix = normalize(view, msg.betaParams.normalization === 'rarefaction' ? 'rarefaction' : 'relative');
         const groups = view.sampleData.map(rec => groupLabel(rec?.[msg.groupBy]));
         post({ id: msg.id, result: computeSimper(matrix, view.nTaxa, view.nSamples, view.taxaNames, groups, msg.groupA, msg.groupB) });
         return;

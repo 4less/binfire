@@ -80,3 +80,302 @@ pub unsafe extern "C" fn permanova_permute(d2: *const f64, m: usize, codes: *con
     }
     flags.iter().filter(|f| **f).count()
 }
+
+// ─── Whole methods ────────────────────────────────────────────────────────────
+//
+// These take plain numbers and leave their result in one buffer of numbers, which the caller reads
+// through `out_ptr`. They return the length of the result, or -1 with a message behind `error_ptr`.
+// Variables are passed as n numbers each, with NaN for a missing value, and a kind: 0 numeric, 1 groups
+// (group codes as numbers).
+
+use crate::design::{intercept, model_matrix, orthonormal_addition, Term};
+use crate::linalg::{dot, Matrix};
+use crate::permanova::{Gower, Permutations};
+use crate::permute::{Permuter, Scheme};
+use crate::{alpha, diffabund, htest, missing, ordination, screen, simper, transform};
+use std::cell::RefCell;
+
+thread_local! {
+    static OUT: RefCell<Vec<f64>> = const { RefCell::new(Vec::new()) };
+    static ERROR: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+fn finish(result: std::result::Result<Vec<f64>, String>) -> i32 {
+    match result {
+        Ok(v) => {
+            let len = v.len() as i32;
+            OUT.with(|o| *o.borrow_mut() = v);
+            len
+        }
+        Err(message) => {
+            ERROR.with(|e| *e.borrow_mut() = message);
+            -1
+        }
+    }
+}
+
+/// Where the result of the last call is.
+#[no_mangle]
+pub extern "C" fn out_ptr() -> *const f64 {
+    OUT.with(|o| o.borrow().as_ptr())
+}
+
+/// The message of the last failed call (UTF-8).
+#[no_mangle]
+pub extern "C" fn error_ptr() -> *const u8 {
+    ERROR.with(|e| e.borrow().as_ptr())
+}
+
+#[no_mangle]
+pub extern "C" fn error_len() -> usize {
+    ERROR.with(|e| e.borrow().len())
+}
+
+unsafe fn term(values: *const f64, n: usize, kind: f64) -> Term {
+    let v = from_raw_parts(values, n);
+    if kind == 0.0 {
+        Term::Numeric(v.to_vec())
+    } else {
+        Term::Factor(v.iter().map(|x| if x.is_nan() { missing::MISSING } else { *x as u32 }).collect())
+    }
+}
+
+unsafe fn terms(values: *const f64, kinds: *const f64, k: usize, n: usize) -> Vec<Term> {
+    (0..k).map(|j| term(values.add(j * n), n, *kinds.add(j))).collect()
+}
+
+unsafe fn indices(values: *const f64, len: usize) -> Vec<usize> {
+    from_raw_parts(values, len).iter().map(|v| *v as usize).collect()
+}
+
+fn text<E: std::fmt::Display>(e: E) -> String {
+    e.to_string()
+}
+
+/// A table (taxa-major) on another scale. kind: 0 as it is, 1 relative abundance, 2 centred log-ratio,
+/// 3 rarefied to the smallest sample.
+///
+/// # Safety
+/// `values` must hold n * p numbers.
+#[no_mangle]
+pub unsafe extern "C" fn normalize(kind: u32, values: *const f64, n: usize, p: usize, seed: u32) -> i32 {
+    let v = from_raw_parts(values, n * p);
+    finish(match kind {
+        1 => Ok(transform::relative(v, n, p)),
+        2 => Ok(transform::clr(v, n, p)),
+        3 => {
+            let depth = (0..n).map(|s| (0..p).map(|t| v[t * n + s]).sum::<f64>()).fold(f64::INFINITY, f64::min);
+            transform::rarefy(v, n, p, if depth.is_finite() { depth.floor() as u64 } else { 0 }, seed, 1).map_err(text)
+        }
+        _ => Ok(v.to_vec()),
+    })
+}
+
+/// The full n x n distance matrix of a table (taxa-major). metric: see `distance::Metric::from_code`;
+/// Jaccard (1) is taken on presence / absence.
+///
+/// # Safety
+/// `values` must hold n * p numbers.
+#[no_mangle]
+pub unsafe extern "C" fn distances(metric: u32, values: *const f64, n: usize, p: usize) -> i32 {
+    let v = from_raw_parts(values, n * p);
+    let m = distance::Metric::from_code(metric);
+    finish(Ok(if metric == 1 { distance::matrix(m, &transform::presence_absence(v), n, p, 1) } else { distance::matrix(m, v, n, p, 1) }))
+}
+
+/// PCoA. Result: number of axes, total variation, then the eigenvalues, then n rows of coordinates.
+///
+/// # Safety
+/// `dist` must hold n * n numbers.
+#[no_mangle]
+pub unsafe extern "C" fn pcoa_whole(dist: *const f64, n: usize, n_axes: usize) -> i32 {
+    finish(pcoa::pcoa(from_raw_parts(dist, n * n), n, n_axes, 1).map_err(text).map(|r| {
+        let mut out = vec![r.n_axes as f64, r.trace];
+        out.extend(&r.eigenvalues);
+        out.extend(&r.coordinates);
+        out
+    }))
+}
+
+/// PCoA of what the given variables leave unexplained. Result: number of axes, total variation,
+/// variation removed, then the eigenvalues, then n rows of coordinates.
+///
+/// # Safety
+/// `dist` must hold n * n numbers, `variables` k * n without missing values and `kinds` k.
+#[no_mangle]
+pub unsafe extern "C" fn pcoa_adjusted(dist: *const f64, n: usize, n_axes: usize, variables: *const f64, kinds: *const f64, k: usize) -> i32 {
+    let run = || -> std::result::Result<Vec<f64>, String> {
+        let g = Gower::from_distances(from_raw_parts(dist, n * n), n).map_err(text)?;
+        let x = model_matrix(&terms(variables, kinds, k, n), false).map_err(text)?.x;
+        let rank = orthonormal_addition(&(0..x.cols).map(|j| x.column(j)).collect::<Vec<_>>(), &[intercept(n)]).len();
+        if n < rank + 4 {
+            return Err("The adjustment variables have too many different values for these samples, so nothing would be left for the adjusted PCoA.".into());
+        }
+        let r = ordination::dbrda(&g, Some(&x), None, n_axes, 1).map_err(text)?;
+        let axes = r.unconstrained;
+        let mut out = vec![axes.n_axes as f64, r.total, r.conditioned];
+        out.extend(&axes.eigenvalues);
+        out.extend(&axes.coordinates);
+        Ok(out)
+    };
+    finish(run())
+}
+
+/// PERMANOVA of one variable, adjusted for others, on the samples that have all values.
+/// Result: status (0 tested, 1 too few samples, 2 one value, 3 all values unique, 4 not separable from the
+/// adjustment variables, 5 no variation), samples, df, R², adjusted R², F, p, permutations used.
+///
+/// # Safety
+/// `dist` must hold n * n numbers, `variable` n, `adjust` k * n and `kinds` k.
+#[no_mangle]
+pub unsafe extern "C" fn permanova_variable(dist: *const f64, n: usize, variable: *const f64, kind: f64, adjust: *const f64, kinds: *const f64, k: usize, permutations: usize, stop_after: usize, seed: u32) -> i32 {
+    let variable = term(variable, n, kind);
+    let adjust = terms(adjust, kinds, k, n);
+    let options = screen::Options { permutations, stop_after: (stop_after > 0).then_some(stop_after), min_spread_group: 3, seed, threads: 1 };
+    let d = from_raw_parts(dist, n * n);
+    finish(Ok(match screen::test_variable(d, n, &variable, &adjust.iter().collect::<Vec<_>>(), &options, seed) {
+        Ok(r) => vec![0.0, r.n as f64, r.df as f64, r.r2, r.adjusted_r2, r.f, r.p, r.permutations as f64],
+        Err(reason) => vec![match reason {
+            screen::Skipped::TooFewSamples => 1.0,
+            screen::Skipped::OneValue => 2.0,
+            screen::Skipped::AllUnique => 3.0,
+            screen::Skipped::Inseparable => 4.0,
+            screen::Skipped::NoVariation => 5.0,
+        }],
+    }))
+}
+
+/// Do the groups differ in spread (PERMDISP)? Result: 1, F, p; or a single 0 when it cannot be tested.
+///
+/// # Safety
+/// `dist` must hold n * n numbers and `codes` n.
+#[no_mangle]
+pub unsafe extern "C" fn group_spread(dist: *const f64, n: usize, codes: *const f64, min_group: usize) -> i32 {
+    finish(Ok(match screen::spread(from_raw_parts(dist, n * n), n, &term(codes, n, 1.0), min_group) {
+        Some(s) => vec![1.0, s.f, s.p],
+        None => vec![0.0],
+    }))
+}
+
+/// Forward selection of variables (dbRDA). All variables must be complete.
+/// Result: starting adjusted R², adjusted R² of all candidates (NaN when there are too many), number of
+/// steps s, number of other candidates r; then s times (candidate, df, adjusted R², gain, F, p); then r times
+/// (candidate, gain, the chosen candidate it overlaps with most or -1, the share it has in common with it).
+///
+/// # Safety
+/// `dist` must hold n * n numbers, `candidates` c * n with `candidate_kinds` c, `adjust` k * n with `kinds` k.
+#[no_mangle]
+pub unsafe extern "C" fn select_variables(dist: *const f64, n: usize, candidates: *const f64, candidate_kinds: *const f64, c: usize, adjust: *const f64, kinds: *const f64, k: usize, permutations: usize, stop_after: usize, max_steps: usize, seed: u32) -> i32 {
+    let run = || -> std::result::Result<Vec<f64>, String> {
+        let g = Gower::from_distances(from_raw_parts(dist, n * n), n).map_err(text)?;
+        let columns: Vec<Matrix> = terms(candidates, candidate_kinds, c, n).iter().map(|t| Matrix::from_columns(&t.columns())).collect();
+        let condition = if k > 0 { Some(model_matrix(&terms(adjust, kinds, k, n), false).map_err(text)?.x) } else { None };
+        let permuter = Permuter::new(n, &Scheme::Free, seed).map_err(text)?;
+        let perms = Permutations { count: permutations, stop_after: (stop_after > 0).then_some(stop_after), permuter: &permuter, threads: 1 };
+        let options = ordination::SelectionOptions { p_enter: 0.05, stop_at_full: true, first_may_exceed_full: true, max_steps };
+        let s = ordination::forward_selection(&g, &columns, condition.as_ref(), &options, &perms).map_err(text)?;
+
+        let own = |candidate: usize| orthonormal_addition(&(0..columns[candidate].cols).map(|j| columns[candidate].column(j)).collect::<Vec<_>>(), &[intercept(n)]);
+        let chosen: Vec<(usize, Vec<Vec<f64>>)> = s.steps.iter().map(|step| (step.candidate, own(step.candidate))).collect();
+        let mut out = vec![s.start_adjusted_r2, s.full_adjusted_r2.unwrap_or(f64::NAN), s.steps.len() as f64, s.rest.len() as f64];
+        for step in &s.steps {
+            out.extend([step.candidate as f64, step.df as f64, step.adjusted_r2, step.gain, step.f, step.p]);
+        }
+        for (candidate, gain) in &s.rest {
+            let space = own(*candidate);
+            let (mut like, mut most) = (-1.0, 0.0);
+            for (other, basis) in &chosen {
+                let shared = space.iter().map(|a| basis.iter().map(|b| dot(a, b).powi(2)).sum::<f64>()).sum::<f64>() / space.len().max(1) as f64;
+                if shared > most {
+                    (like, most) = (*other as f64, shared);
+                }
+            }
+            out.extend([*candidate as f64, *gain, like, most]);
+        }
+        Ok(out)
+    };
+    finish(run())
+}
+
+/// Differential abundance of every taxon for the samples `samples` of a table (taxa-major, n samples).
+/// `variable` and `adjust` hold one value per tested sample. method: 0 rank test on CLR, 1 rank test on
+/// relative abundance, 2 linear model on CLR, 3 linear model on log2 relative abundance, 4 presence.
+/// Result: test, effect kind, taxa tested t, taxa too rare, groups g, pairs q; the g group codes; q pairs of
+/// group positions; then per taxon: index, prevalence, statistic, p, q, effect, rises, g group summaries,
+/// and per pair (tested, statistic, p, q, effect, rises).
+///
+/// # Safety
+/// `values` must hold n * p numbers, `samples` m, `variable` m, `adjust` k * m and `kinds` k.
+#[no_mangle]
+pub unsafe extern "C" fn differential_abundance(values: *const f64, n: usize, p: usize, samples: *const f64, m: usize, variable: *const f64, kind: f64, adjust: *const f64, kinds: *const f64, k: usize, method: u32, min_prevalence: f64, pairwise: u32) -> i32 {
+    let options = diffabund::Options {
+        method: [diffabund::Method::ClrRank, diffabund::Method::RelRank, diffabund::Method::ClrLinear, diffabund::Method::RelLinear, diffabund::Method::Presence][method.min(4) as usize],
+        min_prevalence,
+        exactness: htest::Exactness::Auto,
+        pairwise: pairwise != 0,
+        ..diffabund::Options::default()
+    };
+    let result = diffabund::run_on(from_raw_parts(values, n * p), n, p, &indices(samples, m), &term(variable, m, kind), &terms(adjust, kinds, k, m), &options);
+    finish(result.map_err(text).map(|o| {
+        let flat = |t: &diffabund::Tested| [t.statistic, t.p, t.q, t.effect, t.rises as u32 as f64];
+        let mut out = vec![o.test as u32 as f64, o.effect as u32 as f64, o.taxa.len() as f64, o.n_rare as f64, o.groups.len() as f64, o.pairs.len() as f64];
+        out.extend(o.groups.iter().map(|g| *g as f64));
+        out.extend(o.pairs.iter().flat_map(|(a, b)| [*a as f64, *b as f64]));
+        for t in &o.taxa {
+            out.extend([t.taxon as f64, t.prevalence]);
+            out.extend(flat(&t.result));
+            out.extend(&t.group_summary);
+            for pair in &t.pairwise {
+                match pair {
+                    Some(c) => {
+                        out.push(1.0);
+                        out.extend(flat(c));
+                    }
+                    None => out.extend([0.0; 6]),
+                }
+            }
+        }
+        out
+    }))
+}
+
+/// SIMPER between two groups of samples of a table (taxa-major). Result: overall dissimilarity, then per
+/// contributing taxon, strongest first: index, average, sd, ratio, mean in a, mean in b, cumulative share.
+///
+/// # Safety
+/// `values` must hold n * p numbers, `a` na sample indices and `b` nb.
+#[no_mangle]
+pub unsafe extern "C" fn simper_groups(values: *const f64, n: usize, p: usize, a: *const f64, na: usize, b: *const f64, nb: usize) -> i32 {
+    finish(simper::simper(from_raw_parts(values, n * p), n, p, &indices(a, na), &indices(b, nb), 1).map_err(text).map(|s| {
+        let mut out = vec![s.overall];
+        for t in s.taxa.iter().filter(|t| t.average > 0.0) {
+            out.extend([t.taxon as f64, t.average, t.sd, t.ratio, t.mean_a, t.mean_b, t.cumulative]);
+        }
+        out
+    }))
+}
+
+/// Alpha diversity of every sample of a table (taxa-major). Result per sample: Shannon, Gini-Simpson,
+/// observed richness, Chao1, Pielou's evenness.
+///
+/// # Safety
+/// `values` must hold n * p numbers.
+#[no_mangle]
+pub unsafe extern "C" fn alpha_diversity(values: *const f64, n: usize, p: usize) -> i32 {
+    let v = from_raw_parts(values, n * p);
+    let mut out = Vec::with_capacity(5 * n);
+    for s in 0..n {
+        let x: Vec<f64> = (0..p).map(|t| v[t * n + s]).collect();
+        out.extend([alpha::shannon(&x), alpha::simpson(&x), alpha::observed(&x), alpha::chao1(&x).estimate, alpha::pielou(&x)]);
+    }
+    finish(Ok(out))
+}
+
+/// Benjamini-Hochberg correction of n p-values; NaN stays NaN and is not counted.
+///
+/// # Safety
+/// `p` must hold n numbers.
+#[no_mangle]
+pub unsafe extern "C" fn fdr(p: *const f64, n: usize) -> i32 {
+    finish(Ok(crate::multiple::adjust(from_raw_parts(p, n), crate::multiple::Method::BenjaminiHochberg)))
+}
