@@ -1,7 +1,13 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
+    <!-- Before the first paint, so the light theme does not flash dark. See src/lib/theme.svelte.ts. -->
+    <script>
+      try {
+        document.documentElement.dataset.theme = localStorage.getItem('binfire-theme') === 'light' ? 'light' : 'dark';
+      } catch { /* storage blocked: dark */ }
+    </script>
     <!-- Enables cross-origin isolation (SharedArrayBuffer) for WebR on hosts
          that can't send COOP/COEP headers, e.g. GitHub Pages. No-op when the
          server already sends them (local dev/preview). -->
@@ -17,30 +23,30 @@
       href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200"
       rel="stylesheet"
     />
-    <link href="./_app/immutable/entry/start.CUJX63n3.js" rel="modulepreload">
-		<link href="./_app/immutable/chunks/BUShp-zj.js" rel="modulepreload">
-		<link href="./_app/immutable/chunks/CE6Gn370.js" rel="modulepreload">
-		<link href="./_app/immutable/chunks/C8Ty8H6n.js" rel="modulepreload">
-		<link href="./_app/immutable/entry/app.D1Enj5GD.js" rel="modulepreload">
-		<link href="./_app/immutable/chunks/BVVZjq--.js" rel="modulepreload">
-		<link href="./_app/immutable/chunks/lBr5eacP.js" rel="modulepreload">
-		<link href="./_app/immutable/chunks/KvWxeWF_.js" rel="modulepreload">
-		<link href="./_app/immutable/chunks/fgfnr2VH.js" rel="modulepreload">
+    <link href="./_app/immutable/entry/start.BuwG5nEN.js" rel="modulepreload">
+		<link href="./_app/immutable/chunks/BYEEJgt1.js" rel="modulepreload">
+		<link href="./_app/immutable/chunks/D6zPQbuQ.js" rel="modulepreload">
+		<link href="./_app/immutable/chunks/S-bjRZEA.js" rel="modulepreload">
+		<link href="./_app/immutable/entry/app.B953Oyp3.js" rel="modulepreload">
+		<link href="./_app/immutable/chunks/CAWazqIB.js" rel="modulepreload">
+		<link href="./_app/immutable/chunks/eFruoLJ5.js" rel="modulepreload">
+		<link href="./_app/immutable/chunks/B4w6VXUT.js" rel="modulepreload">
+		<link href="./_app/immutable/chunks/DZxbUrfG.js" rel="modulepreload">
 		
   </head>
-  <body data-sveltekit-preload-data="hover" class="dark">
+  <body data-sveltekit-preload-data="hover">
     <div style="display: contents">
 			<script>
 				{
-					__sveltekit_1qig27x = {
+					__sveltekit_1f6gtea = {
 						base: new URL(".", location).pathname.slice(0, -1)
 					};
 
 					const element = document.currentScript.parentElement;
 
 					Promise.all([
-						import("./_app/immutable/entry/start.CUJX63n3.js"),
-						import("./_app/immutable/entry/app.D1Enj5GD.js")
+						import("./_app/immutable/entry/start.BuwG5nEN.js"),
+						import("./_app/immutable/entry/app.B953Oyp3.js")
 					]).then(([kit, app]) => {
 						kit.start(app, element);
 					});

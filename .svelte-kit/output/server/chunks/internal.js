@@ -31,13 +31,19 @@ const options = {
   server_error_boundaries: false,
   templates: {
     app: ({ head, body, assets, nonce, env }) => `<!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
+    <!-- Before the first paint, so the light theme does not flash dark. See src/lib/theme.svelte.ts. -->
+    <script>
+      try {
+        document.documentElement.dataset.theme = localStorage.getItem('binfire-theme') === 'light' ? 'light' : 'dark';
+      } catch { /* storage blocked: dark */ }
+    <\/script>
     <!-- Enables cross-origin isolation (SharedArrayBuffer) for WebR on hosts
          that can't send COOP/COEP headers, e.g. GitHub Pages. No-op when the
          server already sends them (local dev/preview). -->
-    <script src="` + assets + '/coi-serviceworker.js"><\/script>\n    <link rel="icon" href="' + assets + '/favicon.png" />\n    <meta name="viewport" content="width=device-width, initial-scale=1" />\n    <meta name="description" content="binfire — Metagenomics Analysis Platform" />\n    <link\n      href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;400;500;600;700&family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"\n      rel="stylesheet"\n    />\n    <link\n      href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200"\n      rel="stylesheet"\n    />\n    ' + head + '\n  </head>\n  <body data-sveltekit-preload-data="hover" class="dark">\n    <div style="display: contents">' + body + "</div>\n  </body>\n</html>\n",
+    <script src="` + assets + '/coi-serviceworker.js"><\/script>\n    <link rel="icon" href="' + assets + '/favicon.png" />\n    <meta name="viewport" content="width=device-width, initial-scale=1" />\n    <meta name="description" content="binfire — Metagenomics Analysis Platform" />\n    <link\n      href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;400;500;600;700&family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"\n      rel="stylesheet"\n    />\n    <link\n      href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200"\n      rel="stylesheet"\n    />\n    ' + head + '\n  </head>\n  <body data-sveltekit-preload-data="hover">\n    <div style="display: contents">' + body + "</div>\n  </body>\n</html>\n",
     error: ({ status, message }) => '<!doctype html>\n<html lang="en">\n	<head>\n		<meta charset="utf-8" />\n		<title>' + message + `</title>
 
 		<style>
@@ -109,7 +115,7 @@ const options = {
 		<div class="error">
 			<span class="status">` + status + '</span>\n			<div class="message">\n				<h1>' + message + "</h1>\n			</div>\n		</div>\n	</body>\n</html>\n"
   },
-  version_hash: "1qig27x"
+  version_hash: "1f6gtea"
 };
 async function get_hooks() {
   let handle;

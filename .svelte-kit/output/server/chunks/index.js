@@ -1165,6 +1165,15 @@ function attr_style(value, directives) {
   var result = to_style(value, directives);
   return result ? ` style="${escape_html(result, true)}"` : "";
 }
+function bind_props(props_parent, props_now) {
+  for (const key of Object.keys(props_now)) {
+    const initial_value = props_parent[key];
+    const value = props_now[key];
+    if (initial_value === void 0 && value !== void 0 && Object.getOwnPropertyDescriptor(props_parent, key)?.set) {
+      props_parent[key] = value;
+    }
+  }
+}
 function ensure_array_like(array_like_or_iterator) {
   if (array_like_or_iterator) {
     return array_like_or_iterator.length !== void 0 ? array_like_or_iterator : Array.from(array_like_or_iterator);
@@ -1182,6 +1191,11 @@ function once(get_value) {
     }
     return value;
   };
+}
+function props_id(renderer) {
+  const uid = renderer.global.uid();
+  renderer.push("<!--$" + uid + "-->");
+  return uid;
 }
 function derived(fn) {
   const get_value = ssr_context === null ? fn : once(fn);
@@ -1224,13 +1238,14 @@ export {
   render as Z,
   setContext as _,
   HYDRATION_END as a,
-  ssr_context as a0,
-  attr_class as a1,
-  stringify as a2,
-  attr as a3,
-  attr_style as a4,
-  clsx as a5,
-  ensure_array_like as a6,
+  attr_class as a0,
+  stringify as a1,
+  attr as a2,
+  attr_style as a3,
+  ensure_array_like as a4,
+  bind_props as a5,
+  props_id as a6,
+  clsx as a7,
   HYDRATION_START as b,
   HYDRATION_START_ELSE as c,
   EFFECT as d,

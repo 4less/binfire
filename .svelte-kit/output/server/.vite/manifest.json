@@ -100,7 +100,7 @@
     "src": "src/routes/+layout.svelte",
     "isEntry": true,
     "css": [
-      "_app/immutable/assets/_layout.BWD6UcwV.css"
+      "_app/immutable/assets/_layout.CcD57_g-.css"
     ]
   },
   "src/routes/+page.svelte": {
@@ -112,7 +112,7 @@
       "_index.js"
     ],
     "css": [
-      "_app/immutable/assets/_page.CMzUaORd.css"
+      "_app/immutable/assets/_page.xeUyXsYT.css"
     ]
   },
   "src/routes/+page.ts": {
