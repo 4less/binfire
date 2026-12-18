@@ -1,6 +1,6 @@
 //! PERMANOVA for one grouping variable (Anderson 2001), as `vegan::adonis2(dist ~ group)`.
 
-use crate::{par, rng::Rng};
+use crate::{permute, rng::Rng};
 
 pub struct Permanova {
     pub f: f64,
@@ -77,6 +77,15 @@ fn pseudo_f(ss_total: f64, ss_within: f64, m: usize, k: usize) -> f64 {
     ((ss_total - ss_within) / (k as f64 - 1.0)) / (ss_within / (m as f64 - k as f64))
 }
 
+/// Whether permutation `index` of the group labels gives an F at least as large as the observed one.
+#[allow(clippy::too_many_arguments)]
+fn is_extreme(d2: &[f64], m: usize, codes: &[u32], sizes: &[usize], ss_total: f64, observed_f: f64, seed: u32, index: usize, shuffled: &mut [u32]) -> bool {
+    shuffled.copy_from_slice(codes);
+    Rng::stream(seed, index as u32).shuffle(shuffled);
+    // The tolerance keeps a permutation that reproduces the observed grouping "as extreme" (as vegan does).
+    pseudo_f(ss_total, within_ss(d2, m, shuffled, sizes), m, sizes.len()) >= observed_f * (1.0 - 1e-12)
+}
+
 /// One piece of work: permutations `range` of the group labels. For each, whether
 /// its F is at least the observed one. Permutation `i` has a random stream of its
 /// own, so the answer does not depend on how the permutations are split up.
@@ -84,32 +93,10 @@ pub fn permute(d2: &[f64], m: usize, codes: &[u32], observed_f: f64, seed: u32, 
     let sizes = group_sizes(codes);
     let ss_total = total_ss(d2, m);
     let mut shuffled = codes.to_vec();
-    range
-        .map(|i| {
-            shuffled.copy_from_slice(codes);
-            Rng::stream(seed, i as u32).shuffle(&mut shuffled);
-            // The tolerance keeps a permutation that reproduces the observed grouping "as extreme" (as vegan does).
-            pseudo_f(ss_total, within_ss(d2, m, &shuffled, &sizes), m, sizes.len()) >= observed_f * (1.0 - 1e-12)
-        })
-        .collect()
+    range.map(|i| is_extreme(d2, m, codes, &sizes, ss_total, observed_f, seed, i, &mut shuffled)).collect()
 }
 
-/// p-value from permutations taken in order. With `stop_after`, sampling ends once
-/// that many permutations were at least as extreme (Besag & Clifford 1991): a
-/// clearly non-significant test then needs few permutations, and p stays valid.
-/// Returns (p, permutations used).
-pub fn p_value(extreme: &[bool], stop_after: Option<usize>) -> (f64, usize) {
-    let mut exceed = 0;
-    for (k, e) in extreme.iter().enumerate() {
-        if *e {
-            exceed += 1;
-            if stop_after == Some(exceed) {
-                return (exceed as f64 / (k as f64 + 1.0), k + 1);
-            }
-        }
-    }
-    ((exceed as f64 + 1.0) / (extreme.len() as f64 + 1.0), extreme.len())
-}
+pub use crate::permute::p_value;
 
 /// The observed statistics, without a p-value.
 pub fn statistics(d2: &[f64], m: usize, codes: &[u32]) -> Permanova {
@@ -130,29 +117,14 @@ pub fn statistics(d2: &[f64], m: usize, codes: &[u32]) -> Permanova {
     }
 }
 
-/// Permutations are done in blocks of this size, so that early stopping wastes little work.
-const BLOCK: usize = 64;
-
 /// PERMANOVA of a full m x m distance matrix for the groups in `codes`.
 pub fn test(dist: &[f64], m: usize, codes: &[u32], permutations: usize, stop_after: Option<usize>, seed: u32, threads: usize) -> Permanova {
     let d2 = squared(dist);
     let mut result = statistics(&d2, m, codes);
-    let mut extreme: Vec<bool> = Vec::with_capacity(permutations);
-    // Rounds of blocks: all threads work, and the stopping rule is checked in between.
-    let round = BLOCK * threads.max(1);
-    while extreme.len() < permutations {
-        let from = extreme.len();
-        let to = (from + round).min(permutations);
-        let blocks = par::ranges(to - from, threads.max(1));
-        let done = par::map(blocks.len(), threads, |b| permute(&d2, m, codes, result.f, seed, (from + blocks[b].start)..(from + blocks[b].end)));
-        extreme.extend(done.into_iter().flatten());
-        if let Some(stop) = stop_after {
-            if extreme.iter().filter(|e| **e).count() >= stop {
-                break;
-            }
-        }
-    }
-    let (p, used) = p_value(&extreme, stop_after);
+    let observed = result.f;
+    let sizes = group_sizes(codes);
+    let ss_total = result.ss_total;
+    let (p, used) = permute::run(permutations, stop_after, threads, |i| is_extreme(&d2, m, codes, &sizes, ss_total, observed, seed, i, &mut codes.to_vec()));
     result.p = p;
     result.permutations = used;
     result
@@ -181,14 +153,6 @@ mod tests {
         assert!((r.ss_total - total).abs() < 1e-12);
         assert!((r.f - ((total - within) / 2.0) / (within / 5.0)).abs() < 1e-12);
         assert_eq!((r.df_between, r.df_within), (2, 5));
-    }
-
-    #[test]
-    fn p_value_rules() {
-        let flags = [false, true, false, true, true];
-        assert_eq!(p_value(&flags, None), (4.0 / 6.0, 5));
-        assert_eq!(p_value(&flags, Some(2)), (2.0 / 4.0, 4));
-        assert_eq!(p_value(&[false; 9], Some(3)), (0.1, 9));
     }
 
     #[test]

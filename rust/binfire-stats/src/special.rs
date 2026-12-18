@@ -301,3 +301,43 @@ mod tests {
         assert!((erfc(-1.0) + erfc(1.0) - 2.0).abs() < 1e-14);
     }
 }
+
+/// Digamma function ψ(x) = d/dx ln Γ(x), for x > 0.
+pub fn digamma(x: f64) -> f64 {
+    let (mut y, mut shift) = (x, 0.0);
+    while y < 15.0 {
+        shift -= 1.0 / y;
+        y += 1.0;
+    }
+    let i2 = 1.0 / (y * y);
+    shift + y.ln() - 0.5 / y
+        - i2 * (1.0 / 12.0 - i2 * (1.0 / 120.0 - i2 * (1.0 / 252.0 - i2 * (1.0 / 240.0 - i2 * (1.0 / 132.0 - i2 * (691.0 / 32760.0 - i2 / 12.0))))))
+}
+
+/// Trigamma function ψ'(x), for x > 0.
+pub fn trigamma(x: f64) -> f64 {
+    let (mut y, mut shift) = (x, 0.0);
+    while y < 15.0 {
+        shift += 1.0 / (y * y);
+        y += 1.0;
+    }
+    let i2 = 1.0 / (y * y);
+    shift + 1.0 / y + 0.5 * i2
+        + i2 / y * (1.0 / 6.0 - i2 * (1.0 / 30.0 - i2 * (1.0 / 42.0 - i2 * (1.0 / 30.0 - i2 * (5.0 / 66.0 - i2 * (691.0 / 2730.0 - i2 * 7.0 / 6.0))))))
+}
+
+#[cfg(test)]
+mod more_tests {
+    use super::*;
+
+    #[test]
+    fn digamma_and_trigamma() {
+        let euler = 0.577_215_664_901_532_9;
+        assert!((digamma(1.0) + euler).abs() < 1e-14);
+        assert!((digamma(0.5) + euler + 2.0 * 2f64.ln()).abs() < 1e-14);
+        assert!((trigamma(1.0) - std::f64::consts::PI.powi(2) / 6.0).abs() < 1e-14);
+        assert!((trigamma(0.5) - std::f64::consts::PI.powi(2) / 2.0).abs() < 1e-13);
+        // ψ(x + 1) = ψ(x) + 1/x
+        assert!((digamma(40.3) - digamma(39.3) - 1.0 / 39.3).abs() < 1e-14);
+    }
+}

@@ -129,6 +129,11 @@ Where R packages disagree with each other, the chosen reference is stated.
 | `linalg`: QR, Cholesky, LU, symmetric eigen (full and largest few), SVD | done, matches R |
 | `htest`: t-tests, Wilcoxon rank-sum and signed-rank, ANOVA, Welch ANOVA, Kruskal-Wallis, Friedman, Bartlett, Levene, Fligner-Killeen, chi-square, Fisher 2 x 2, McNemar; effect sizes | done, matches R |
 | `multiple`: Bonferroni, Holm, Hochberg, BH, BY | done, matches `p.adjust` |
+| `design`: factors, model matrices, interactions, partial designs | done, matches `model.matrix` / `anova` |
+| `lm`: least squares, weights, redundant columns, nested comparison | done, matches `lm` to 10 digits |
+| `glm`: logistic, Poisson (with offset), negative binomial with estimated theta; likelihood-ratio tests; separation flag | done, matches `glm` to 9 digits and `MASS::glm.nb` to 6 |
+| `permute`: free and within-block permutations, early stopping, threaded driver | done |
+| Still open in layer 4: residual (Freedman-Lane) permutations, mixed models | not started |
 | Still open in layer 3: Tukey HSD, Dunn, pairwise tests, Fisher r x c, Shapiro-Wilk, Kolmogorov-Smirnov, intervals for rank tests and odds ratios | not started |
 | `transform`: relative, CLR | done, matches R |
 | `distance`: Bray-Curtis, Jaccard, Aitchison | done, matches `vegan` |
