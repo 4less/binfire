@@ -3,6 +3,7 @@
   import type { PlotBlock } from '$lib/types.js';
   import { analysisView } from './analysisView.svelte.js';
   import { PLOT_META, BETA_VIEW_LABELS } from './blockMeta.js';
+  import { STAT_NAMES } from './blockStats.js';
   import AnalysisEditor from './AnalysisEditor.svelte';
   import HelpTip from './HelpTip.svelte';
 
@@ -26,6 +27,12 @@
   /** Kinds whose statistics are run here and read by the blocks. */
   const runs = $derived(selected?.kind === 'compare' || selected?.kind === 'metadata');
   const missing = $derived(selected ? store.analysisMissing(selected) : []);
+  /** What is still to calculate, by kind: "PCoA 7, Variable fit (envfit) 21". */
+  const missingByType = $derived.by(() => {
+    const counts = new Map<string, number>();
+    for (const m of missing) counts.set(STAT_NAMES[m.request.type], (counts.get(STAT_NAMES[m.request.type]) ?? 0) + 1);
+    return [...counts].map(([name, n]) => `${name} ${n}`).join(', ');
+  });
   const task = $derived(store.tasks.find(t => t.analysisId === selected?.id) ?? null);
 
   const blockName = (b: PlotBlock) => (b.title ? `${b.title} (${PLOT_META[b.plotType].label})` : b.plotType === 'beta-diversity' && b.params.betaView && b.params.betaView !== 'all' ? BETA_VIEW_LABELS[b.params.betaView] : PLOT_META[b.plotType].label);
@@ -105,7 +112,9 @@
             Step {task.done + 1} of {task.total} · {task.label}
           </p>
         {:else if runs && missing.length > 0}
-          <p class="used" data-testid="run-todo">Not calculated yet: {missing.length} of {store.analysisRequests(a).length} statistics {a.kind === 'metadata' ? '' : `(${blocks.length > 0 ? 'every block' : 'PCoA, PERMANOVA and Variable Screen'} at every rank and distance).`}</p>
+          <p class="used" data-testid="run-todo">
+            {#if a.kind === 'metadata'}Not calculated yet.{:else}Not calculated yet: {missingByType} ({missing.length} of {store.analysisRequests(a).length} statistics; one per rank and distance).{/if}
+          </p>
         {/if}
         {#if store.runErrors[a.id]}<p class="used">Could not be calculated: {store.runErrors[a.id]}</p>{/if}
         <p class="used">

@@ -664,7 +664,8 @@ export async function computeDifferentialAbundance(data: PhyloseqData, opts: DAO
 // ─── SIMPER ───────────────────────────────────────────────────────────────────
 
 /**
- * Which taxa make two groups differ (Clarke 1993, `vegan::simper`).
+ * Which taxa make two groups differ (Clarke 1993, `vegan::simper`), with a Wilcoxon rank-sum test of each
+ * taxon between the two groups. (vegan's own permutation test misleads when the groups differ in size.)
  * @param matrix  taxa × samples abundances: matrix[t * nSamples + s]
  * @param groups  group label per sample
  */
@@ -677,14 +678,18 @@ export function computeSimper(
   const out = withStats(call => call.run('simper_groups', call.put(matrix), nSamples, nTaxa, call.put(a), a.length, call.put(b), b.length));
   const overall = out[0];
   const rows: SimperRow[] = [];
-  for (let o = 1; o < out.length; o += 7) {
-    const [taxon, average, sd, ratio, meanA, meanB, cumulative] = out.subarray(o, o + 7);
+  for (let o = 1; o < out.length; o += 8) {
+    const [taxon, average, sd, ratio, meanA, meanB, cumulative, p] = out.subarray(o, o + 8);
     rows.push({
       taxon: taxaNames[taxon], average, percent: overall > 0 ? (average / overall) * 100 : 0, cumulative: cumulative * 100,
       sd: Number.isFinite(sd) ? sd : 0, ratio: sd > 0 ? ratio : null, meanA, meanB,
-      higherIn: meanA === meanB ? '' : meanA > meanB ? groupA : groupB
+      higherIn: meanA === meanB ? '' : meanA > meanB ? groupA : groupB,
+      pValue: Number.isFinite(p) ? p : null, qValue: null
     });
   }
+  // q over every contributing taxon, also those beyond the rows that are returned.
+  const tested = rows.filter(r => r.pValue != null);
+  if (tested.length > 0) withStats(call => fdr(call, tested.map(r => r.pValue!))).forEach((q, i) => { tested[i].qValue = q; });
   const pairs = a.length * b.length;
   return { groupA, groupB, nA: a.length, nB: b.length, pairsUsed: pairs, pairsTotal: pairs, overall, nTaxaContributing: rows.length, rows: rows.slice(0, maxTaxa) };
 }

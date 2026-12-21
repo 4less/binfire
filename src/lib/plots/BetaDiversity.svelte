@@ -4,7 +4,7 @@
   import PlotlyChart from './PlotlyChart.svelte';
   import TableView, { type TableColumn } from '../report/TableView.svelte';
   import SelectionCompare from '../report/SelectionCompare.svelte';
-  import { MISSING_LABEL, isMissing } from '../metadata.js';
+  import { MISSING_LABEL, cutLabel, isMissing } from '../metadata.js';
   import { isNumericColumn } from '../columnTypes.js';
   import { facetChart } from '../report/facets.js';
   import { facetFieldsOf } from '../report/customPlot.js';
@@ -28,7 +28,7 @@
     /** Draw a 95% ellipse around each colour group in the 2D ordination. */
     ellipses?: boolean;
     /** Run SIMPER for two groups of the colour-by variable (computed off the main thread). */
-    simper?: (groupA: string, groupB: string) => Promise<SimperResult | null>;
+    simper?: (groupA: string, groupB: string, cut?: number) => Promise<SimperResult | null>;
     /** Variables to split the 2D ordination into panels by. */
     facetBy?: string[];
     /** Constrained ordination (the "dbrda" view); its sample positions come as `ordination`. */
@@ -91,15 +91,40 @@
 
   // ─── SIMPER: taxa contributions between two groups ────────────────────────
   /** Groups of the colour-by variable with their sample counts, largest first. */
+  // A numeric variable has no groups: its samples are split into those up to a cut-off and those above it.
+  const simperValues = $derived((() => {
+    const colorBy = params.colorBy;
+    if (!colorBy || !phyloseqData || !isNumericColumn(phyloseqData.sampleData, colorBy)) return null;
+    return phyloseqData.sampleData.map(rec => rec?.[colorBy]).filter((v): v is number => typeof v === 'number' && Number.isFinite(v)).sort((a, b) => a - b);
+  })());
+  /** The cut-off the user typed, kept per variable. */
+  let simperCuts = $state<Record<string, number>>({});
+  const simperCutChoice = $derived(params.colorBy ? simperCuts[params.colorBy] ?? null : null);
+  const setSimperCut = (v: number | null) => {
+    const { [params.colorBy ?? '']: _, ...rest } = simperCuts;
+    simperCuts = v == null ? rest : { ...rest, [params.colorBy ?? '']: v };
+  };
+  /** The chosen cut-off, or the median; with nothing above the median, the largest value below the maximum. */
+  const simperCut = $derived((() => {
+    const v = simperValues;
+    if (!v || v.length === 0) return undefined;
+    if (simperCutChoice != null) return simperCutChoice;
+    const median = v[Math.floor((v.length - 1) / 2)];
+    const max = v[v.length - 1];
+    return median < max ? median : (v.findLast(x => x < max) ?? median);
+  })());
   const simperGroups = $derived((() => {
     const colorBy = params.colorBy;
     if (!colorBy || !phyloseqData) return [];
     const counts = new Map<string, number>();
     for (const rec of phyloseqData.sampleData) {
-      const g = groupLabel(rec?.[colorBy]);
+      const g = simperCut === undefined ? groupLabel(rec?.[colorBy]) : cutLabel(rec?.[colorBy], simperCut);
+      if (simperCut !== undefined && g === MISSING_LABEL) continue;
       counts.set(g, (counts.get(g) ?? 0) + 1);
     }
-    return [...counts.entries()].map(([name, n]) => ({ name, n })).sort((a, b) => b.n - a.n);
+    const groups = [...counts.entries()].map(([name, n]) => ({ name, n }));
+    // Low before high for a split; largest group first otherwise.
+    return simperCut === undefined ? groups.sort((a, b) => b.n - a.n) : groups.sort((a, b) => Number(b.name.startsWith('≤')) - Number(a.name.startsWith('≤')));
   })());
 
   let simperA = $state<string | null>(null);
@@ -122,7 +147,7 @@
   const simperWanted = $derived(betaView === 'all' || betaView === 'simper');
 
   $effect(() => {
-    const a = pairA, b = pairB, run = simper;
+    const a = pairA, b = pairB, run = simper, cut = simperCut;
     // Re-run whenever the samples, the rank or the normalization change.
     void phyloseqData;
     void params.normalization;
@@ -130,7 +155,7 @@
     let cancelled = false;
     simperBusy = true;
     simperError = null;
-    run(a, b)
+    run(a, b, cut)
       .then(r => { if (!cancelled) { simperResult = r; simperBusy = false; } })
       .catch(e => { if (!cancelled) { simperResult = null; simperError = String(e); simperBusy = false; } });
     return () => { cancelled = true; };
@@ -157,6 +182,16 @@
       key: 'ratio', label: 'Consistency', type: 'number', filterHint: '>1',
       title: 'Contribution ÷ its standard deviation across sample pairs. Above ~1: the taxon separates the groups consistently, not just in a few samples.',
       value: r => r.ratio, format: v => (v == null ? '–' : (v as number).toFixed(2))
+    },
+    {
+      key: 'p', label: 'p', type: 'number', defaultDir: 1, filterHint: '<0.05',
+      title: 'Wilcoxon rank-sum test: does the abundance of this taxon differ between the two groups?',
+      value: r => r.pValue, format: v => (v == null ? '–' : fmtP(v as number))
+    },
+    {
+      key: 'q', label: 'q (BH)', type: 'number', defaultDir: 1, filterHint: '<0.05',
+      title: 'p corrected for testing every contributing taxon (Benjamini-Hochberg)',
+      value: r => r.qValue, format: v => (v == null ? '–' : fmtP(v as number))
     },
     { key: 'higherIn', label: 'Higher in', type: 'text', value: r => r.higherIn,
       options: [simperResult.groupA, simperResult.groupB].map(g => ({ value: g, label: g })) },
@@ -857,12 +892,21 @@
       {#if !params.colorBy}
         <p class="text-[11px] text-on-surface-variant italic">Pick a <strong class="not-italic">Group / color by</strong> variable in the parameters to compare two of its groups.</p>
       {:else if simperGroups.length < 2}
-        <p class="text-[11px] text-on-surface-variant italic">{params.colorBy} has only one group in these samples — nothing to compare.</p>
+        <p class="text-[11px] text-on-surface-variant italic">{params.colorBy} has only one {simperValues ? 'value' : 'group'} in these samples — nothing to compare.</p>
       {:else}
         <p class="text-[11px] text-on-surface-variant mb-3 italic">
           Which taxa account for the Bray-Curtis dissimilarity between two groups of <strong class="not-italic">{params.colorBy}</strong>.
           {#if params.distanceMetric !== 'braycurtis'}SIMPER is defined for Bray-Curtis only, so it uses Bray-Curtis here whatever distance the analysis uses.{/if}
         </p>
+        {#if simperCut !== undefined && simperValues}
+          <div class="flex flex-wrap items-center gap-2 mb-2 text-[11px] text-on-surface-variant" data-testid="simper-cut">
+            <span class="font-bold uppercase tracking-widest text-[10px]">Split at</span>
+            <input type="number" class="select-field !w-28" aria-label="Cut-off" step="any" value={simperCut}
+              onchange={(e) => { const v = (e.target as HTMLInputElement).valueAsNumber; setSimperCut(Number.isFinite(v) ? v : null); }} />
+            <span>{params.colorBy} is numeric, so its samples are split into low and high (values from {simperValues[0]} to {simperValues[simperValues.length - 1]}; the median is the default).</span>
+            {#if simperCutChoice != null}<button type="button" class="text-primary underline" onclick={() => setSimperCut(null)}>Use the median</button>{/if}
+          </div>
+        {/if}
         <div class="flex flex-wrap items-center gap-2 mb-3 text-[11px] text-on-surface-variant">
           <span class="font-bold uppercase tracking-widest text-[10px]">Compare</span>
           <select class="select-field !w-auto max-w-[18rem]" aria-label="First group" value={pairA}
@@ -888,11 +932,14 @@
           </p>
           <TableView columns={simperColumns} rows={simperResult.rows} rowKey={(r) => r.taxon}
             sort={{ key: 'percent', dir: -1 }} pageSize={15} searchable searchPlaceholder="Search taxa…"
+            emphasize={(r) => r.qValue != null && r.qValue < 0.05}
             noun="taxa" csvName={`simper_${params.colorBy}_${simperResult.groupA}_vs_${simperResult.groupB}`} maxHeight="28rem" />
           <p class="text-[10px] text-on-surface-variant mt-2 italic leading-snug">
-            Contribution is each taxon's share of that dissimilarity; the shares add up to 100%. This is a breakdown, not a
-            statistical test: abundant and highly variable taxa rank high by construction, so check “Consistency” and confirm
-            candidates in a Differential Abundance block.
+            Contribution is each taxon's share of that dissimilarity; the shares add up to 100%. Abundant and highly variable
+            taxa rank high by construction, whether or not they differ. p and q therefore come from a separate test: a Wilcoxon
+            rank-sum test of each taxon between the two groups, with q corrected over all contributing taxa. Taxa with q below
+            0.05 are in bold; type <code class="not-italic">&lt;0.05</code> under q in “Column filters” to hide the rest.
+            The test does not adjust for other variables: for that, use a Differential Abundance block.
             {#if simperResult.pairsUsed < simperResult.pairsTotal}
               Based on a random {simperResult.pairsUsed.toLocaleString()} of {simperResult.pairsTotal.toLocaleString()} sample pairs.
             {/if}

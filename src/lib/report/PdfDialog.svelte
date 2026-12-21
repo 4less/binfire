@@ -142,7 +142,7 @@
     <fieldset>
       <legend>Content</legend>
       <label class="field">
-        <span>Title (empty = none)</span>
+        <span>Title (empty = the report's title)</span>
         <input class="select-field" type="text" value={options.title ?? ''}
           onchange={(e) => set({ title: e.currentTarget.value.trim() || null })} />
       </label>

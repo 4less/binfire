@@ -10,6 +10,11 @@ export function groupLabel(value: string | number | null | undefined): string {
   return value == null || value === '' ? MISSING_LABEL : String(value);
 }
 
+/** Group of a numeric value split at `cut` ("≤ 250" or "> 250"), or {@link MISSING_LABEL}. */
+export function cutLabel(value: string | number | null | undefined, cut: number): string {
+  return typeof value !== 'number' || !Number.isFinite(value) ? MISSING_LABEL : value <= cut ? `≤ ${cut}` : `> ${cut}`;
+}
+
 // Only unambiguous "no value" markers. Words like "None" or "Unknown" are real
 // answers in clinical metadata (e.g. dysplasia: None) and must stay as groups.
 const MISSING = new Set(['', 'na', 'nan', 'n/a']);

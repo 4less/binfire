@@ -295,12 +295,12 @@
   });
 
   /** SIMPER for two groups of this block's colour-by variable, on the block's view + settings. */
-  function runSimper(groupA: string, groupB: string) {
+  function runSimper(groupA: string, groupB: string, cut?: number) {
     const groupBy = betaParams.colorBy;
     if (!groupBy) return Promise.resolve(null);
     // SIMPER splits up Bray-Curtis dissimilarities, whatever distance the PCoA uses.
     const normalization = validNormalization(distanceNormalizations('braycurtis', isRawCounts), params.normalization);
-    return compute.simper(viewSpec, { ...betaParams, normalization }, groupBy, groupA, groupB, block.id);
+    return compute.simper(viewSpec, { ...betaParams, normalization }, groupBy, groupA, groupB, block.id, cut);
   }
 
   // ─── Taxonomic barplot: aggregation off-main-thread via the compute worker ───

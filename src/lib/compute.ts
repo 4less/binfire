@@ -380,14 +380,14 @@ class ComputeService {
   }
 
   /** SIMPER: taxa contributions to the Bray-Curtis dissimilarity between two groups. */
-  simper(viewSpec: ViewSpec, betaParams: BetaParams, groupBy: string, groupA: string, groupB: string, owner?: string): Promise<SimperResult | null> {
+  simper(viewSpec: ViewSpec, betaParams: BetaParams, groupBy: string, groupA: string, groupB: string, owner?: string, cut?: number): Promise<SimperResult | null> {
     // Every pair viewed under the current settings is kept; pairs of earlier settings are dropped.
     const context = JSON.stringify([viewSpec, betaParams.normalization, groupBy]);
     if (owner) this.cache.drop(owner, e => e.slot.startsWith('simper') && JSON.parse(e.key)[1] !== context);
-    return this.cached(owner, `simper${JSON.stringify([groupA, groupB])}`, ['simper', context, groupA, groupB], async () => {
+    return this.cached(owner, `simper${JSON.stringify([groupA, groupB])}`, ['simper-w', context, groupA, groupB, cut ?? null], async () => {
       if (this.dataReady) await this.dataReady;
       const res = await this.call<{ result: SimperResult | null; error?: string }>('slow', {
-        type: 'simper', viewSpec, betaParams, groupBy, groupA, groupB
+        type: 'simper', viewSpec, betaParams, groupBy, groupA, groupB, cut
       });
       if (res.error) throw new Error(res.error);
       return res.result ?? null;

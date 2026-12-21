@@ -400,16 +400,23 @@ pub unsafe extern "C" fn differential_abundance(values: *const f64, n: usize, p:
 }
 
 /// SIMPER between two groups of samples of a table (taxa-major). Result: overall dissimilarity, then per
-/// contributing taxon, strongest first: index, average, sd, ratio, mean in a, mean in b, cumulative share.
+/// contributing taxon, strongest first: index, average, sd, ratio, mean in a, mean in b, cumulative share,
+/// and the p-value of a Wilcoxon rank-sum test of the taxon between the groups (NaN if it cannot be tested).
+///
+/// The rank test stands in for the permutation test of `vegan::simper` (`simper::simper_test`), which
+/// misleads when the groups differ in size and spread.
 ///
 /// # Safety
 /// `values` must hold n * p numbers, `a` na sample indices and `b` nb.
 #[no_mangle]
 pub unsafe extern "C" fn simper_groups(values: *const f64, n: usize, p: usize, a: *const f64, na: usize, b: *const f64, nb: usize) -> i32 {
-    finish(simper::simper(from_raw_parts(values, n * p), n, p, &indices(a, na), &indices(b, nb), 1).map_err(text).map(|s| {
+    let (v, a, b) = (from_raw_parts(values, n * p), indices(a, na), indices(b, nb));
+    finish(simper::simper(v, n, p, &a, &b, 1).map_err(text).map(|s| {
         let mut out = vec![s.overall];
         for t in s.taxa.iter().filter(|t| t.average > 0.0) {
-            out.extend([t.taxon as f64, t.average, t.sd, t.ratio, t.mean_a, t.mean_b, t.cumulative]);
+            let of = |g: &[usize]| g.iter().map(|i| v[t.taxon * n + i]).collect::<Vec<f64>>();
+            let p_value = htest::wilcoxon_rank_sum(&of(&a), &of(&b), htest::Exactness::Auto).map_or(f64::NAN, |test| test.p);
+            out.extend([t.taxon as f64, t.average, t.sd, t.ratio, t.mean_a, t.mean_b, t.cumulative, p_value]);
         }
         out
     }))

@@ -5,12 +5,17 @@
   import BlockInserter from './BlockInserter.svelte';
   import TextBlockView from './TextBlockView.svelte';
   import PlotBlockView from './PlotBlockView.svelte';
+  import { blockPlaces } from './sections.js';
 
   interface Props {
     store: AppStore;
   }
 
   let { store }: Props = $props();
+
+  const places = $derived(blockPlaces(store.blocks));
+  /** Blocks that are not inside a collapsed section. */
+  const shown = $derived(store.blocks.filter(b => !places.get(b.id)?.hidden));
 
   /** Which plot blocks currently have their params panel open. */
   let openParams = $state<Record<string, boolean>>({});
@@ -40,6 +45,11 @@
 </script>
 
 <div class="report-canvas">
+  <!-- Name of the report: not a block, so it cannot be moved, removed or collapsed. -->
+  <input class="report-title no-print font-headline" type="text" aria-label="Report title" data-testid="report-title" placeholder="Report title"
+    value={store.title} oninput={(e) => (store.title = (e.target as HTMLInputElement).value)}
+    onkeydown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') (e.target as HTMLInputElement).blur(); }}
+    title="The name of the report. Saved files are named after it." />
   {#if store.blocks.length === 0}
     <div class="text-center py-10 text-on-surface-variant/60 text-sm italic">
       Empty report — use the <span class="text-primary">+</span> below to add your first block.
@@ -49,15 +59,17 @@
     <BlockInserter index={0} onAddText={addText} onAddPlot={addPlot} />
 
     {#each store.blocks as block, i (block.id)}
-      <div id="block-{block.id}" data-kind={block.kind} data-wide={isWide(block) || undefined} class="block-row group/block relative scroll-mt-24">
+      {@const place = places.get(block.id)}
+      {#if !place?.hidden}
+      <div id="block-{block.id}" data-kind={block.kind} data-depth={place?.depth ?? 0} data-wide={isWide(block) || undefined} class="block-row group/block relative scroll-mt-24">
         <!-- Hover toolbar -->
         <div class="block-toolbar absolute -top-3 right-0 z-20 flex items-center gap-1
                     opacity-0 group-hover/block:opacity-100 transition-opacity">
-          <button onclick={() => store.moveBlock(block.id, -1)} disabled={i === 0}
+          <button onclick={() => store.moveBlock(block.id, -1)} disabled={shown[0]?.id === block.id}
             class="toolbar-btn" title="Move up" aria-label="Move up">
             <span class="material-symbols-outlined" style="font-size:16px">arrow_upward</span>
           </button>
-          <button onclick={() => store.moveBlock(block.id, 1)} disabled={i === store.blocks.length - 1}
+          <button onclick={() => store.moveBlock(block.id, 1)} disabled={shown[shown.length - 1]?.id === block.id}
             class="toolbar-btn" title="Move down" aria-label="Move down">
             <span class="material-symbols-outlined" style="font-size:16px">arrow_downward</span>
           </button>
@@ -80,7 +92,7 @@
 
         {#if block.kind === 'text'}
           <div class="group relative py-1 pl-2">
-            <TextBlockView {block} {store} />
+            <TextBlockView {block} {store} hiddenBlocks={block.collapsed ? place?.children ?? 0 : 0} />
           </div>
         {:else if block.kind === 'plot'}
           <section class="module-card">
@@ -89,7 +101,9 @@
         {/if}
       </div>
 
-      <BlockInserter index={i + 1} onAddText={addText} onAddPlot={addPlot} />
+      <!-- After a collapsed heading, a new block goes behind its section, where it can be seen. -->
+      <BlockInserter index={i + 1 + (block.kind === 'text' && block.collapsed ? place?.children ?? 0 : 0)} onAddText={addText} onAddPlot={addPlot} />
+      {/if}
     {/each}
   {/if}
 </div>
@@ -113,4 +127,10 @@
   }
   :global(.toolbar-btn:disabled) { opacity: 0.3; cursor: default; }
   .text-primary { color: var(--md-sys-color-primary); }
+  .report-title {
+    display: block; width: 100%; margin-bottom: 0.25rem; padding: 0.125rem 0.375rem;
+    font-size: 2.25rem; line-height: 1.2; font-weight: 800;
+    color: var(--md-sys-color-on-surface); background: transparent; border: none; border-radius: 0.25rem; outline: none;
+  }
+  .report-title:hover, .report-title:focus { background-color: color-mix(in srgb, var(--md-sys-color-surface-container-high) 40%, transparent); }
 </style>

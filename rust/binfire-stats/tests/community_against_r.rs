@@ -275,6 +275,16 @@ fn simper_matches_vegan() {
             }
         }
         assert!(s.taxa.windows(2).all(|w| w[0].average >= w[1].average));
+        // Permutation p-values: random on both sides, so close but not equal. NA in R is a taxon absent from both groups.
+        let expected = &read(&format!("{name}_simper_p.txt"))[0];
+        let tested = binfire_stats::simper::simper_test(&c, n, p, &members(0.0), &members(1.0), 999, None, 1, 3).unwrap();
+        for (t, (p_value, _)) in tested.iter().enumerate() {
+            if expected[t].is_nan() || p_value.is_nan() {
+                assert!(expected[t].is_nan() && p_value.is_nan(), "{name} taxon {t}: {p_value} vs R {}", expected[t]);
+            } else {
+                assert!((p_value - expected[t]).abs() < 0.08, "{name} taxon {t} p: {p_value} vs R {}", expected[t]);
+            }
+        }
     }
 }
 

@@ -289,6 +289,10 @@ export interface SimperRow {
   meanB: number;
   /** Group with the higher mean abundance. */
   higherIn: string;
+  /** Wilcoxon rank-sum test of the taxon between the two groups. */
+  pValue: number | null;
+  /** p corrected over all contributing taxa (Benjamini-Hochberg). */
+  qValue: number | null;
 }
 
 export interface SimperResult {
@@ -370,8 +374,13 @@ interface AnalysisBase {
 }
 
 /** A comparison of samples, shown by Beta Diversity and Variable Screen blocks. */
+/** What a beta diversity analysis can calculate. */
+export type BetaStatistic = 'pcoa' | 'permanova' | 'envfit' | 'screen' | 'dbrda';
+
 export interface CompareAnalysis extends AnalysisBase {
   kind: 'compare';
+  /** What "Run statistics" calculates, besides what the blocks in the report show. Not set = everything while no block shows the analysis. */
+  statistics?: BetaStatistic[];
   /** Metadata columns to adjust for. */
   covariates: string[];
   /** Ranks that blocks can show; '' = OTU / ASV. Each block shows one. */
@@ -652,6 +661,10 @@ export interface TextBlock {
   order: number;
   style: 'heading' | 'body';
   content: string;
+  /** Level of a heading (1 = top). A heading owns the blocks up to the next heading of its level or higher. */
+  level?: 1 | 2 | 3;
+  /** A collapsed heading hides the blocks it owns. */
+  collapsed?: boolean;
 }
 
 export interface PlotBlock {
@@ -730,6 +743,8 @@ export interface PdfOptions {
 }
 
 export interface ReportConfig {
+  /** Name of the report: shown above it, and the base of the names of saved files. Missing in older reports. */
+  title?: string;
   blocks: ReportBlock[];
   /** Missing in reports saved before version 3, where blocks held these settings. */
   analyses?: Analysis[];

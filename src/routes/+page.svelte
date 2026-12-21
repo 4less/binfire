@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { blockPlaces } from '$lib/report/sections.js';
   import { onMount, tick } from 'svelte';
   import { store } from '$lib/store.svelte.js';
   import { initWebR, parsePhyloseq, parseCSV } from '$lib/webrParser.js';
@@ -160,7 +161,9 @@
   }
 
   // ─── Export PDF ───────────────────────────────────────────────────────────────
-  const reportBaseName = $derived((store.fileName ?? 'report').replace(/\.[^.]+$/, ''));
+  /** Files are named after the report: its title without the characters a file name cannot have. */
+  const reportBaseName = $derived(store.title.replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').trim().replace(/\s+/g, '_').replace(/^\.+/, '').slice(0, 80)
+    || (store.fileName ?? 'report').replace(/\.[^.]+$/, ''));
   let exportingPdf = $state(false);
   /** Set while the PDF dialog is open: the blocks without results at that moment. */
   let pdfDialog = $state.raw<PdfBlocks | null>(null);
@@ -179,7 +182,7 @@
     exportDate = new Date().toISOString().slice(0, 10);
     try {
       await tick();
-      await exportReportPdf(`${reportBaseName}-report`, $state.snapshot(store.pdf), store.pdf.title ?? '');
+      await exportReportPdf(reportBaseName, $state.snapshot(store.pdf), store.pdf.title || store.title);
     } finally {
       exportingPdf = false;
     }
@@ -218,6 +221,8 @@
   const isProcessing = $derived(
     store.status === 'loading_webr' || store.status === 'parsing' || store.status === 'computing'
   );
+
+  const outlinePlaces = $derived(blockPlaces(store.blocks));
 
   /** Short label for a block in the left-sidebar outline. */
   function blockLabel(b: typeof store.blocks[number]): string {
@@ -380,16 +385,33 @@
         <span class="font-mono text-on-surface-variant/40">{store.blocks.length}</span>
       </div>
       {#each store.blocks as block (block.id)}
-        <button type="button" onclick={() => scrollToBlock(block.id)}
-          class="outline-item w-full flex items-center gap-3 px-5 py-2 text-left transition-colors
+        {@const place = outlinePlaces.get(block.id)}
+        {#if !place?.hidden}
+          {@const heading = block.kind === 'text' && block.style === 'heading'}
+          <div class="outline-item flex items-center transition-colors
                  {activeBlockId === block.id
                    ? 'text-primary border-l-2 border-primary bg-primary/5'
-                   : 'text-on-surface-variant border-l-2 border-transparent hover:text-primary hover:bg-primary/5'}">
-          <span class="material-symbols-outlined text-[16px] flex-shrink-0">{blockIcon(block)}</span>
-          <span class="text-xs truncate {block.kind === 'text' && block.style === 'heading' ? 'font-semibold text-on-surface' : ''}">
-            {blockLabel(block)}
-          </span>
-        </button>
+                   : 'text-on-surface-variant border-l-2 border-transparent hover:text-primary hover:bg-primary/5'}"
+            style="padding-left: {0.5 + (place?.depth ?? 0) * 0.75}rem" data-depth={place?.depth ?? 0}>
+            {#if heading && block.kind === 'text'}
+              <button type="button" class="w-5 flex-shrink-0 flex items-center justify-center" data-testid="outline-collapse"
+                onclick={() => store.updateBlock(block.id, { collapsed: !block.collapsed })}
+                title={block.collapsed ? 'Show the blocks under this heading' : 'Hide the blocks under this heading'}
+                aria-label={block.collapsed ? 'Expand section' : 'Collapse section'}>
+                <span class="material-symbols-outlined text-[16px]">{block.collapsed ? 'chevron_right' : 'expand_more'}</span>
+              </button>
+            {:else}
+              <span class="w-5 flex-shrink-0"></span>
+            {/if}
+            <button type="button" onclick={() => scrollToBlock(block.id)} class="flex-1 min-w-0 flex items-center gap-2 pr-4 py-2 text-left">
+              <span class="material-symbols-outlined text-[16px] flex-shrink-0">{blockIcon(block)}</span>
+              <span class="text-xs truncate {heading ? 'font-semibold text-on-surface' : ''}">
+                {blockLabel(block)}
+              </span>
+              {#if heading && block.kind === 'text' && block.collapsed}<span class="text-[10px] text-on-surface-variant/60 flex-shrink-0">{place?.children ?? 0}</span>{/if}
+            </button>
+          </div>
+        {/if}
       {/each}
     </nav>
 

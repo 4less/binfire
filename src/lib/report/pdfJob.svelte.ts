@@ -3,6 +3,7 @@
  * working. The calculations run in the compute workers; this only starts them
  * one after the other and follows their progress.
  */
+import { blockPlaces } from './sections.js';
 import { tick } from 'svelte';
 import type { AppStore } from '$lib/store.svelte.js';
 import type { PlotBlock } from '$lib/types.js';
@@ -30,8 +31,10 @@ function testMissing(store: AppStore, b: PlotBlock): boolean {
 
 export function pdfBlocks(store: AppStore): PdfBlocks {
   const out: PdfBlocks = { unloaded: [], notSetUp: [], busy: [] };
+  const places = blockPlaces(store.blocks);
   for (const b of store.blocks) {
-    if (b.kind !== 'plot') continue;
+    // Blocks of a collapsed section are not on the page and are left out of the PDF.
+    if (b.kind !== 'plot' || places.get(b.id)?.hidden) continue;
     if (store.blockIsRunning(b.id) || compute.isBusyFor(b.id)) out.busy.push(b);
     else if (b.plotType === 'differential-abundance') {
       const a = store.taxaAnalysis(b);

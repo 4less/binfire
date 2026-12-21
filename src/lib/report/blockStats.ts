@@ -5,7 +5,7 @@
 import type { BlockInput } from '$lib/store.svelte.js';
 import type { StatRequest } from '$lib/compute.js';
 import { distanceNormalizations, validNormalization } from '$lib/computations.js';
-import type { ScreenOptions } from '$lib/types.js';
+import type { BetaStatistic, BetaView, ScreenOptions } from '$lib/types.js';
 import { blockMethods } from './daMethods.js';
 
 /** Options of the variable screen a block shows. */
@@ -54,5 +54,14 @@ export function blockStatRequests(input: BlockInput, isRawCounts: boolean): Stat
   if (view === 'all' || view === 'drivers') requests.push({ type: 'permanova', viewSpec, params: { distanceMetric, normalization, covariates, ...only } });
   return requests;
 }
+
+/** What a beta diversity analysis can calculate, in the order of the settings. */
+export const BETA_STATISTICS: { key: BetaStatistic; label: string; help: string; type: StatRequest['type']; plotType: 'beta-diversity' | 'variable-screen'; betaView?: BetaView }[] = [
+  { key: 'pcoa', label: 'PCoA', type: 'ordination', plotType: 'beta-diversity', betaView: 'ordination', help: 'Ordination of the samples. Shown by the PCoA plots, the scree plot and the distance heatmap.' },
+  { key: 'permanova', label: 'PERMANOVA', type: 'permanova', plotType: 'beta-diversity', betaView: 'drivers', help: 'Every variable tested on its own against the composition (adonis2). Shown by the PERMANOVA table.' },
+  { key: 'envfit', label: 'envfit', type: 'envfit', plotType: 'beta-diversity', betaView: 'envfit', help: 'Every variable fitted onto the first two PCoA axes: arrows and centroids with permutation p-values.' },
+  { key: 'screen', label: 'Variable screen', type: 'screen', plotType: 'variable-screen', help: 'PERMANOVA and spread per variable, the independent variables, and the number of associated taxa. The slowest part.' },
+  { key: 'dbrda', label: 'dbRDA', type: 'dbrda', plotType: 'beta-diversity', betaView: 'dbrda', help: 'Constrained ordination. Needs at least one variable under “Constrain by”.' }
+];
 
 export const STAT_NAMES: Record<StatRequest['type'], string> = { ordination: 'PCoA', permanova: 'PERMANOVA', screen: 'Variable screen', dbrda: 'dbRDA', envfit: 'Variable fit (envfit)', associations: 'Metadata associations' };

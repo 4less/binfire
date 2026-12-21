@@ -125,6 +125,11 @@ more <- function(name) {
   s <- simper(x, factor(group), permutations = 0)[[1]]   # groups 1 and 2
   write_matrix(cbind(s$average, s$sd, s$ratio, s$ava, s$avb), paste0(name, "_simper.txt"))
   write_matrix(matrix(s$overall), paste0(name, "_simper_overall.txt"))
+  # Permutation p-values, with the data cut down to groups 1 and 2 (vegan shuffles every sample it gets).
+  two <- group %in% c(1, 2)
+  set.seed(7)
+  sp <- simper(x[two, ], factor(group[two]), permutations = 999)[[1]]
+  write_matrix(matrix(sp$p, nrow = 1), paste0(name, "_simper_p.txt"))
 
   est <- estimateR(x)
   write_matrix(rbind(specnumber(x), diversity(x, "shannon"), diversity(x, "simpson"), diversity(x, "invsimpson"),

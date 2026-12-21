@@ -13,7 +13,7 @@
  * Two of these run side by side, see `Lane` in compute.ts.
  */
 import type { DAOptions, PhyloseqData, AlphaParams, TaxonScale, BetaParams, SavedFilter, RankLevel, DistanceMatrix, SampleMetadata, PCoAResult } from './types.js';
-import { groupLabel } from './metadata.js';
+import { cutLabel, groupLabel } from './metadata.js';
 import type { ScreenOptions } from './types.js';
 import { computeSampleFeatures, computeTaxonValues } from './sampleFeatures.js';
 import { deriveView, deriveSampleView, computeSampleQC, computeBarplotSeries, computeTaxaByAbundance, type BarplotOptions } from './computations.js';
@@ -46,7 +46,7 @@ type InMsg =
   | { type: 'associations'; id: number; viewSpec: ViewSpec; variables: string[] }
   | { type: 'dbrda'; id: number; viewSpec: ViewSpec; dist: DistanceMatrix; nAxes: number; constraints: string[]; covariates: string[] }
   | { type: 'envfit'; id: number; viewSpec: ViewSpec; pcoa: PCoAResult; variables?: string[] }
-  | { type: 'simper'; id: number; viewSpec: ViewSpec; betaParams: BetaParams; groupBy: string; groupA: string; groupB: string }
+  | { type: 'simper'; id: number; viewSpec: ViewSpec; betaParams: BetaParams; groupBy: string; groupA: string; groupB: string; cut?: number }
   | { type: 'diff'; id: number; viewSpec: ViewSpec; options: DAOptions }
   | { type: 'screen'; id: number; viewSpec: ViewSpec; dist: DistanceMatrix; options: ScreenOptions }
   | { type: 'barplot'; id: number; viewSpec: ViewSpec; options: BarplotOptions }
@@ -159,7 +159,9 @@ self.onmessage = async (e: MessageEvent<InMsg>) => {
         const view = getView(msg.viewSpec);
         // SIMPER decomposes Bray-Curtis: the block passes a normalization valid for it.
         const matrix = normalize(view, msg.betaParams.normalization === 'rarefaction' ? 'rarefaction' : 'relative');
-        const groups = view.sampleData.map(rec => groupLabel(rec?.[msg.groupBy]));
+        // A numeric variable is split into the samples up to a cut-off and those above it.
+        const cut = msg.cut;
+        const groups = view.sampleData.map(rec => (cut === undefined ? groupLabel(rec?.[msg.groupBy]) : cutLabel(rec?.[msg.groupBy], cut)));
         post({ id: msg.id, result: computeSimper(matrix, view.nTaxa, view.nSamples, view.taxaNames, groups, msg.groupA, msg.groupB) });
         return;
       }

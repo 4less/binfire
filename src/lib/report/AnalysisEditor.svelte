@@ -9,6 +9,7 @@
   import TaxonMultiSelect from './TaxonMultiSelect.svelte';
   import SearchSelect from './SearchSelect.svelte';
   import SettingRow from './SettingRow.svelte';
+  import { BETA_STATISTICS } from './blockStats.js';
 
   interface Props {
     analysis: Analysis;
@@ -32,8 +33,14 @@
   const normValue = $derived(a.kind === 'taxa' || a.kind === 'metadata' ? 'none' : validNormalization(normChoices, a.normalization));
   /** The tested variable cannot be adjusted for. */
   const tested = $derived(a.kind === 'taxa' ? a.variable : null);
-  const screened = $derived(store.analysisBlocks(a.id).some(b => b.plotType === 'variable-screen'));
+  const screened = $derived(a.kind === 'compare' && [...store.betaStatistics(a).chosen, ...store.betaStatistics(a).shown].includes('screen'));
   const clamp = (text: string, min: number, max: number, fallback: number) => Math.min(max, Math.max(min, text.trim() === '' ? fallback : Number(text) || 0));
+
+  /** What this beta diversity analysis calculates: chosen here, or shown by a block in the report. */
+  const stats = $derived(a.kind === 'compare' ? store.betaStatistics(a) : { chosen: [], shown: [] });
+  function toggleStatistic(key: (typeof BETA_STATISTICS)[number]['key'], on: boolean) {
+    set({ statistics: BETA_STATISTICS.map(s => s.key).filter(k => (k === key ? on : stats.chosen.includes(k))) });
+  }
 
   const PREVALENCE_HELP = 'Skips taxa found in fewer samples. 10% is common; rare taxa add tests but little information.';
   const distanceHelp = $derived(a.kind !== 'compare' ? '' : a.distances.length > 1
@@ -63,6 +70,20 @@
     </SettingRow>
   {/if}
 
+  {#if a.kind === 'compare'}
+    <SettingRow label="Calculate" help={`What “Run statistics” calculates, at every rank and distance below. ${BETA_STATISTICS.map(s => `${s.label}: ${s.help}`).join(' ')} Whatever a block in the report shows is always calculated; such a box is ticked and locked.`}>
+      <div class="stats" data-testid="statistics">
+        {#each BETA_STATISTICS as s}
+          {@const shown = stats.shown.includes(s.key)}
+          <label title={shown ? 'Shown by a block in the report, so it is always calculated.' : s.help}>
+            <input type="checkbox" checked={shown || stats.chosen.includes(s.key)} disabled={shown} data-stat={s.key}
+              onchange={(e) => toggleStatistic(s.key, e.currentTarget.checked)} />
+            {s.label}{#if shown}<span class="note">(in report)</span>{/if}
+          </label>
+        {/each}
+      </div>
+    </SettingRow>
+  {/if}
   <SettingRow label="Samples" for="an-sf-{a.id}" help="To use only some samples, create a sample filter first. It then appears in this list.">
     <select id="an-sf-{a.id}" class="select-field" value={a.sampleFilter ?? ''} onchange={(e) => set({ sampleFilter: e.currentTarget.value || null })}>
       <option value="">All samples</option>
@@ -167,6 +188,8 @@
 <style>
   .settings { display: flex; flex-direction: column; gap: 0.5rem; padding: 1rem; border-radius: 0.5rem; background: var(--md-sys-color-surface-container); border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 40%, transparent); }
   h3 { margin-top: 0.5rem; font-size: 0.75rem; font-weight: 700; color: var(--md-sys-color-on-surface-variant); }
+  .stats { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; font-size: 0.8125rem; }
+  .stats label { display: inline-flex; align-items: center; gap: 0.35rem; }
   .link { flex-shrink: 0; font-size: 0.75rem; color: var(--md-sys-color-primary); }
   .link:disabled { opacity: 0.4; cursor: not-allowed; }
   .note { flex-shrink: 0; font-size: 0.6875rem; color: var(--md-sys-color-on-surface-variant); }

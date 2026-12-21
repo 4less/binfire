@@ -29,13 +29,15 @@ import type {
   ReportSpacing,
   PdfOptions
 } from './types.js';
+import { visibleUnits } from './report/sections.js';
 import { ANALYSIS_KIND, needsAnalysis, analysisParams, describeAlpha, describeSettings, describeTaxaAnalysis, migrateBlocks, newAnalysis, type AnalysisChanges } from './analyses.js';
 import { applyRecodes, recodeSourceValues } from './recode.js';
 import { applyColumnTypes, type ColumnInfo } from './columnTypes.js';
 
 import { collapseToLeafTaxa } from './computations.js';
 import { compute, statKey, STOPPED, type StatRequest, type ViewSpec } from './compute.js';
-import { blockStatRequests, STAT_NAMES } from './report/blockStats.js';
+import { blockStatRequests, STAT_NAMES, BETA_STATISTICS } from './report/blockStats.js';
+import type { BetaStatistic, CompareAnalysis } from './types.js';
 import { DISTANCE_LABELS } from './report/blockMeta.js';
 import { HEATMAP_MAX_SAMPLES, type CacheEntry } from './resultCache.js';
 import { blockMethods } from './report/daMethods.js';
@@ -85,6 +87,8 @@ function defaultPlotParams(plotType: PlotType): PlotParams {
   }
 }
 
+const DEFAULT_TITLE = 'Analysis Report';
+
 export class AppStore {
   // ─── Status ───────────────────────────────────────────────────────────────
   status = $state<AppStatus>('idle');
@@ -100,6 +104,8 @@ export class AppStore {
   fileName = $state<string | null>(null);
 
   // ─── Report model ───────────────────────────────────────────────────────────
+  /** Name of the report, shown above it; saved files are named after it. */
+  title = $state(DEFAULT_TITLE);
   blocks = $state<ReportBlock[]>([]);
   /** Statistics settings that blocks refer to. */
   analyses = $state<Analysis[]>([]);
@@ -217,17 +223,32 @@ export class AppStore {
 
   // ─── Beta diversity: statistics are run by the analysis, blocks only show them ──
 
-  /** Every statistic the blocks of an analysis can show: each block at every rank and distance. */
+  /**
+   * What a beta diversity analysis calculates: `chosen` in its settings, and `shown` by blocks in
+   * the report, which are always calculated.
+   */
+  betaStatistics(a: CompareAnalysis): { chosen: BetaStatistic[]; shown: BetaStatistic[] } {
+    const types = new Set<string>();
+    for (const block of this.analysisBlocks(a.id)) {
+      for (const r of blockStatRequests(JSON.parse(this.blockInputKey(block)) as BlockInput, this.isRawCounts)) types.add(r.type);
+      // A dbRDA block asks for nothing until a variable is set to constrain by.
+      if (block.plotType === 'beta-diversity' && block.params.betaView === 'dbrda') types.add('dbrda');
+    }
+    const shown = BETA_STATISTICS.filter(s => types.has(s.type)).map(s => s.key);
+    // Before the setting existed, an analysis without blocks calculated everything.
+    return { chosen: a.statistics ?? (this.analysisBlocks(a.id).length > 0 ? [] : BETA_STATISTICS.map(s => s.key)), shown };
+  }
+
+  /** Every statistic an analysis calculates, at every rank and distance: what its settings name and what its blocks show. */
   analysisRequests(a: Analysis): { request: StatRequest; label: string }[] {
     if ((a.kind !== 'compare' && a.kind !== 'metadata') || !this.phyloseqData) return [];
     const found = new Map<string, { request: StatRequest; label: string }>();
     const shown = this.analysisBlocks(a.id);
-    // Not shown anywhere yet: what a Beta Diversity block and a Variable Screen block would need,
-    // so that the analysis can be run first and the blocks added afterwards.
+    // A block that is not in the report, standing for a statistic chosen in the settings.
     const standIn = (plotType: PlotType, betaView?: BetaView): PlotBlock => (
       { id: '', kind: 'plot', order: 0, plotType, params: { ...defaultPlotParams(plotType), analysis: a.id, ...(betaView ? { betaView } : {}) } });
-    const blocks = shown.length > 0 ? shown : a.kind === 'metadata' ? [standIn('metadata-associations')]
-      : [standIn('beta-diversity'), standIn('variable-screen'), standIn('beta-diversity', 'envfit'), standIn('beta-diversity', 'dbrda')];
+    const blocks = a.kind === 'metadata' ? (shown.length > 0 ? shown : [standIn('metadata-associations')])
+      : [...shown, ...BETA_STATISTICS.filter(s => this.betaStatistics(a).chosen.includes(s.key)).map(s => standIn(s.plotType, s.betaView))];
     for (const block of blocks) {
       for (const rankLevel of a.ranks) {
         for (const distanceMetric of a.kind === 'compare' ? a.distances : (['braycurtis'] as const)) {
@@ -484,7 +505,6 @@ export class AppStore {
   private defaultBlocks(): ReportBlock[] {
     const make = (b: Partial<ReportBlock> & { kind: ReportBlock['kind'] }): ReportBlock => b as ReportBlock;
     const blocks: ReportBlock[] = [
-      make({ id: uid(), kind: 'text', order: 0, style: 'heading', content: 'Analysis Report' } as TextBlock),
       make({ id: uid(), kind: 'plot', order: 1, plotType: 'observed-taxa', params: defaultPlotParams('observed-taxa'), autoApply: this.autoRenderDefault('observed-taxa') } as PlotBlock),
       make({ id: uid(), kind: 'plot', order: 2, plotType: 'taxonomic-barplot', params: defaultPlotParams('taxonomic-barplot'), autoApply: this.autoRenderDefault('taxonomic-barplot') } as PlotBlock),
       make({ id: uid(), kind: 'plot', order: 3, plotType: 'alpha-diversity', params: { ...defaultPlotParams('alpha-diversity'), analysis: this.analysisForNewBlock('alpha-diversity') }, autoApply: this.autoRenderDefault('alpha-diversity') } as PlotBlock),
@@ -605,11 +625,13 @@ export class AppStore {
 
   /** Move a block up (-1) or down (+1). */
   moveBlock(id: string, dir: -1 | 1) {
-    const i = this.blocks.findIndex(b => b.id === id);
-    if (i === -1) return;
+    // A collapsed section moves as one piece, and other blocks jump over it.
+    const units = visibleUnits(this.blocks);
+    const i = units.findIndex(u => u[0].id === id);
     const j = i + dir;
-    if (j < 0 || j >= this.blocks.length) return;
-    [this.blocks[i], this.blocks[j]] = [this.blocks[j], this.blocks[i]];
+    if (i === -1 || j < 0 || j >= units.length) return;
+    [units[i], units[j]] = [units[j], units[i]];
+    this.blocks = units.flat();
     this.renumber();
   }
 
@@ -792,6 +814,16 @@ export class AppStore {
     this.blocks = migrated.blocks;
   }
 
+  /** Reports from before they had a name: a heading at the very top was the title, and becomes the name. */
+  private adoptTitle(saved: string | undefined) {
+    const first = this.blocks[0];
+    if (saved === undefined && first?.kind === 'text' && first.style === 'heading' && first.content.trim()) {
+      this.title = first.content.trim();
+      this.blocks = this.blocks.slice(1);
+      this.renumber();
+    } else this.title = saved ?? DEFAULT_TITLE;
+  }
+
   /** Assign saved runs to analyses. Older reports stored one per block; of several, an up-to-date one is kept. */
   private adoptRuns(saved: Record<string, DifferentialAbundanceRun>) {
     const runs: Record<string, DifferentialAbundanceRun> = {};
@@ -911,6 +943,7 @@ export class AppStore {
     this.phyloseqData = null;
     this.rawData = null;
     this.fileName = null;
+    this.title = DEFAULT_TITLE;
     this.blocks = [];
     this.analyses = [];
     this.recodes = [];
@@ -938,6 +971,7 @@ export class AppStore {
     try {
       const config: ReportConfig = JSON.parse(decodeURIComponent(atob(encoded)));
       if (config.blocks) this.adoptBlocks(config.blocks, config.analyses);
+      if (config.blocks) this.adoptTitle(config.title);
       if (config.sampleFilters) this.sampleFilters = config.sampleFilters;
       if (config.taxonFilters) this.taxonFilters = config.taxonFilters;
       if (config.variableFilters) this.variableFilters = config.variableFilters;
@@ -956,6 +990,7 @@ export class AppStore {
   /** Current report config (blocks + filters), the same shape a share link uses. */
   private currentConfig(): ReportConfig {
     return {
+      title: this.title,
       blocks: this.blocks,
       analyses: this.analyses,
       sampleFilters: this.sampleFilters,
@@ -1013,6 +1048,7 @@ export class AppStore {
     // Blocks whose saved results belong to their saved settings stay up to date when those move.
     const current = saved.filter(b => b.kind === 'plot' && stats?.appliedInputs[b.id] === this.blockInputKey(b)).map(b => b.id);
     this.adoptBlocks(saved, config.analyses, data.isRawCounts);
+    this.adoptTitle(config.title);
     this.recodes = config.recodes ?? [];
     this.columnTypes = config.columnTypes ?? {};
     this.spacing = config.spacing ?? 'normal';
