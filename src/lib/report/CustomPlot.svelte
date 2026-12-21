@@ -17,9 +17,13 @@
     excludeAbsent?: boolean;
     /** Columns stacked into one variable. */
     combine?: ColumnCombination;
+    /** Samples marked in the plot, and whether they were compared with the others; saved with the block. */
+    selection?: string[];
+    compared?: boolean;
+    onSelection?: (samples: string[], compared: boolean) => void;
   }
 
-  let { data, features, spec, taxa = [], taxonScale = 'relative', excludeAbsent = false, combine }: Props = $props();
+  let { data, features, spec, taxa = [], taxonScale = 'relative', excludeAbsent = false, combine, selection = [], compared = false, onSelection }: Props = $props();
 
   const baseTable = $derived(buildFeatureTable(data, features));
   const fullTable = $derived(addTaxa(baseTable, taxa, taxonScale));
@@ -40,13 +44,13 @@
     plottedTaxa.filter(t => !taxa.find(v => v.taxon === t)?.values)
   );
 
-  /** Samples marked in the plot with the box or lasso tool; kept only while the page is open. */
-  let marked = $state<string[]>([]);
+  /** Samples marked in the plot with the box or lasso tool. */
+  const marked = $derived(selection);
   let chart = $state<{ clearSelection: () => void }>();
   const canMark = $derived(spec.geom === 'point');
   const present = $derived(new Set(data.sampleNames));
   const selected = $derived(canMark ? marked.filter(s => present.has(s)) : []);
-  const onSelect = (points: unknown[]) => { marked = [...new Set(points.filter((p): p is string => typeof p === 'string'))]; };
+  const onSelect = (points: unknown[]) => onSelection?.([...new Set(points.filter((p): p is string => typeof p === 'string'))], false);
 
   // Intrinsic height; an enclosing ResizablePlot scales it via context.
   const BASE_H = 360;
@@ -76,10 +80,10 @@
     {:else if spec.trendLine && result.correlations?.length === 0}
       <p class="text-[11px] text-on-surface-variant mb-1 italic">No trend line: it needs two numeric variables that vary, in at least 3 samples.</p>
     {/if}
-    <PlotlyChart data={result.data} layout={result.layout} height={result.height ?? BASE_H} class="w-full" onSelect={canMark ? onSelect : undefined} bind:this={chart} />
+    <PlotlyChart data={result.data} layout={result.layout} height={result.height ?? BASE_H} class="w-full" onSelect={canMark && onSelection ? onSelect : undefined} {selected} bind:this={chart} />
     {#if selected.length > 0}
-      <SelectionCompare sampleData={data.sampleData} sampleNames={data.sampleNames} {selected} onClear={() => { marked = []; chart?.clearSelection(); }} />
-    {:else if canMark}
+      <SelectionCompare sampleData={data.sampleData} sampleNames={data.sampleNames} {selected} {compared} onCompare={() => onSelection?.(marked, true)} onClear={() => { onSelection?.([], false); chart?.clearSelection(); }} />
+    {:else if canMark && onSelection}
       <p class="text-[11px] text-on-surface-variant mt-1 no-print">Mark samples with the box or lasso tool in the plot's toolbar to see which metadata variables set them apart.</p>
     {/if}
     <p class="text-[11px] text-on-surface-variant mt-1 italic">

@@ -625,6 +625,10 @@ export interface PlotParams {
   modebarPos?: ModebarPos;
   /** Beta diversity: draw a 95% ellipse around each colour group in the 2D ordination. */
   ellipses?: boolean;
+  /** Samples marked in the plot with the box or lasso tool. */
+  selection?: string[];
+  /** The marked samples were compared with the others, so the table is shown again on opening. */
+  selectionCompared?: boolean;
   /** Beta diversity: also remove the effect of `covariates` from the PCoA. */
   adjustPcoa?: boolean;
   /** Appearance overrides (label angle, font size, palette…). */

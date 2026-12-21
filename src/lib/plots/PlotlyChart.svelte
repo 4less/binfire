@@ -22,9 +22,11 @@
     onSelect?: (points: unknown[]) => void;
     /** Where a point says which sample it is: its `customdata` (default) or its hover `text`. */
     selectBy?: 'customdata' | 'text';
+    /** Samples to show as marked, e.g. a marking that was saved with the report. */
+    selected?: string[];
   }
 
-  let { data, layout = {}, config = {}, class: className = '', height = 320, onSelect, selectBy = 'customdata' }: Props = $props();
+  let { data, layout = {}, config = {}, class: className = '', height = 320, onSelect, selectBy = 'customdata', selected = [] }: Props = $props();
 
   // Effective height = intrinsic height × the scale broadcast by an enclosing
   // ResizablePlot (1 when unwrapped). Lets a single bottom handle resize every
@@ -44,7 +46,18 @@
   const style = $derived(displayCtx?.get().style);
   const light = $derived(theme.current === 'light');
   const fontScale = $derived(theme.print?.chartFont ?? 1);
-  const effData = $derived(themeData(applyStyleToData(data, style), light, fontScale));
+  /** Traces with the marked samples highlighted; traces without points per sample stay as they are. */
+  const markedData = $derived.by(() => {
+    if (!onSelect || selected.length === 0) return data;
+    const marked = new Set(selected);
+    return data.map(t => {
+      const ids = (t as unknown as Record<string, unknown>)[selectBy];
+      const mode = (t as { mode?: string }).mode ?? '';
+      if (!Array.isArray(ids) || !mode.includes('markers') || mode.includes('text')) return t;
+      return { ...t, selectedpoints: ids.flatMap((id, i) => (marked.has(id as string) ? [i] : [])) } as Data;
+    });
+  });
+  const effData = $derived(themeData(applyStyleToData(markedData, style), light, fontScale));
   const effLayout = $derived(themeLayout(applyStyleToLayout(applyLegendPos(layout, legendPos), data, style), light, fontScale, theme.print !== null));
 
   let container: HTMLDivElement;

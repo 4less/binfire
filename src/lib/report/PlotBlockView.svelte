@@ -38,6 +38,9 @@
 
   const meta = $derived(PLOT_META[block.plotType]);
   /** What the block shows, e.g. "Beta Diversity · PCoA (2D)". */
+  /** Keep the samples marked in the plot with the block, so that they are saved with the report. */
+  const saveSelection = (samples: string[], compared: boolean) =>
+    store.updatePlotParams(block.id, { selection: samples.length ? samples : undefined, selectionCompared: compared || undefined });
   const typeLabel = $derived(blockTypeLabel(block.plotType, block.params.betaView));
 
   /** Persist a new height scale after the user drags a plot's bottom edge. */
@@ -539,7 +542,8 @@
               analysis={store.taxaAnalysis(block)} {store} rank={params.rankLevel || null} {facetBy} {freeY} />
           {:else if block.plotType === 'custom' && loaded.features}
             <CustomPlot data={loaded.view} features={loaded.features} spec={customSpec} taxa={loaded.taxa} taxonScale={params.taxonScale ?? 'relative'}
-              excludeAbsent={params.excludeAbsent ?? false} combine={params.combine} />
+              excludeAbsent={params.excludeAbsent ?? false} combine={params.combine}
+              selection={params.selection} compared={params.selectionCompared} onSelection={saveSelection} />
           {:else if block.plotType === 'metadata-associations' && loaded.associations}
             <MetadataAssociations result={loaded.associations} cutoff={params.cutoff ?? 0.7} />
           {:else if block.plotType === 'alpha-diversity' && loaded.alpha}
@@ -551,6 +555,7 @@
               params={betaParams} phyloseqData={loaded.view} {betaView}
               {dbrda} {envfit} {fitError} constraints={params.constrainBy ?? []} fitShow={params.fitShow}
               onFitShow={(v) => store.updatePlotParams(block.id, { fitShow: v })}
+              selection={params.selection} compared={params.selectionCompared} onSelection={saveSelection}
               {permanova} {permanovaBusy} {permanovaError} ellipses={params.ellipses ?? false} {facetBy} simper={runSimper} onColorBy={(v) => store.updatePlotParams(block.id, { groupBy: v })} />
           {/if}
         </ResizablePlot>

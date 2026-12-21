@@ -14,25 +14,22 @@
     sampleNames: string[];
     /** Names of the marked samples. */
     selected: string[];
+    /** The comparison was asked for; kept with the block, so that it is back after reopening. */
+    compared: boolean;
+    onCompare: () => void;
     onClear: () => void;
   }
 
-  let { sampleData, sampleNames, selected, onClear }: Props = $props();
+  let { sampleData, sampleNames, selected, compared, onCompare, onClear }: Props = $props();
 
   /** Fewest samples on either side for a comparison to mean anything. */
   const MIN_SIDE = 3;
   const total = $derived(sampleData.length);
   const tooFew = $derived(selected.length < MIN_SIDE || total - selected.length < MIN_SIDE);
 
-  /** The marking the table on screen belongs to; a new marking needs a new click. */
-  let asked = $state<string | null>(null);
-  const key = $derived(JSON.stringify([...selected].sort()));
-  const result = $derived(asked === key && mainStats.ready && !tooFew ? compareSelection(sampleData, sampleNames.map(s => selected.includes(s))) : null);
-
-  function compare() {
-    loadMainStats();
-    asked = key;
-  }
+  // A new marking needs a new click: the owner then sets `compared` back to false.
+  $effect(() => { if (compared && !tooFew) loadMainStats(); });
+  const result = $derived(compared && mainStats.ready && !tooFew ? compareSelection(sampleData, sampleNames.map(s => selected.includes(s))) : null);
 
   const fmtP = (v: unknown) => ((v as number) < 0.001 ? (v as number).toExponential(1) : (v as number).toFixed(3));
   const columns: TableColumn<SelectionDifference>[] = [
@@ -55,11 +52,11 @@
     {#if tooFew}
       Mark at least {MIN_SIDE} samples and leave at least {MIN_SIDE} unmarked to compare them.
     {:else}
-      <button type="button" class="link" onclick={compare} data-testid="selection-compare">Which variables set them apart?</button>
+      <button type="button" class="link" onclick={onCompare} data-testid="selection-compare">Which variables set them apart?</button>
     {/if}
     <button type="button" class="link" onclick={onClear}>Clear</button>
   </p>
-  {#if asked === key && !tooFew}
+  {#if compared && !tooFew}
     {#if !result}
       <p>Loading…</p>
     {:else}

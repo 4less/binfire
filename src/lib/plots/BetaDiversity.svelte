@@ -41,9 +41,13 @@
     /** Fitted variables drawn onto the PCoA as arrows and centroids. */
     fitShow?: string[];
     onFitShow?: (variables: string[]) => void;
+    /** Samples marked in the plot, and whether they were compared with the others; saved with the block. */
+    selection?: string[];
+    compared?: boolean;
+    onSelection?: (samples: string[], compared: boolean) => void;
   }
 
-  let { ordination, permanovaBusy = false, permanovaError = null, params, phyloseqData, betaView = 'all', permanova = null, onColorBy, ellipses = false, simper, facetBy = [], dbrda = null, constraints = [], envfit = null, fitError = null, fitShow: chosenFits, onFitShow }: Props = $props();
+  let { ordination, permanovaBusy = false, permanovaError = null, params, phyloseqData, betaView = 'all', permanova = null, onColorBy, ellipses = false, simper, facetBy = [], dbrda = null, constraints = [], envfit = null, fitError = null, fitShow: chosenFits, onFitShow, selection = [], compared = false, onSelection }: Props = $props();
 
   const pcoaResult = $derived<PCoAResult>(ordination?.pcoaResult ?? { coordinates: new Float64Array(0), nSamples: 0, nAxes: 0, varianceExplained: [] });
   const distanceMatrix = $derived<DistanceMatrix>(ordination?.distanceMatrix ?? { sampleNames: [], values: new Float64Array(0), n: 0 });
@@ -228,12 +232,12 @@
     : []);
 
   // ─── Samples marked in the ordination with the box or lasso tool ─────────────
-  let marked = $state<string[]>([]);
+  const marked = $derived(selection);
   let chartA = $state<{ clearSelection: () => void }>();
   let chartB = $state<{ clearSelection: () => void }>();
   /** Only sample names count: a marking can also catch a centroid, whose text is a group. */
   const selected = $derived(marked.filter(s => phyloseqData.sampleNames.includes(s)));
-  const onSelect = (points: unknown[]) => { marked = [...new Set(points.filter((p): p is string => typeof p === 'string'))]; };
+  const onSelect = (points: unknown[]) => onSelection?.([...new Set(points.filter((p): p is string => typeof p === 'string'))], false);
 
   // ─── Colouring by a numeric variable: one continuous scale, not a colour per value ──
   const numericColor = $derived(!!params.colorBy && !!phyloseqData && isNumericColumn(phyloseqData.sampleData, params.colorBy));
@@ -729,10 +733,10 @@
         {#if shownFits.length > 0}Fitted variables (envfit): arrows point where a numeric variable increases, longer for a better fit (length √r²); diamonds mark group centroids.{/if}
       </p>
       {@render adjustedNote()}
-      <PlotlyChart data={pcoaChart.data} layout={pcoaChart.layout} height={pcoaChart.height ?? 340} class="w-full" onSelect={onSelect} selectBy="text" bind:this={chartA} />
+      <PlotlyChart data={pcoaChart.data} layout={pcoaChart.layout} height={pcoaChart.height ?? 340} class="w-full" onSelect={onSelection ? onSelect : undefined} selectBy="text" {selected} bind:this={chartA} />
       {#if selected.length > 0}
-        <SelectionCompare sampleData={phyloseqData.sampleData} sampleNames={phyloseqData.sampleNames} {selected} onClear={() => { marked = []; chartA?.clearSelection(); }} />
-      {:else}
+        <SelectionCompare sampleData={phyloseqData.sampleData} sampleNames={phyloseqData.sampleNames} {selected} {compared} onCompare={() => onSelection?.(marked, true)} onClear={() => { onSelection?.([], false); chartA?.clearSelection(); }} />
+      {:else if onSelection}
         <p class="text-[11px] text-on-surface-variant mt-1 no-print">Mark samples with the box or lasso tool in the plot's toolbar to see which metadata variables set them apart.</p>
       {/if}
       {#if pcoaChart.note || pcoaChart.height}
@@ -762,10 +766,10 @@
           {#if dbrda.covariates.length > 0}The effect of {dbrda.covariates.join(', ')}, {pct(dbrda.conditioned)} of the variation, was removed first.{/if}
           {#if dbrda.n < distanceMatrix.n}{distanceMatrix.n - dbrda.n} of {distanceMatrix.n} samples are left out because a value is missing.{/if}
         </p>
-        <PlotlyChart data={pcoaChart.data} layout={pcoaChart.layout} height={pcoaChart.height ?? 380} class="w-full" onSelect={onSelect} selectBy="text" bind:this={chartB} />
+        <PlotlyChart data={pcoaChart.data} layout={pcoaChart.layout} height={pcoaChart.height ?? 380} class="w-full" onSelect={onSelection ? onSelect : undefined} selectBy="text" {selected} bind:this={chartB} />
       {#if selected.length > 0}
-        <SelectionCompare sampleData={phyloseqData.sampleData} sampleNames={phyloseqData.sampleNames} {selected} onClear={() => { marked = []; chartB?.clearSelection(); }} />
-      {:else}
+        <SelectionCompare sampleData={phyloseqData.sampleData} sampleNames={phyloseqData.sampleNames} {selected} {compared} onCompare={() => onSelection?.(marked, true)} onClear={() => { onSelection?.([], false); chartB?.clearSelection(); }} />
+      {:else if onSelection}
         <p class="text-[11px] text-on-surface-variant mt-1 no-print">Mark samples with the box or lasso tool in the plot's toolbar to see which metadata variables set them apart.</p>
       {/if}
         {#if pcoaChart.note || pcoaChart.height}
