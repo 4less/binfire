@@ -224,10 +224,9 @@
     if (b.kind === 'text') return b.content || (b.style === 'heading' ? 'Heading' : 'Text');
     if (b.kind === 'plot') {
       // Distinguish pulled-apart beta-diversity sub-plots in the outline.
-      if (b.plotType === 'beta-diversity' && b.params.betaView && b.params.betaView !== 'all') {
-        return `${PLOT_META[b.plotType].label} · ${BETA_VIEW_LABELS[b.params.betaView]}`;
-      }
-      return PLOT_META[b.plotType].label;
+      const type = b.plotType === 'beta-diversity' && b.params.betaView && b.params.betaView !== 'all'
+        ? `${PLOT_META[b.plotType].label} · ${BETA_VIEW_LABELS[b.params.betaView]}` : PLOT_META[b.plotType].label;
+      return b.title ? `${b.title} (${type})` : type;
     }
     return 'Table';
   }

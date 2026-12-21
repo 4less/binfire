@@ -11,8 +11,7 @@ import type {
   MetadataAssociation, NormalizationMethod, PairwiseComparison, PCoAResult, PermanovaResult, PhyloseqData,
   SampleMetadata, SimperResult, SimperRow, TaxonDA
 } from '../types.js';
-import type { PermanovaOptions } from '../permanova.js';
-import type { ScreenOptions, TaxonHits, VariableScreenResult, VariableSelection } from '../variableScreen.js';
+import type { PermanovaOptions, ScreenOptions, TaxonHits, VariableScreenResult, VariableSelection } from '../types.js';
 import { groupLabel, isMissing, MISSING_LABEL } from '../metadata.js';
 import { isNumericColumn } from '../columnTypes.js';
 import { withStats, type Call } from './wasm.js';

@@ -14,7 +14,7 @@
  */
 import type { DAOptions, PhyloseqData, AlphaParams, TaxonScale, BetaParams, SavedFilter, RankLevel, DistanceMatrix, SampleMetadata, PCoAResult } from './types.js';
 import { groupLabel } from './metadata.js';
-import type { ScreenOptions } from './variableScreen.js';
+import type { ScreenOptions } from './types.js';
 import { computeSampleFeatures, computeTaxonValues } from './sampleFeatures.js';
 import { deriveView, deriveSampleView, computeSampleQC, computeBarplotSeries, computeTaxaByAbundance, type BarplotOptions } from './computations.js';
 import {

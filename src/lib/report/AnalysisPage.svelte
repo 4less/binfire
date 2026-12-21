@@ -28,7 +28,7 @@
   const missing = $derived(selected ? store.analysisMissing(selected) : []);
   const task = $derived(store.tasks.find(t => t.analysisId === selected?.id) ?? null);
 
-  const blockName = (b: PlotBlock) => (b.plotType === 'beta-diversity' && b.params.betaView && b.params.betaView !== 'all' ? BETA_VIEW_LABELS[b.params.betaView] : PLOT_META[b.plotType].label);
+  const blockName = (b: PlotBlock) => (b.title ? `${b.title} (${PLOT_META[b.plotType].label})` : b.plotType === 'beta-diversity' && b.params.betaView && b.params.betaView !== 'all' ? BETA_VIEW_LABELS[b.params.betaView] : PLOT_META[b.plotType].label);
 
   function goTo(b: PlotBlock) {
     analysisView.open = false;

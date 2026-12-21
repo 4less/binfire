@@ -75,6 +75,9 @@ export class Call {
   }
 }
 
+/** Whether the module is loaded here, so that `withStats` can be called. */
+export const statsLoaded = (): boolean => wasm !== null;
+
 export function withStats<T>(work: (call: Call) => T): T {
   if (!wasm) throw new Error('The statistics library is not loaded yet.');
   const call = new Call();

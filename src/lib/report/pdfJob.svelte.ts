@@ -65,7 +65,7 @@ class PdfJob {
       // The report may have changed in the meantime.
       const block = store.blocks.find(b => b.id === id);
       if (block?.kind === 'plot') {
-        this.current = PLOT_META[block.plotType].label;
+        this.current = block.title ? `${block.title} (${PLOT_META[block.plotType].label})` : PLOT_META[block.plotType].label;
         try {
           if (block.plotType !== 'differential-abundance' && store.blockAwaitingRender(block)) store.applyBlock(id);
           const compare = store.getAnalysis(block.params.analysis);

@@ -569,11 +569,26 @@ pub unsafe extern "C" fn association_pair(a: *const f64, kind_a: f64, b: *const 
                         Kind::KruskalWallis => 4.0,
                         Kind::Spearman => 5.0,
                     };
-                    vec![0.0, m as f64, r.strength, r.p, test, r.statistic]
+                    vec![0.0, m as f64, r.strength, r.p, test, r.statistic, crate::association::separable(&a, &b) as u8 as f64]
                 }
                 Err(_) => vec![5.0],
             }
         }
+    }))
+}
+
+/// Spearman's rank correlation of two variables without missing values. Result: rho, two-sided p.
+///
+/// # Safety
+/// `x` and `y` must hold n numbers each.
+#[no_mangle]
+pub unsafe extern "C" fn spearman_test(x: *const f64, y: *const f64, n: usize) -> i32 {
+    let (x, y) = (from_raw_parts(x, n), from_raw_parts(y, n));
+    finish(Ok(if n < 3 {
+        vec![0.0, 1.0]
+    } else {
+        let c = crate::cor::spearman(x, y);
+        if c.estimate.is_finite() { vec![c.estimate, c.p] } else { vec![0.0, 1.0] }
     }))
 }
 

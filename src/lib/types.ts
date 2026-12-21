@@ -655,6 +655,8 @@ export interface PlotBlock {
   kind: 'plot';
   order: number;
   plotType: PlotType;
+  /** Given by the user; shown before the name of the plot type. Empty = only the type. */
+  title?: string;
   params: PlotParams;
   /** Recompute live on every change (default). When false, only on a manual Apply. */
   autoApply?: boolean;
@@ -745,4 +747,84 @@ export interface WebRStatus {
   status: AppStatus;
   message: string;
   memoryMB?: number;
+}
+
+// ─── Options and results of the statistics that look at every metadata variable ───
+
+/** Options of the PERMANOVA over all metadata variables. */
+export interface PermanovaOptions {
+  /** Metadata columns to adjust every test for. */
+  covariates?: string[];
+  /** Variables to test; unset = all. */
+  variables?: string[];
+  /** Upper bound on permutations per variable (default 999). */
+  maxPermutations?: number;
+  seed?: number;
+  /** Cap on inner-loop operations over all variables; fewer permutations are used beyond it. */
+  budget?: number;
+  /** Fewest permutations the budget may lead to (default 99). */
+  minPermutations?: number;
+  /** Stop permuting a variable after this many results at least as extreme as the observed one. */
+  stopAfter?: number;
+  onProgress?: (done: number, total: number) => void;
+}
+
+/** Options of the Variable Screen. */
+export interface ScreenOptions {
+  distanceMetric: BetaParams['distanceMetric'];
+  normalization: BetaParams['normalization'];
+  /** Metadata columns to adjust everything but the spread check for. */
+  covariates: string[];
+  /** Ranks to count associated taxa at; '' = OTU / ASV. */
+  ranks: string[];
+  method: DAMethod;
+  /** Skip taxa present in a smaller share of samples (0–1). */
+  minPrevalence: number;
+  /** The selection keeps at least this share of samples; variables with too many gaps are left out (0–1). */
+  minComplete: number;
+  /** Variables to screen; unset = all. */
+  variables?: string[];
+}
+
+/** Associated taxa of one variable at one rank; null when the variable cannot be tested. */
+export type TaxonHits = { significant: number; tested: number } | null;
+
+export interface ScreenRow extends MetadataAssociation {
+  /** PERMDISP: do the groups differ in spread? Null for numeric variables and groups below three samples. */
+  spread: { fStat: number; pValue: number; qValue: number } | null;
+  /** One entry per rank, in the order of `ranks`. */
+  hits: TaxonHits[];
+}
+
+export interface SelectionStep {
+  variable: string;
+  df: number;
+  /** Adjusted R² of the model up to and including this variable, and what the variable added to it. */
+  adjR2: number;
+  gain: number;
+  fStat: number;
+  pValue: number;
+}
+
+export interface VariableSelection {
+  nSamples: number;
+  /** Adjusted R² of the adjustment variables alone. */
+  startAdjR2: number;
+  /** Adjusted R² with all candidates; null when there are too many for the number of samples. */
+  fullAdjR2: number | null;
+  steps: SelectionStep[];
+  /** Candidates that were not chosen, with what each would still add and the chosen variable it overlaps with most. */
+  rest: { variable: string; gain: number; like: string | null }[];
+  /** Significant variables that would have cost too many samples because of missing values. */
+  incomplete: { variable: string; missing: number }[];
+}
+
+export interface VariableScreenResult {
+  permutations: number;
+  covariates: string[];
+  ranks: string[];
+  rows: ScreenRow[];
+  skipped: { variable: string; reason: string }[];
+  /** Null when fewer than two variables are significant on their own. */
+  selection: VariableSelection | null;
 }

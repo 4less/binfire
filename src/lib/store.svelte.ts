@@ -512,13 +512,13 @@ export class AppStore {
   }
 
   /** Insert a new plot block at `index` (default: append). */
-  addPlotBlock(plotType: PlotType, index?: number) {
+  addPlotBlock(plotType: PlotType, index?: number, preset: Partial<PlotParams> = {}) {
     const block: PlotBlock = {
       id: uid(),
       kind: 'plot',
       order: 0,
       plotType,
-      params: { ...defaultPlotParams(plotType), ...(needsAnalysis(plotType) ? { analysis: this.analysisForNewBlock(plotType, index) } : {}) },
+      params: { ...defaultPlotParams(plotType), ...preset, ...(needsAnalysis(plotType) ? { analysis: this.analysisForNewBlock(plotType, index) } : {}) },
       autoApply: this.autoRenderDefault(plotType)
     };
     // The usual starting rank may not exist in this dataset: start at a rank that does.

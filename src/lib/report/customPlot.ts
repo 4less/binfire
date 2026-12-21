@@ -13,7 +13,8 @@ import type { ColumnCombination, SampleView, Geom, BarStat, BarPosition, BarOrde
 import { groupLabel, MISSING_LABEL } from '$lib/metadata.js';
 import { themedLayout, COLORS, CATEGORICAL_PALETTE } from '$lib/plotTheme.js';
 import type { SampleFeatures, TaxonValues } from '$lib/sampleFeatures.js';
-import { spearman } from '$lib/stats.js';
+import { withStats } from '$lib/stats/wasm.js';
+import { mainStats, loadMainStats } from '$lib/stats/main.svelte.js';
 import { arrangePanels, drawsPoints, splitFacets, tooManyPanels, MAX_PANELS } from './facets.js';
 
 export type FieldType = 'numeric' | 'categorical';
@@ -480,7 +481,7 @@ const MIN_P_SAMPLES = 10;
  * their Spearman correlation. On a log Y axis the line is fitted to log₁₀(y), so
  * it is straight as drawn. Null when there are under 3 points or no variation.
  */
-function trendOf(xs: number[], ys: number[], logY: boolean, logX = false): { x: number[]; y: number[]; rho: number; pValue: number } | null {
+function trendOf(xs: number[], ys: number[], logY: boolean, logX = false): { x: number[]; y: number[]; correlation: { rho: number; pValue: number } | null } | null {
   const n = xs.length;
   if (n < 3) return null;
   const v = logY ? ys.map(Math.log10) : ys;
@@ -497,7 +498,17 @@ function trendOf(xs: number[], ys: number[], logY: boolean, logX = false): { x: 
   if (sxx === 0 || syy === 0) return null;
   const ends = [xs.reduce((a, b) => Math.min(a, b)), xs.reduce((a, b) => Math.max(a, b))];
   const fit = ends.map(x => my + (sxy / sxx) * ((logX ? Math.log10(x) : x) - mx));
-  return { x: ends, y: logY ? fit.map(f => 10 ** f) : fit, ...spearman(xs, ys) };
+  return { x: ends, y: logY ? fit.map(f => 10 ** f) : fit, correlation: spearman(xs, ys) };
+}
+
+/**
+ * Spearman's rank correlation from the statistics library. Null until the page has loaded it;
+ * a plot built inside a `$derived` is then built again by itself.
+ */
+function spearman(x: number[], y: number[]): { rho: number; pValue: number } | null {
+  if (!mainStats.ready) { loadMainStats(); return null; }
+  const [rho, pValue] = withStats(call => call.run('spearman_test', call.put(x), call.put(y), x.length));
+  return { rho, pValue };
 }
 
 // ─── geom_point ────────────────────────────────────────────────────────────────
@@ -541,7 +552,9 @@ function buildPoint(
           color: c, opacity: 0.85, line: { color: COLORS.surfaceContainerHigh, width: 1 },
           size: sub.map(sizeFor), symbol: sub.map(symbolFor)
         },
-        text: sub.map(r => hover(r, cat)), hovertemplate: '%{text}'
+        text: sub.map(r => hover(r, cat)), hovertemplate: '%{text}',
+        // Which sample a point is, for marking points in the plot.
+        customdata: sub.map(r => r.__sample)
       } as Data;
     });
   } else {
@@ -563,7 +576,8 @@ function buildPoint(
             }
           : { color: COLORS.primary })
       },
-      text: rows.map(r => hover(r, '')), hovertemplate: '%{text}'
+      text: rows.map(r => hover(r, '')), hovertemplate: '%{text}',
+      customdata: rows.map(r => r.__sample)
     } as Data];
   }
 
@@ -586,7 +600,7 @@ function buildPoint(
         .filter((q): q is [number, number] => q[0] != null && q[1] != null && (!logY || q[1] > 0) && (!logX || q[0] > 0));
       const t = trendOf(pts.map(q => q[0]), pts.map(q => q[1]), logY, logX);
       if (!t) return;
-      correlations.push({ group, n: pts.length, rho: t.rho, pValue: pts.length < MIN_P_SAMPLES ? null : t.pValue });
+      if (t.correlation) correlations.push({ group, n: pts.length, rho: t.correlation.rho, pValue: pts.length < MIN_P_SAMPLES ? null : t.correlation.pValue });
       if (lineCol) data.push({
         type: 'scatter', mode: 'lines', x: t.x, y: t.y, line: { color: lineCol, width: 2.5 },
         showlegend: false, hoverinfo: 'skip', legendgroup: legend ?? undefined

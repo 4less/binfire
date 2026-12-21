@@ -1,5 +1,5 @@
 /** Static metadata for report blocks: labels, icons, and per-plot-type capabilities. */
-import type { PlotType } from '$lib/types.js';
+import type { BetaView, PlotType } from '$lib/types.js';
 
 export interface PlotTypeMeta {
   type: PlotType;
@@ -148,6 +148,41 @@ export const BETA_VIEW_LABELS: Record<string, string> = {
   dbrda: 'Constrained ordination (dbRDA)',
   envfit: 'Variables on the PCoA (envfit)'
 };
+
+/** One entry of the "add block" menu: a plot type, for beta diversity one of its views. */
+export interface AddItem { type: PlotType; label: string; icon: string; betaView?: BetaView }
+/** The "add block" menu, by the analysis a block shows. */
+export const ADD_GROUPS: { title: string; icon: string; items: AddItem[] }[] = [
+  { title: 'Samples and composition', icon: 'bar_chart', items: (['sequencing-depth', 'observed-taxa', 'taxonomic-barplot'] as PlotType[]).map(t => ({ type: t, label: PLOT_META[t].label, icon: PLOT_META[t].icon })) },
+  { title: 'Alpha diversity', icon: 'query_stats', items: [{ type: 'alpha-diversity', label: 'Alpha diversity plot', icon: 'query_stats' }] },
+  {
+    title: 'Beta diversity', icon: 'scatter_plot', items: [
+      { type: 'beta-diversity', betaView: 'ordination', label: 'PCoA plot (2D)', icon: 'scatter_plot' },
+      { type: 'beta-diversity', betaView: 'ordination3d', label: 'PCoA plot (3D)', icon: 'view_in_ar' },
+      { type: 'beta-diversity', betaView: 'drivers', label: 'PERMANOVA table', icon: 'table_chart' },
+      { type: 'beta-diversity', betaView: 'envfit', label: 'Variables on the PCoA (envfit)', icon: 'north_east' },
+      { type: 'beta-diversity', betaView: 'dbrda', label: 'Constrained ordination (dbRDA)', icon: 'filter_center_focus' },
+      { type: 'beta-diversity', betaView: 'simper', label: 'Taxa contributions (SIMPER)', icon: 'compare_arrows' },
+      { type: 'variable-screen', label: 'Variable screen', icon: 'checklist' },
+      { type: 'beta-diversity', betaView: 'scree', label: 'Scree plot', icon: 'show_chart' },
+      { type: 'beta-diversity', betaView: 'heatmap', label: 'Distance heatmap', icon: 'grid_on' },
+      { type: 'beta-diversity', betaView: 'all', label: 'All views in one block', icon: 'dashboard' }
+    ]
+  },
+  {
+    title: 'Differential abundance', icon: 'science', items: [
+      { type: 'differential-abundance', label: 'Results table', icon: 'science' },
+      { type: 'abundance-plot', label: 'Abundance plot of one taxon', icon: 'candlestick_chart' }
+    ]
+  },
+  { title: 'Metadata associations', icon: 'hub', items: [{ type: 'metadata-associations', label: 'Clustered heatmap and pairs table', icon: 'hub' }] },
+  { title: 'Build your own', icon: 'tune', items: (['custom', 'data-table'] as PlotType[]).map(t => ({ type: t, label: PLOT_META[t].label, icon: PLOT_META[t].icon })) }
+];
+
+/** Name of what a block shows: its plot type, for a single beta diversity view that view. */
+export function blockTypeLabel(plotType: PlotType, betaView?: string | null): string {
+  return plotType === 'beta-diversity' && betaView && betaView !== 'all' ? `${PLOT_META[plotType].label} · ${BETA_VIEW_LABELS[betaView]}` : PLOT_META[plotType].label;
+}
 
 export const ALPHA_METRIC_LABELS: Record<string, string> = {
   shannon: "Shannon H'",

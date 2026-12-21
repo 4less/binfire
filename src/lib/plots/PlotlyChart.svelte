@@ -15,9 +15,16 @@
     config?: Partial<Config>;
     class?: string;
     height?: number;
+    /**
+     * Called with the `customdata` of the points the user marked with the box or lasso tool, and with
+     * none when the marking is removed. Giving it puts the two tools into the toolbar.
+     */
+    onSelect?: (points: unknown[]) => void;
+    /** Where a point says which sample it is: its `customdata` (default) or its hover `text`. */
+    selectBy?: 'customdata' | 'text';
   }
 
-  let { data, layout = {}, config = {}, class: className = '', height = 320 }: Props = $props();
+  let { data, layout = {}, config = {}, class: className = '', height = 320, onSelect, selectBy = 'customdata' }: Props = $props();
 
   // Effective height = intrinsic height × the scale broadcast by an enclosing
   // ResizablePlot (1 when unwrapped). Lets a single bottom handle resize every
@@ -64,10 +71,15 @@
     if (destroyed || !container || !data?.length) return;
     if (!plotInitialized || needsDraw) {
       needsDraw = false;
-      const mergedConfig: Partial<Config> = { ...BASE_CONFIG, ...config, ...modebarConfig(modebarPos) };
+      const mergedConfig: Partial<Config> = { ...BASE_CONFIG, ...(onSelect ? { modeBarButtonsToRemove: ['sendDataToCloud'] as Config['modeBarButtonsToRemove'] } : {}), ...config, ...modebarConfig(modebarPos) };
       if (!plotInitialized) {
         plotInitialized = true;
         await P.newPlot(container, effData, effLayout, mergedConfig);
+        if (onSelect) {
+          const el = container as unknown as { on: (event: string, handler: (e?: { points?: { customdata?: unknown; text?: unknown }[] }) => void) => void };
+          el.on('plotly_selected', e => onSelect?.((e?.points ?? []).map(p => p[selectBy])));
+          el.on('plotly_deselect', () => onSelect?.([]));
+        }
         drawn = true;
         return;
       }
@@ -78,6 +90,13 @@
     if (!destroyed && size && (Math.abs(size.width - container.clientWidth) > 1 || Math.abs(size.height - container.clientHeight) > 1)) {
       await P.Plots.resize(container);
     }
+  }
+
+  /** Remove the marking the user drew with the box or lasso tool. */
+  export function clearSelection(): void {
+    if (!Plotly || !plotInitialized) return;
+    void Plotly.relayout(container, { selections: [] } as Partial<Layout>);
+    void Plotly.restyle(container, { selectedpoints: [null] } as unknown as Data);
   }
 
   const schedule = () => trackRender(enqueueRender(container, paint));

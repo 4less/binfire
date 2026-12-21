@@ -1,5 +1,6 @@
 <script lang="ts">
   import PlotlyChart from '$lib/plots/PlotlyChart.svelte';
+  import SelectionCompare from './SelectionCompare.svelte';
   import type { ColumnCombination, SampleView, TaxonScale } from '$lib/types.js';
   import type { SampleFeatures, TaxonValues } from '$lib/sampleFeatures.js';
   import { addTaxa, combineColumns, combinedFields, usesCombined, dropAbsent, buildFeatureTable, buildCustomTraces, describeCorrelation, taxonOf, GEOM_AES, type CustomPlotSpec } from './customPlot.js';
@@ -39,6 +40,14 @@
     plottedTaxa.filter(t => !taxa.find(v => v.taxon === t)?.values)
   );
 
+  /** Samples marked in the plot with the box or lasso tool; kept only while the page is open. */
+  let marked = $state<string[]>([]);
+  let chart = $state<{ clearSelection: () => void }>();
+  const canMark = $derived(spec.geom === 'point');
+  const present = $derived(new Set(data.sampleNames));
+  const selected = $derived(canMark ? marked.filter(s => present.has(s)) : []);
+  const onSelect = (points: unknown[]) => { marked = [...new Set(points.filter((p): p is string => typeof p === 'string'))]; };
+
   // Intrinsic height; an enclosing ResizablePlot scales it via context.
   const BASE_H = 360;
 </script>
@@ -67,7 +76,12 @@
     {:else if spec.trendLine && result.correlations?.length === 0}
       <p class="text-[11px] text-on-surface-variant mb-1 italic">No trend line: it needs two numeric variables that vary, in at least 3 samples.</p>
     {/if}
-    <PlotlyChart data={result.data} layout={result.layout} height={result.height ?? BASE_H} class="w-full" />
+    <PlotlyChart data={result.data} layout={result.layout} height={result.height ?? BASE_H} class="w-full" onSelect={canMark ? onSelect : undefined} bind:this={chart} />
+    {#if selected.length > 0}
+      <SelectionCompare sampleData={data.sampleData} sampleNames={data.sampleNames} {selected} onClear={() => { marked = []; chart?.clearSelection(); }} />
+    {:else if canMark}
+      <p class="text-[11px] text-on-surface-variant mt-1 no-print">Mark samples with the box or lasso tool in the plot's toolbar to see which metadata variables set them apart.</p>
+    {/if}
     <p class="text-[11px] text-on-surface-variant mt-1 italic">
       {#if spec.geom === 'bar'}Number of {combined ? 'values' : 'samples'} per bar{:else if spec.geom === 'col'}{spec.barStat === 'mean' ? 'Mean' : spec.barStat === 'median' ? 'Median' : 'Sum'} of the samples at each position{:else}One point per sample{/if}{combined ? ` and combined column (${combined.columns.filter(c => !unusable.includes(c)).join(', ')})` : ''}, built from metadata columns, per-sample diversity / QC features and chosen taxa.
       {#if nDropped > 0}{nDropped} sample{nDropped === 1 ? '' : 's'} without {plottedTaxa.join(' or ')} left out.{' '}{/if}

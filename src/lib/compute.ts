@@ -7,7 +7,7 @@
 import type { AlphaDiversityResult, AlphaParams, SampleQCMetrics, TaxonScale, DAOptions, SampleMetadata, PhyloseqData, BetaParams, SavedFilter, RankLevel, DistanceMatrix, PCoAResult, DifferentialAbundance, PermanovaResult, SimperResult, DbrdaResult, EnvfitResult, AssociationsResult } from './types.js';
 import { type BarplotResult, type BarplotOptions } from './computations.js';
 import type { SampleFeatures, TaxonValues } from './sampleFeatures.js';
-import type { ScreenOptions, VariableScreenResult } from './variableScreen.js';
+import type { ScreenOptions, VariableScreenResult } from './types.js';
 import { ResultCache, HEATMAP_MAX_SAMPLES, type CacheEntry } from './resultCache.js';
 
 export interface ViewSpec {

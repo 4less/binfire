@@ -4,8 +4,7 @@
  */
 import type { PhyloseqData, TaxonScale } from './types.js';
 import { computeSampleQC } from './computations.js';
-import { computeAlphaDiversity } from './stats/methods.js';
-import { clr, relative } from './diffAbundance.js';
+import { computeAlphaDiversity, normalize } from './stats/methods.js';
 
 /** Computed diversity / QC features: field key → one value per sample, in the view's sample order. */
 export type SampleFeatures = Record<string, (number | null)[]>;
@@ -38,7 +37,7 @@ export interface TaxonValues {
 export function computeTaxonValues(view: PhyloseqData, taxa: string[], scale: TaxonScale): TaxonValues[] {
   if (taxa.length === 0) return [];
   const n = view.nSamples;
-  const matrix = scale === 'clr' ? clr(view) : scale === 'relative' ? relative(view) : view.otuMatrix;
+  const matrix = scale === 'raw' ? view.otuMatrix : normalize(view, scale);
   return taxa.map(taxon => {
     const i = view.taxaNames.indexOf(taxon);
     if (i < 0) return { taxon, values: null, loaded: null };

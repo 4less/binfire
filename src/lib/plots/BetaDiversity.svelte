@@ -3,7 +3,9 @@
   import type { Data } from 'plotly.js';
   import PlotlyChart from './PlotlyChart.svelte';
   import TableView, { type TableColumn } from '../report/TableView.svelte';
-  import { MISSING_LABEL } from '../metadata.js';
+  import SelectionCompare from '../report/SelectionCompare.svelte';
+  import { MISSING_LABEL, isMissing } from '../metadata.js';
+  import { isNumericColumn } from '../columnTypes.js';
   import { facetChart } from '../report/facets.js';
   import { facetFieldsOf } from '../report/customPlot.js';
   import { HEATMAP_MAX_SAMPLES } from '../resultCache.js';
@@ -225,6 +227,30 @@
     ? [...new Set(distanceMatrix.sampleNames.map((_, i) => groupLabel(phyloseqData.sampleData[i]?.[params.colorBy!])))]
     : []);
 
+  // ─── Samples marked in the ordination with the box or lasso tool ─────────────
+  let marked = $state<string[]>([]);
+  let chartA = $state<{ clearSelection: () => void }>();
+  let chartB = $state<{ clearSelection: () => void }>();
+  /** Only sample names count: a marking can also catch a centroid, whose text is a group. */
+  const selected = $derived(marked.filter(s => phyloseqData.sampleNames.includes(s)));
+  const onSelect = (points: unknown[]) => { marked = [...new Set(points.filter((p): p is string => typeof p === 'string'))]; };
+
+  // ─── Colouring by a numeric variable: one continuous scale, not a colour per value ──
+  const numericColor = $derived(!!params.colorBy && !!phyloseqData && isNumericColumn(phyloseqData.sampleData, params.colorBy));
+  /** Smallest and largest value over all samples, so that panels share one scale. */
+  const colorRange = $derived.by(() => {
+    if (!numericColor) return null;
+    const values = phyloseqData!.sampleData.map(r => r?.[params.colorBy!]).filter((v): v is number => typeof v === 'number');
+    return values.length > 0 ? { min: values.reduce((a, b) => Math.min(a, b)), max: values.reduce((a, b) => Math.max(a, b)) } : null;
+  });
+  const COLOR_SCALE: [number, string][] = [[0, COLORS.tertiaryContainer], [0.5, COLORS.primary], [1, COLORS.onPrimaryContainer]];
+  /** Value of the colour variable per sample (null = none), for samples given by their positions. */
+  const colorValues = (samples: number[]): (number | null)[] => samples.map(s => {
+    const v = phyloseqData!.sampleData[viewIndex(s)]?.[params.colorBy!];
+    return typeof v === 'number' && !isMissing(v) ? v : null;
+  });
+  const compact = (v: number) => String(Number(v.toPrecision(4)));
+
   /** The ordination of some samples, given by their positions in it. */
   function pcoaTracesOf(samples: number[]): Data[] {
     if (samples.length === 0) return [];
@@ -241,6 +267,29 @@
     }
 
     const colorBy = params.colorBy;
+    if (colorBy && phyloseqData && numericColor) {
+      const values = colorValues(samples);
+      const hover = `<b>%{text}</b><br>${axisName(0)}: %{x:.4f}<br>${axisName(1)}: %{y:.4f}`;
+      const pick = <T,>(of: T[], has: boolean) => of.filter((_, i) => (values[i] !== null) === has);
+      const traces: Data[] = [];
+      // Samples without a value go underneath, in grey.
+      if (values.some(v => v === null)) traces.push({
+        type: 'scatter', mode: 'markers', name: `No ${colorBy}`, showlegend: false, x: pick(x, false), y: pick(y, false), text: pick(names, false),
+        marker: { color: COLORS.onSurfaceVariant, size: 9, opacity: 0.45, line: { color: COLORS.surfaceContainerHigh, width: 1 } },
+        hovertemplate: `${hover}<br>${colorBy}: no value<extra></extra>`
+      } as Data);
+      traces.push({
+        type: 'scatter', mode: 'markers', name: colorBy, showlegend: false, x: pick(x, true), y: pick(y, true), text: pick(names, true),
+        customdata: pick(values, true).map(v => compact(v!)),
+        marker: {
+          color: pick(values, true) as number[], colorscale: COLOR_SCALE, cmin: colorRange?.min, cmax: colorRange?.max, showscale: true,
+          colorbar: { title: { text: colorBy }, thickness: 12, outlinewidth: 0 },
+          size: 11, opacity: 0.9, line: { color: COLORS.surfaceContainerHigh, width: 1 }
+        },
+        hovertemplate: `${hover}<br>${colorBy}: %{customdata}<extra></extra>`
+      } as Data);
+      return traces;
+    }
     if (colorBy && phyloseqData) {
       const groups = new Map<string, { x: number[]; y: number[]; names: string[] }>();
       for (let i = 0; i < n; i++) {
@@ -432,6 +481,26 @@
     const names = Array.from({ length: n }, (_, i) => distanceMatrix.sampleNames[viewIndex(i)]);
 
     const colorBy = params.colorBy;
+    if (colorBy && phyloseqData && numericColor) {
+      const all = Array.from({ length: n }, (_, i) => i);
+      const values = colorValues(all);
+      const axis = (a: number, has: boolean) => all.filter(i => (values[i] !== null) === has).map(i => pcoaResult.coordinates[i * k + a]);
+      const traces: Data[] = [];
+      if (values.some(v => v === null)) traces.push({
+        type: 'scatter3d', mode: 'markers', name: `No ${colorBy}`, showlegend: false, x: axis(0, false), y: axis(1, false), z: axis(2, false), text: names.filter((_, i) => values[i] === null),
+        marker: { color: COLORS.onSurfaceVariant, size: 5, opacity: 0.45 }, hovertemplate: `<b>%{text}</b><br>${colorBy}: no value<extra></extra>`
+      } as Data);
+      traces.push({
+        type: 'scatter3d', mode: 'markers', name: colorBy, showlegend: false, x: axis(0, true), y: axis(1, true), z: axis(2, true), text: names.filter((_, i) => values[i] !== null),
+        customdata: values.filter(v => v !== null).map(v => compact(v!)),
+        marker: {
+          color: values.filter((v): v is number => v !== null), colorscale: COLOR_SCALE, cmin: colorRange?.min, cmax: colorRange?.max, showscale: true,
+          colorbar: { title: { text: colorBy }, thickness: 12, outlinewidth: 0 }, size: 6, opacity: 0.9
+        },
+        hovertemplate: `<b>%{text}</b><br>${colorBy}: %{customdata}<extra></extra>`
+      } as Data);
+      return traces;
+    }
     if (colorBy && phyloseqData) {
       const groups = new Map<string, { x: number[]; y: number[]; z: number[]; names: string[] }>();
       for (let i = 0; i < n; i++) {
@@ -655,11 +724,17 @@
         Principal coordinates analysis (PCoA) of {distanceName} distances{params.distanceMetric === 'aitchison' ? ', which gives the same result as a PCA of the CLR-transformed abundances' : ' (not a PCA)'}.
         Samples clustering together are more similar in community composition.
         {params.colorBy ? `Points colored by ${params.colorBy}.` : 'Upload sample metadata to color by groups.'}
-        {#if ellipses && params.colorBy}Ellipses mark the 95% region of each group (groups of fewer than 3 samples get none); the frame stays fitted to the points.{/if}
+        {#if numericColor}{params.colorBy} is numeric, so the colour runs from its smallest to its largest value; samples without a value are grey{ellipses ? '. Ellipses need groups and are not drawn' : ''}.{/if}
+        {#if ellipses && params.colorBy && !numericColor}Ellipses mark the 95% region of each group (groups of fewer than 3 samples get none); the frame stays fitted to the points.{/if}
         {#if shownFits.length > 0}Fitted variables (envfit): arrows point where a numeric variable increases, longer for a better fit (length √r²); diamonds mark group centroids.{/if}
       </p>
       {@render adjustedNote()}
-      <PlotlyChart data={pcoaChart.data} layout={pcoaChart.layout} height={pcoaChart.height ?? 340} class="w-full" />
+      <PlotlyChart data={pcoaChart.data} layout={pcoaChart.layout} height={pcoaChart.height ?? 340} class="w-full" onSelect={onSelect} selectBy="text" bind:this={chartA} />
+      {#if selected.length > 0}
+        <SelectionCompare sampleData={phyloseqData.sampleData} sampleNames={phyloseqData.sampleNames} {selected} onClear={() => { marked = []; chartA?.clearSelection(); }} />
+      {:else}
+        <p class="text-[11px] text-on-surface-variant mt-1 no-print">Mark samples with the box or lasso tool in the plot's toolbar to see which metadata variables set them apart.</p>
+      {/if}
       {#if pcoaChart.note || pcoaChart.height}
         <p class="text-[11px] text-on-surface-variant mt-1 italic">{pcoaChart.note ?? 'One PCoA of all samples; each panel shows its own part of it.'}</p>
       {/if}
@@ -687,7 +762,12 @@
           {#if dbrda.covariates.length > 0}The effect of {dbrda.covariates.join(', ')}, {pct(dbrda.conditioned)} of the variation, was removed first.{/if}
           {#if dbrda.n < distanceMatrix.n}{distanceMatrix.n - dbrda.n} of {distanceMatrix.n} samples are left out because a value is missing.{/if}
         </p>
-        <PlotlyChart data={pcoaChart.data} layout={pcoaChart.layout} height={pcoaChart.height ?? 380} class="w-full" />
+        <PlotlyChart data={pcoaChart.data} layout={pcoaChart.layout} height={pcoaChart.height ?? 380} class="w-full" onSelect={onSelect} selectBy="text" bind:this={chartB} />
+      {#if selected.length > 0}
+        <SelectionCompare sampleData={phyloseqData.sampleData} sampleNames={phyloseqData.sampleNames} {selected} onClear={() => { marked = []; chartB?.clearSelection(); }} />
+      {:else}
+        <p class="text-[11px] text-on-surface-variant mt-1 no-print">Mark samples with the box or lasso tool in the plot's toolbar to see which metadata variables set them apart.</p>
+      {/if}
         {#if pcoaChart.note || pcoaChart.height}
           <p class="text-[11px] text-on-surface-variant mt-1 italic">{pcoaChart.note ?? 'One dbRDA of all samples; each panel shows its own part of it. Arrows and centroids are shown only without panels.'}</p>
         {/if}

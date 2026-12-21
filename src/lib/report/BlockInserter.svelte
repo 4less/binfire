@@ -1,13 +1,13 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { PlotType } from '$lib/types.js';
-  import { PLOT_TYPES } from './blockMeta.js';
+  import type { BetaView, PlotType } from '$lib/types.js';
+  import { ADD_GROUPS } from './blockMeta.js';
 
   interface Props {
     /** Insert position in the block array. */
     index: number;
     onAddText: (index: number, style: 'heading' | 'body') => void;
-    onAddPlot: (plotType: PlotType, index: number) => void;
+    onAddPlot: (plotType: PlotType, index: number, betaView?: BetaView) => void;
     /** Always show the divider line (e.g. empty report) rather than reveal on hover. */
     alwaysVisible?: boolean;
   }
@@ -16,9 +16,12 @@
 
   let showMenu = $state(false);
   let menuEl = $state<HTMLDivElement>();
+  /** The group whose blocks are listed; one at a time keeps the menu short. */
+  let openGroup = $state<string | null>(null);
 
   function close() {
     showMenu = false;
+    openGroup = null;
   }
 
   onMount(() => {
@@ -46,7 +49,7 @@
     {#if showMenu}
       <div class="add-menu absolute left-1/2 -translate-x-1/2 mt-1 z-50
                   bg-surface-container border border-outline rounded-lg shadow-xl
-                  min-w-56 overflow-hidden py-1">
+                  min-w-64 max-h-[70vh] overflow-y-auto py-1">
         <div class="px-3 pt-1.5 pb-1 text-[9px] uppercase tracking-widest text-on-surface-variant/50">Text</div>
         <button class="menu-item" onclick={() => { onAddText(index, 'heading'); close(); }}>
           <span class="material-symbols-outlined" style="font-size:18px">title</span>Heading
@@ -55,11 +58,25 @@
           <span class="material-symbols-outlined" style="font-size:18px">notes</span>Text block
         </button>
 
-        <div class="px-3 pt-2 pb-1 text-[9px] uppercase tracking-widest text-on-surface-variant/50">Plot</div>
-        {#each PLOT_TYPES as p}
-          <button class="menu-item" onclick={() => { onAddPlot(p.type, index); close(); }}>
-            <span class="material-symbols-outlined" style="font-size:18px">{p.icon}</span>{p.label}
-          </button>
+        <div class="px-3 pt-2 pb-1 text-[9px] uppercase tracking-widest text-on-surface-variant/50">Plots and tables</div>
+        {#each ADD_GROUPS as g}
+          {#if g.items.length === 1}
+            <button class="menu-item" data-add={g.items[0].type} onclick={() => { onAddPlot(g.items[0].type, index, g.items[0].betaView); close(); }}>
+              <span class="material-symbols-outlined" style="font-size:18px">{g.icon}</span>{g.title}
+            </button>
+          {:else}
+            <button class="menu-item" aria-expanded={openGroup === g.title} data-add-group={g.title} onclick={() => (openGroup = openGroup === g.title ? null : g.title)}>
+              <span class="material-symbols-outlined" style="font-size:18px">{g.icon}</span>{g.title}
+              <span class="material-symbols-outlined ml-auto" style="font-size:18px">{openGroup === g.title ? 'expand_less' : 'expand_more'}</span>
+            </button>
+            {#if openGroup === g.title}
+              {#each g.items as p}
+                <button class="menu-item sub" data-add={p.betaView ?? p.type} onclick={() => { onAddPlot(p.type, index, p.betaView); close(); }}>
+                  <span class="material-symbols-outlined" style="font-size:16px">{p.icon}</span>{p.label}
+                </button>
+              {/each}
+            {/if}
+          {/if}
         {/each}
       </div>
     {/if}
@@ -104,6 +121,7 @@
     color: var(--md-sys-color-on-surface);
     transition: background-color 0.12s;
   }
+  :global(.menu-item.sub) { padding: 0.35rem 1rem 0.35rem 2.25rem; font-size: 0.78rem; background-color: var(--md-sys-color-surface-container-low); }
   :global(.menu-item:hover) { background-color: var(--md-sys-color-surface-container-high); }
   :global(.menu-item .material-symbols-outlined) { color: var(--md-sys-color-on-surface-variant); }
 </style>

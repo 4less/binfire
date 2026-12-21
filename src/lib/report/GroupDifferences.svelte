@@ -2,6 +2,7 @@
   /** Collapsible check of which metadata variables differ between the compared groups. */
   import type { SampleMetadata } from '$lib/types.js';
   import { computeGroupDifferences, type GroupDifference } from '$lib/groupDifferences.js';
+  import { mainStats, loadMainStats } from '$lib/stats/main.svelte.js';
   import TableView, { type TableColumn } from './TableView.svelte';
 
   interface Props {
@@ -16,7 +17,8 @@
 
   // Computed only while open.
   let open = $state(false);
-  const result = $derived(open ? computeGroupDifferences(sampleData, groupBy) : null);
+  $effect(() => { if (open) loadMainStats(); });
+  const result = $derived(open && mainStats.ready ? computeGroupDifferences(sampleData, groupBy) : null);
 
   const columns = $derived<TableColumn<GroupDifference>[]>([
     { key: 'variable', label: 'Variable', type: 'text', value: r => r.variable, note: r => (covariates.includes(r.variable) ? 'adjusted for' : '') },

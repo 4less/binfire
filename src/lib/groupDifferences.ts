@@ -2,13 +2,14 @@
  * How strongly is each other metadata variable tied to the one being tested?
  * Variables that differ between the compared groups can confound a result, and
  * variables that overlap with them completely cannot be adjusted for.
+ *
+ * The tests run in the statistics library (rust/binfire-stats); this file chooses the
+ * samples and words the result.
  */
 import type { SampleMetadata } from './types.js';
 import { isMissing } from './metadata.js';
 import { isNumericColumn } from './columnTypes.js';
-import { buildDesign } from './design.js';
-import { mulberry32 } from './permanova.js';
-import { chiSquareSurvival, kruskalWallis, mannWhitneyU, spearman } from './stats.js';
+import { withStats } from './stats/wasm.js';
 
 export interface GroupDifference {
   variable: string;
@@ -31,11 +32,10 @@ export interface GroupDifferences {
 
 type Value = string | number;
 
-/** Expected counts below this make the chi-square approximation unreliable. */
-const MIN_EXPECTED = 5;
-const PERMUTATIONS = 1999;
 /** Above this many groups a per-group summary is unreadable. */
 const MAX_SUMMARY_GROUPS = 6;
+const TESTS = ['Chi-square', 'Fisher exact', 'Chi-square (permutation)', 'Wilcoxon', 'Kruskal-Wallis', 'Spearman'];
+const SEED = 20240611;
 
 const compact = (v: number) => String(Number(v.toPrecision(3)));
 
@@ -56,64 +56,9 @@ function encode(values: Value[]): { codes: Int32Array; levels: string[] } {
   return { codes, levels: [...index.keys()] };
 }
 
-/** Two-sided Fisher exact test of a 2×2 table: all tables at most as likely as the observed one. */
-function fisherExact(a: number, b: number, c: number, d: number): number {
-  const n = a + b + c + d;
-  const logFactorial = new Float64Array(n + 1);
-  for (let i = 2; i <= n; i++) logFactorial[i] = logFactorial[i - 1] + Math.log(i);
-  const row = a + b, col = a + c;
-  const choose = (m: number, k: number) => logFactorial[m] - logFactorial[k] - logFactorial[m - k];
-  const prob = (x: number) => Math.exp(choose(row, x) + choose(n - row, col - x) - choose(n, col));
-  const observed = prob(a) * (1 + 1e-7);
-  let p = 0;
-  for (let x = Math.max(0, col - (n - row)); x <= Math.min(row, col); x++) {
-    const px = prob(x);
-    if (px <= observed) p += px;
-  }
-  return Math.min(1, p);
-}
-
-/** Categorical against categorical. */
-function compareCategories(x: Value[], y: Value[]): { test: string; pValue: number; strength: number } {
-  const n = x.length;
-  const { codes: a, levels: la } = encode(x);
-  const { codes: b, levels: lb } = encode(y);
-  const R = la.length, C = lb.length;
-  const rows = new Float64Array(R), cols = new Float64Array(C), table = new Float64Array(R * C);
-  for (let i = 0; i < n; i++) { rows[a[i]]++; cols[b[i]]++; table[a[i] * C + b[i]]++; }
-  const statisticOf = (t: Float64Array) => {
-    let s = 0;
-    for (let r = 0; r < R; r++) for (let c = 0; c < C; c++) s += t[r * C + c] ** 2 / (rows[r] * cols[c]);
-    return n * (s - 1);
-  };
-  const chi2 = Math.max(0, statisticOf(table));
-
-  // Cramér's V, corrected for the number of levels: many small levels otherwise look strong by chance.
-  const phi2 = Math.max(0, chi2 / n - ((R - 1) * (C - 1)) / (n - 1));
-  const size = Math.min(R - (R - 1) ** 2 / (n - 1), C - (C - 1) ** 2 / (n - 1)) - 1;
-  const strength = size > 0 ? Math.min(1, Math.sqrt(phi2 / size)) : 0;
-
-  const smallestExpected = (Math.min(...rows) * Math.min(...cols)) / n;
-  if (smallestExpected >= MIN_EXPECTED) {
-    return { test: 'Chi-square', pValue: chiSquareSurvival(chi2, (R - 1) * (C - 1)), strength };
-  }
-  if (R === 2 && C === 2) {
-    return { test: 'Fisher exact', pValue: fisherExact(table[0], table[1], table[2], table[3]), strength };
-  }
-  const rand = mulberry32(20240611);
-  const shuffled = Int32Array.from(b);
-  let exceed = 0;
-  for (let k = 0; k < PERMUTATIONS; k++) {
-    for (let i = n - 1; i > 0; i--) {
-      const j = Math.floor(rand() * (i + 1));
-      const tmp = shuffled[i]; shuffled[i] = shuffled[j]; shuffled[j] = tmp;
-    }
-    table.fill(0);
-    for (let i = 0; i < n; i++) table[a[i] * C + shuffled[i]]++;
-    if (statisticOf(table) >= chi2 - 1e-9 * Math.max(1, chi2)) exceed++;
-  }
-  return { test: 'Chi-square (permutation)', pValue: (exceed + 1) / (PERMUTATIONS + 1), strength };
-}
+/** A variable as the library takes it: its numbers, or a code per group. */
+const numbers = (values: Value[], numeric: boolean): Float64Array =>
+  numeric ? Float64Array.from(values as number[]) : Float64Array.from(encode(values).codes);
 
 /** Numeric values split by a categorical variable. */
 function splitBy(numbers: Value[], categories: Value[]): { levels: string[]; groups: number[][] } {
@@ -121,37 +66,6 @@ function splitBy(numbers: Value[], categories: Value[]): { levels: string[]; gro
   const groups: number[][] = levels.map(() => []);
   numbers.forEach((v, i) => groups[codes[i]].push(v as number));
   return { levels, groups };
-}
-
-function compareNumbers(groups: number[][], n: number): { test: string; pValue: number; strength: number } {
-  const k = groups.length;
-  const kw = kruskalWallis(groups);
-  // Share of rank variance between groups, corrected for their number, on the scale of a correlation.
-  const strength = n > k ? Math.sqrt(Math.min(1, Math.max(0, (kw.statistic - k + 1) / (n - k)))) : 0;
-  return k === 2
-    ? { test: 'Wilcoxon', pValue: mannWhitneyU(groups[0], groups[1]).pValue, strength }
-    : { test: 'Kruskal-Wallis', pValue: kw.pValue, strength };
-}
-
-/**
- * Whether two categorical variables can be told apart in one model. Linking
- * every group to the levels it occurs with must join all groups; otherwise some
- * groups never share a level and their difference is also a difference in level.
- */
-function categoriesSeparable(x: Value[], y: Value[]): boolean {
-  const a = encode(x), b = encode(y);
-  const R = a.levels.length;
-  const parent = Array.from({ length: R + b.levels.length }, (_, i) => i);
-  const find = (i: number): number => {
-    while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; }
-    return i;
-  };
-  let parts = parent.length;
-  for (let i = 0; i < x.length; i++) {
-    const r = find(a.codes[i]), c = find(R + b.codes[i]);
-    if (r !== c) { parent[r] = c; parts--; }
-  }
-  return parts === 1 && x.length - (parent.length - 1) >= 3;
 }
 
 /** Share per group of the level whose share differs most between the groups. */
@@ -171,7 +85,28 @@ function describeShares(groupValues: Value[], values: Value[]): string {
 const describeMedians = (levels: string[], groups: number[][]) =>
   levels.length > MAX_SUMMARY_GROUPS ? '' : `median: ${levels.map((l, i) => `${l} ${compact(median(groups[i]))}`).join(' · ')}`;
 
-/** Compare every other metadata variable with `groupBy`, strongest relation first. */
+export interface SelectionDifference extends GroupDifference { qValue: number }
+
+/** Name of the made-up variable that says whether a sample is in a selection. */
+const SELECTION = 'Selection';
+
+/**
+ * Which metadata variables set some samples apart from the others? Every variable is compared
+ * between the selected samples and the rest; q-values are corrected over the variables.
+ * Needs the statistics library to be loaded (`mainStats.ready`).
+ */
+export function compareSelection(sampleData: SampleMetadata[], selected: boolean[]): { rows: SelectionDifference[]; skipped: GroupDifferences['skipped'] } {
+  // The made-up column goes last, so that the columns keep the place the tests number them by.
+  const records = sampleData.map((r, i) => ({ ...r, [SELECTION]: selected[i] ? 'marked' : 'others' }));
+  const { rows, skipped } = computeGroupDifferences(records, SELECTION);
+  const q = rows.length > 0 ? withStats(call => call.run('fdr', call.put(rows.map(r => r.pValue)), rows.length)) : new Float64Array(0);
+  return { rows: rows.map((r, i) => ({ ...r, qValue: q[i] })), skipped };
+}
+
+/**
+ * Compare every other metadata variable with `groupBy`, strongest relation first.
+ * Needs the statistics library to be loaded (`mainStats.ready`).
+ */
 export function computeGroupDifferences(sampleData: SampleMetadata[], groupBy: string): GroupDifferences {
   const numericGroup = isNumericColumn(sampleData, groupBy);
   let records = sampleData.filter(r => !isMissing(r[groupBy]));
@@ -185,10 +120,10 @@ export function computeGroupDifferences(sampleData: SampleMetadata[], groupBy: s
   const rows: GroupDifference[] = [];
   const skipped: GroupDifferences['skipped'] = [];
   const variables = Object.keys(sampleData[0] ?? {}).filter(k => k !== 'sample_id' && k !== groupBy);
-  for (const variable of variables) {
+  for (const [index, variable] of variables.entries()) {
     const pairs = records.filter(r => !isMissing(r[variable]));
-    const g = pairs.map(r => r[groupBy]);
-    const v = pairs.map(r => r[variable]);
+    const g = pairs.map(r => r[groupBy]) as Value[];
+    const v = pairs.map(r => r[variable]) as Value[];
     const n = pairs.length;
     const numeric = isNumericColumn(sampleData, variable);
     const distinct = new Set(v.map(String)).size;
@@ -198,28 +133,20 @@ export function computeGroupDifferences(sampleData: SampleMetadata[], groupBy: s
     if (distinct < 2) { skip('only one distinct value'); continue; }
     if (!numeric && distinct === n) { skip('every sample has a unique value'); continue; }
     if (new Set(g.map(String)).size < 2) { skip(`its samples all have the same ${groupBy}`); continue; }
+    if (numeric && numericGroup && n < 10) { skip('fewer than 10 samples with both values'); continue; }
 
-    if (numeric && numericGroup) {
-      if (n < 10) { skip('fewer than 10 samples with both values'); continue; }
-      const x = g as number[], y = v as number[];
-      const { rho, pValue } = spearman(x, y);
-      const separable = !('problem' in buildDesign([Float64Array.from(x)], [Float64Array.from(y)], n));
-      rows.push({
-        variable, test: 'Spearman', n, strength: Math.abs(rho), pValue, separable,
-        summary: `${rho >= 0 ? 'rises' : 'falls'} as ${groupBy} rises`
-      });
-    } else if (numeric || numericGroup) {
+    // The variable first: "can adjust" asks whether groupBy can still be tested in a model that holds it.
+    const out = withStats(call => call.run('association_pair', call.put(numbers(v, numeric)), numeric ? 0 : 1, call.put(numbers(g, numericGroup)), numericGroup ? 0 : 1, n, SEED + index));
+    if (out[0] !== 0) { skip(out[0] === 1 ? 'fewer than 5 samples with both values' : 'cannot be tested in these samples'); continue; }
+    const [, , strength, pValue, test, statistic, separable] = out;
+
+    let summary: string;
+    if (numeric && numericGroup) summary = `${statistic >= 0 ? 'rises' : 'falls'} as ${groupBy} rises`;
+    else if (numeric || numericGroup) {
       const { levels, groups } = numeric ? splitBy(v, g) : splitBy(g, v);
-      rows.push({
-        variable, n, ...compareNumbers(groups, n),
-        // Constant within every group: the number is only another name for the group.
-        separable: groups.some(xs => xs.some(x => x !== xs[0])) && n - levels.length - 1 >= 3,
-        summary: (numeric ? '' : `${groupBy} `) + describeMedians(levels, groups)
-      });
-      if (levels.length > MAX_SUMMARY_GROUPS) rows[rows.length - 1].summary = '';
-    } else {
-      rows.push({ variable, n, ...compareCategories(g, v), separable: categoriesSeparable(g, v), summary: describeShares(g, v) });
-    }
+      summary = levels.length > MAX_SUMMARY_GROUPS ? '' : (numeric ? '' : `${groupBy} `) + describeMedians(levels, groups);
+    } else summary = describeShares(g, v);
+    rows.push({ variable, test: TESTS[test], n, strength, pValue, summary, separable: separable === 1 });
   }
   rows.sort((a, b) => b.strength - a.strength || a.pValue - b.pValue);
   return { rows, skipped };

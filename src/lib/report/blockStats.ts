@@ -5,7 +5,7 @@
 import type { BlockInput } from '$lib/store.svelte.js';
 import type { StatRequest } from '$lib/compute.js';
 import { distanceNormalizations, validNormalization } from '$lib/computations.js';
-import type { ScreenOptions } from '$lib/variableScreen.js';
+import type { ScreenOptions } from '$lib/types.js';
 import { blockMethods } from './daMethods.js';
 
 /** Options of the variable screen a block shows. */

@@ -1,6 +1,6 @@
 <script lang="ts">
   /** Overview of which metadata variables relate to community composition. */
-  import type { ScreenRow, VariableScreenResult } from '$lib/variableScreen.js';
+  import type { ScreenRow, VariableScreenResult } from '$lib/types.js';
   import type { DAMethod } from '$lib/types.js';
   import { DA_METHODS } from './daMethods.js';
   import TableView, { type TableColumn } from './TableView.svelte';

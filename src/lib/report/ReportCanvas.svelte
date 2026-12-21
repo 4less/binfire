@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import type { AppStore } from '$lib/store.svelte.js';
-  import type { PlotType, ReportBlock } from '$lib/types.js';
+  import type { BetaView, PlotType, ReportBlock } from '$lib/types.js';
   import BlockInserter from './BlockInserter.svelte';
   import TextBlockView from './TextBlockView.svelte';
   import PlotBlockView from './PlotBlockView.svelte';
@@ -34,8 +34,8 @@
   function addText(index: number, style: 'heading' | 'body') {
     store.addTextBlock(index, style);
   }
-  function addPlot(plotType: PlotType, index: number) {
-    store.addPlotBlock(plotType, index);
+  function addPlot(plotType: PlotType, index: number, betaView?: BetaView) {
+    store.addPlotBlock(plotType, index, betaView ? { betaView } : {});
   }
 </script>
 

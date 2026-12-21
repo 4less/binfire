@@ -3,12 +3,12 @@
   import type { AppStore, BlockInput } from '$lib/store.svelte.js';
   import { deriveSampleView, alphaNormalizations, distanceNormalizations, validNormalization, type BarplotOptions, type BarplotResult } from '$lib/computations.js';
   import { compute, STOPPED, type DbrdaOrdination, type OrdinationResult, type StatRequest, type ViewSpec } from '$lib/compute.js';
-  import type { ScreenOptions, VariableScreenResult } from '$lib/variableScreen.js';
+  import type { ScreenOptions, VariableScreenResult } from '$lib/types.js';
   import { blockMethods } from './daMethods.js';
   import VariableScreen from './VariableScreen.svelte';
   import type { SampleFeatures, TaxonValues } from '$lib/sampleFeatures.js';
   import { trackRender } from '$lib/plots/chartTheme.js';
-  import { PLOT_META, BETA_VIEW_LABELS } from './blockMeta.js';
+  import { PLOT_META, BETA_VIEW_LABELS, blockTypeLabel } from './blockMeta.js';
   import { ANALYSIS_KIND, describeAlpha, describeSettings } from '$lib/analyses.js';
   import { analysisView } from './analysisView.svelte.js';
 
@@ -37,6 +37,8 @@
   let { block, store, showParams }: Props = $props();
 
   const meta = $derived(PLOT_META[block.plotType]);
+  /** What the block shows, e.g. "Beta Diversity · PCoA (2D)". */
+  const typeLabel = $derived(blockTypeLabel(block.plotType, block.params.betaView));
 
   /** Persist a new height scale after the user drags a plot's bottom edge. */
   const onScale = (s: number) => store.updatePlotParams(block.id, { plotScale: s });
@@ -393,7 +395,18 @@
   <div class="flex items-start justify-between mb-1">
     <div class="flex items-center gap-2">
       <span class="material-symbols-outlined text-tertiary text-base" style="font-variation-settings:'FILL' 1">{meta.icon}</span>
-      <h3 class="text-base font-headline font-bold text-on-surface">{meta.label}</h3>
+      <h3 class="text-base font-headline font-bold text-on-surface flex items-baseline gap-1.5 flex-wrap">
+        <!-- Click to type a title of your own; the plot type stays behind it in brackets. -->
+        <span class="block-title" contenteditable="plaintext-only" role="textbox" tabindex="0" aria-label="Title of this block" spellcheck="false"
+          data-placeholder={typeLabel} data-testid="block-title" title="Click to give this block a title"
+          onkeydown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); (e.currentTarget as HTMLElement).blur(); } }}
+          onblur={(e) => {
+            const text = (e.currentTarget.textContent ?? '').replace(/\s+/g, ' ').trim();
+            e.currentTarget.textContent = text;
+            if (text !== (block.title ?? '')) store.updateBlock(block.id, { title: text || undefined });
+          }}>{block.title ?? ''}</span>
+        {#if block.title}<span class="font-normal text-on-surface-variant">({typeLabel})</span>{/if}
+      </h3>
     </div>
     <div class="flex items-center gap-3">
       {#if store.blockIsDirty(block)}
@@ -577,4 +590,9 @@
     background: color-mix(in srgb, var(--md-sys-color-surface-container) 70%, transparent);
     backdrop-filter: blur(1px);
   }
+  .block-title { outline: none; border-radius: 0.25rem; padding: 0 0.15rem; margin: 0 -0.15rem; min-width: 2rem; cursor: text; }
+  .block-title:empty::before { content: attr(data-placeholder); }
+  .block-title:hover { background: color-mix(in srgb, var(--md-sys-color-primary) 8%, transparent); }
+  .block-title:focus { background: var(--md-sys-color-surface-container-lowest); box-shadow: 0 0 0 1px var(--md-sys-color-primary); }
+  .block-title:focus:empty::before { opacity: 0.4; }
 </style>

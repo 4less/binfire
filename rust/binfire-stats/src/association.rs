@@ -2,9 +2,8 @@
 //! Variables tied to the one being tested can confound a result, and variables that overlap with it
 //! completely cannot be adjusted for.
 
-use crate::design::{model_matrix, PartialDesign, Term};
+use crate::design::Term;
 use crate::error::{Result, StatError};
-use crate::linalg::Matrix;
 use crate::permute::{self, Permuter, Scheme};
 use crate::{cor, dist, htest, missing};
 
@@ -55,10 +54,79 @@ fn dense(codes: &[u32]) -> (Vec<usize>, usize) {
 }
 
 /// Whether `b` can be tested in a model that already holds `a` (with at least three residual degrees of freedom).
-/// Not part of `between`: for variables with hundreds of levels it costs far more than the test.
+///
+/// The answer is that of fitting the model, but it is read from the variables directly, in the time
+/// of one pass over the samples: a model matrix for groupings with hundreds of levels is costly.
 pub fn separable(a: &Term, b: &Term) -> bool {
-    let Ok(base) = model_matrix(std::slice::from_ref(a), true) else { return false };
-    PartialDesign::new(&base.x, &Matrix::from_columns(&b.columns())).is_ok_and(|d| d.df_residual >= 3)
+    let n = a.len();
+    // Rank of the model with only `a`, and of the model with both.
+    let (base, full) = match (a, b) {
+        (Term::Numeric(x), Term::Numeric(y)) => (2, if collinear(x, y) { 2 } else { 3 }),
+        (Term::Factor(g), Term::Numeric(x)) => {
+            let (codes, levels) = dense(g);
+            (levels, levels + varies_within(&codes, levels, x) as usize)
+        }
+        (Term::Numeric(x), Term::Factor(g)) => {
+            let (codes, levels) = dense(g);
+            (2, levels + varies_within(&codes, levels, x) as usize)
+        }
+        (Term::Factor(ga), Term::Factor(gb)) => {
+            let ((ca, la), (cb, lb)) = (dense(ga), dense(gb));
+            (la, la + lb - linked_parts(&ca, la, &cb, lb))
+        }
+    };
+    // Every column of `b` has to add something: a model with redundant columns cannot test it.
+    let columns = match b {
+        Term::Numeric(_) => 1,
+        Term::Factor(g) => dense(g).1 - 1,
+    };
+    full == base + columns && n >= full + 3
+}
+
+/// Whether y is a straight-line function of x, to the tolerance a model fit uses for redundant columns.
+fn collinear(x: &[f64], y: &[f64]) -> bool {
+    let n = x.len() as f64;
+    let (mx, my) = (x.iter().sum::<f64>() / n, y.iter().sum::<f64>() / n);
+    let (mut sxx, mut sxy, mut syy) = (0.0, 0.0, 0.0);
+    for (u, v) in x.iter().zip(y) {
+        sxx += (u - mx) * (u - mx);
+        sxy += (u - mx) * (v - my);
+        syy += (v - my) * (v - my);
+    }
+    sxx == 0.0 || syy - sxy * sxy / sxx <= 1e-14 * syy
+}
+
+/// Whether the numbers differ inside at least one group.
+fn varies_within(codes: &[usize], levels: usize, x: &[f64]) -> bool {
+    let mut first = vec![f64::NAN; levels];
+    codes.iter().zip(x).any(|(c, v)| {
+        if first[*c].is_nan() {
+            first[*c] = *v;
+        }
+        first[*c] != *v
+    })
+}
+
+/// Two groupings as a network (levels of one linked to levels of the other where a sample has both):
+/// the number of unconnected parts. The model with both has that many redundant columns.
+fn linked_parts(ca: &[usize], la: usize, cb: &[usize], lb: usize) -> usize {
+    let mut parent: Vec<usize> = (0..la + lb).collect();
+    fn find(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    let mut parts = la + lb;
+    for (x, y) in ca.iter().zip(cb) {
+        let (r, c) = (find(&mut parent, *x), find(&mut parent, la + *y));
+        if r != c {
+            parent[r] = c;
+            parts -= 1;
+        }
+    }
+    parts
 }
 
 /// Tests two complete variables of the same length against each other.
@@ -162,5 +230,50 @@ mod tests {
         let other = Term::Factor(vec![0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1]);
         assert!(separable(&a, &other));
         assert!(between(&a, &Term::Factor(vec![1; 12]), &Options::default()).is_err());
+    }
+
+    /// The model fit that `separable` stands in for.
+    fn separable_by_model(a: &Term, b: &Term) -> bool {
+        use crate::design::{model_matrix, PartialDesign};
+        use crate::linalg::Matrix;
+        let Ok(base) = model_matrix(std::slice::from_ref(a), true) else { return false };
+        PartialDesign::new(&base.x, &Matrix::from_columns(&b.columns())).is_ok_and(|d| d.df_residual >= 3)
+    }
+
+    #[test]
+    fn separable_agrees_with_fitting_the_model() {
+        let mut rng = crate::rng::Rng::new(41);
+        let mut both = [0usize; 2];
+        for case in 0..600 {
+            let n = 6 + (rng.uniform() * 30.0) as usize;
+            let make = |rng: &mut crate::rng::Rng| -> Term {
+                let levels = 2 + (rng.uniform() * 6.0) as u32;
+                match (rng.uniform() * 4.0) as u32 {
+                    0 => Term::Numeric((0..n).map(|_| (rng.uniform() * 4.0).floor()).collect()),
+                    1 => Term::Numeric((0..n).map(|_| rng.uniform()).collect()),
+                    _ => Term::Factor((0..n).map(|_| (rng.uniform() * levels as f64) as u32).collect()),
+                }
+            };
+            let a = make(&mut rng);
+            // Often derived from `a`, so that overlap is common.
+            let b = match (rng.uniform() * 5.0) as u32 {
+                0 => match &a {
+                    Term::Numeric(x) => Term::Numeric(x.iter().map(|v| 3.0 - 2.0 * v).collect()),
+                    Term::Factor(g) => Term::Factor(g.iter().map(|v| v / 2).collect()),
+                },
+                1 => match &a {
+                    Term::Numeric(x) => Term::Factor(x.iter().map(|v| (v * 2.0) as u32).collect()),
+                    Term::Factor(g) => Term::Numeric(g.iter().map(|v| *v as f64).collect()),
+                },
+                _ => make(&mut rng),
+            };
+            if missing::distinct(&a) < 2 || missing::distinct(&b) < 2 {
+                continue;
+            }
+            let expected = separable_by_model(&a, &b);
+            assert_eq!(separable(&a, &b), expected, "case {case}: {a:?} {b:?}");
+            both[expected as usize] += 1;
+        }
+        assert!(both[0] > 50 && both[1] > 50, "{both:?}");
     }
 }
