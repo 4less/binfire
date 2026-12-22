@@ -8,6 +8,7 @@
   import { enqueueRender } from './renderQueue.js';
   import { themeData, themeLayout, trackRender } from './chartTheme.js';
   import { theme } from '../theme.svelte.js';
+  import { openPlotExport, registerChart, chartsOfBlock, type ExportRequest } from './plotExport.svelte.js';
 
   interface Props {
     data: Data[];
@@ -46,6 +47,30 @@
   const style = $derived(displayCtx?.get().style);
   const light = $derived(theme.current === 'light');
   const fontScale = $derived(theme.print?.chartFont ?? 1);
+  const exportName = $derived(displayCtx?.get().name ?? 'binfire_plot');
+
+  const blockId = $derived(displayCtx?.get().blockId);
+
+  /** This chart for the export window, as it is drawn but without marked samples. */
+  function exportRequest(): ExportRequest {
+    const styled = applyStyleToData(data, style);
+    const laidOut = applyStyleToLayout(applyLegendPos(layout, legendPos), data, style);
+    // The plot's place in its block tells its saved settings from those of the block's other plots.
+    const ctx = displayCtx?.get();
+    const index = Math.max(0, blockId ? chartsOfBlock(blockId).indexOf(exportRequest) : 0);
+    return {
+      last: ctx?.exports?.[index],
+      remember: ctx?.onExport ? settings => ctx.onExport?.(index, settings) : undefined,
+      name: exportName,
+      width: container.clientWidth,
+      height: container.clientHeight,
+      build: (lightColors, scale) => ({ data: themeData(styled, lightColors, scale), layout: themeLayout(laidOut, lightColors, scale) })
+    };
+  }
+  const exportChart = () => openPlotExport(exportRequest, blockId ? chartsOfBlock(blockId) : undefined);
+
+  // The block's own export button finds its charts through this.
+  $effect(() => (blockId && drawn ? registerChart(blockId, exportRequest) : undefined));
   /** Traces with the marked samples highlighted; traces without points per sample stay as they are. */
   const markedData = $derived.by(() => {
     if (!onSelect || selected.length === 0) return data;
@@ -85,6 +110,12 @@
     if (!plotInitialized || needsDraw) {
       needsDraw = false;
       const mergedConfig: Partial<Config> = { ...BASE_CONFIG, ...(onSelect ? { modeBarButtonsToRemove: ['sendDataToCloud'] as Config['modeBarButtonsToRemove'] } : {}), ...config, ...modebarConfig(modebarPos) };
+      // The export window takes the place of Plotly's own download button.
+      mergedConfig.modeBarButtonsToRemove = [...(mergedConfig.modeBarButtonsToRemove ?? []), 'toImage'] as Config['modeBarButtonsToRemove'];
+      mergedConfig.modeBarButtonsToAdd = [...((mergedConfig.modeBarButtonsToAdd ?? []) as unknown[]), {
+        name: 'Export plot', title: 'Export as SVG, PDF, PNG or JPG…',
+        icon: (P as unknown as { Icons: Record<string, unknown> }).Icons['camera-retro'], click: exportChart
+      }] as Config['modeBarButtonsToAdd'];
       if (!plotInitialized) {
         plotInitialized = true;
         await P.newPlot(container, effData, effLayout, mergedConfig);

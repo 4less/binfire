@@ -525,6 +525,15 @@
       <input id="cutoff-{block.id}" type="number" min="0.05" max="1" step="0.05" class="select-field" value={p.cutoff ?? 0.7}
         onchange={(e) => set({ cutoff: Math.min(1, Math.max(0.05, Number(e.currentTarget.value) || 0.7)) })} />
     </div>
+    <div class="field">
+      <div class="name"><label for="notsig-{block.id}">Pairs that are not significant</label><HelpTip about="Pairs that are not significant" text="Pairs with q of 0.05 or more can be drawn in grey, or removed: their cells stay empty and they are left out of the table. The tree and the groups stay as they are, since they use the strength of every pair." /></div>
+      <select id="notsig-{block.id}" class="select-field" value={p.notSignificant ?? 'show'} data-testid="not-significant"
+        onchange={(e) => set({ notSignificant: e.currentTarget.value === 'show' ? undefined : (e.currentTarget.value as 'grey' | 'remove') })}>
+        <option value="show">Show</option>
+        <option value="grey">Grey out</option>
+        <option value="remove">Remove</option>
+      </select>
+    </div>
   {/if}
 
   {#if meta.distance}

@@ -4,20 +4,36 @@
   import PlotlyChart from './PlotlyChart.svelte';
   import TableView, { type TableColumn } from '../report/TableView.svelte';
   import { themedLayout, COLORS } from '../plotTheme.js';
-  import type { AssociationsResult } from '../types.js';
+  import type { AssociationsResult, SampleMetadata } from '../types.js';
+  import { isMissing } from '../metadata.js';
   import { groupsAt } from '../associationGroups.js';
 
   interface Props {
     result: AssociationsResult;
     /** Variables at least this strongly related form a group. */
     cutoff?: number;
+    /** Metadata of the samples in the analysis, to say how many have a value for each variable. */
+    sampleData?: SampleMetadata[];
+    /** What happens to the pairs that are not significant (q ≥ 0.05): drawn in grey, or left out of heatmap and table. */
+    notSignificant?: 'show' | 'grey' | 'remove';
   }
-  let { result, cutoff = 0.7 }: Props = $props();
+  let { result, cutoff = 0.7, sampleData = [], notSignificant = 'show' }: Props = $props();
+
+  const Q_MAX = 0.05;
 
   type Pair = AssociationsResult['pairs'][number];
   const k = $derived(result.variables.length);
   const names = $derived(result.order.map(i => result.variables[i]));
   const short = (s: string) => (s.length > 28 ? s.slice(0, 27) + '…' : s);
+  /** Share of the samples that have a value, per variable, as text such as "20%"; empty without the samples. */
+  const filled = $derived(new Map(result.variables.map(v => {
+    if (sampleData.length === 0) return [v, ''];
+    const share = sampleData.filter(r => !isMissing(r?.[v])).length / sampleData.length * 100;
+    // Never "0%" for a variable that has values, nor "100%" for one with a gap.
+    const text = share > 0 && share < 1 ? '<1' : share > 99 && share < 100 ? '>99' : share.toFixed(0);
+    return [v, `${text}%`];
+  })));
+  const withShare = (v: string) => (filled.get(v) ? `${short(v)} (${filled.get(v)})` : short(v));
   const fmtP = (p: number) => (p < 0.001 ? p.toExponential(1) : p.toFixed(3));
 
   /** Position of each variable in the tree. */
@@ -33,19 +49,25 @@
   /** Groups of variables joined at or above the cut-off, in the order of the tree. */
   const groups = $derived(groupsAt(result, cutoff));
 
+  /** The pairs of the table: without those that are not significant when they are removed. */
+  const shownPairs = $derived(notSignificant === 'remove' ? result.pairs.filter(p => p.qValue < Q_MAX) : result.pairs);
+
   const chart = $derived.by(() => {
-    const z: (number | null)[][] = [], text: string[][] = [];
+    const z: (number | null)[][] = [], grey: (number | null)[][] = [], text: string[][] = [];
     for (let r = 0; r < k; r++) {
-      const row: (number | null)[] = [], labels: string[] = [];
+      const row: (number | null)[] = [], greyRow: (number | null)[] = [], labels: string[] = [];
       for (let c = 0; c < k; c++) {
         const a = result.order[r], b = result.order[c];
         const pair = a === b ? null : pairOf(a, b);
-        row.push(a === b ? 1 : pair ? pair.strength : null);
-        labels.push(a === b ? `<b>${names[r]}</b>` : pair
-          ? `<b>${names[r]}</b> and <b>${names[c]}</b><br>strength ${pair.strength.toFixed(2)}<br>${pair.test}, p = ${fmtP(pair.pValue)}, q = ${fmtP(pair.qValue)}<br>${pair.n} samples`
+        const dim = notSignificant !== 'show' && !!pair && !(pair.qValue < Q_MAX);
+        row.push(a === b ? 1 : pair && !dim ? pair.strength : null);
+        greyRow.push(dim && notSignificant === 'grey' ? 1 : null);
+        labels.push(a === b ? `<b>${names[r]}</b>${filled.get(names[r]) ? `<br>${filled.get(names[r])} of the samples have a value` : ''}` : pair
+          ? `<b>${names[r]}</b> and <b>${names[c]}</b><br>strength ${pair.strength.toFixed(2)}<br>${pair.test}, p = ${fmtP(pair.pValue)}, q = ${fmtP(pair.qValue)}<br>${pair.n} samples${dim ? '<br>not significant' : ''}`
           : `<b>${names[r]}</b> and <b>${names[c]}</b><br>not testable: too few samples with both values`);
       }
       z.push(row);
+      grey.push(greyRow);
       text.push(labels);
     }
     // The tree: every merge is a bracket from its two parts up to its height.
@@ -64,15 +86,20 @@
         colorscale: [[0, COLORS.surfaceContainerLow], [0.5, COLORS.primaryContainer], [1, COLORS.primary]],
         colorbar: { title: { text: 'Strength', side: 'right' }, thickness: 10, len: 0.6, y: 0.4, tickfont: { color: COLORS.onSurfaceVariant, size: 10 } }
       },
+      // Drawn first in the list of its own: the cells that are not significant, all in one grey, with the same hover text.
+      ...(notSignificant === 'grey' ? [{
+        type: 'heatmap', z: grey, x: ticks, y: ticks, text: text as unknown as string[], hoverinfo: 'text', zmin: 0, zmax: 1, xgap: 1, ygap: 1,
+        colorscale: [[0, COLORS.outlineVariant], [1, COLORS.outlineVariant]], showscale: false
+      } as Data] : []),
       { type: 'scatter', mode: 'lines', x: treeX, y: treeY, yaxis: 'y2', line: { color: COLORS.onSurfaceVariant, width: 1.2 }, hoverinfo: 'skip', showlegend: false }
     ];
-    const axis = { tickmode: 'array' as const, tickvals: ticks, ticktext: names.map(short), tickfont: { color: COLORS.onSurfaceVariant, size: k > 40 ? 8 : 10 }, showgrid: false, zeroline: false };
+    const axis = { tickmode: 'array' as const, tickvals: ticks, ticktext: names.map(withShare), tickfont: { color: COLORS.onSurfaceVariant, size: k > 40 ? 8 : 10 }, showgrid: false, zeroline: false };
     const layout = themedLayout({
       xaxis: { ...axis, tickangle: -50, range: [-0.5, k - 0.5] },
       yaxis: { ...axis, domain: [0, 0.82], range: [k - 0.5, -0.5] },
       yaxis2: { domain: [0.84, 1], range: [0, 1.02], showticklabels: false, showgrid: false, zeroline: false },
       showlegend: false,
-      margin: { l: 170, r: 30, t: 10, b: 120 },
+      margin: { l: 205, r: 30, t: 10, b: 145 },
       shapes: [
         // The cut-off across the tree, and a frame around each group.
         { type: 'line', xref: 'paper', x0: 0, x1: 1, yref: 'y2', y0: 1 - cutoff, y1: 1 - cutoff, line: { color: COLORS.tertiary, width: 1, dash: 'dot' } },
@@ -127,8 +154,8 @@
     </div>
 
     <div>
-      <h4 class="text-xs font-bold uppercase tracking-widest text-on-surface-variant mb-1">All pairs</h4>
-      <TableView {columns} rows={result.pairs} rowKey={(r) => `${r.a}-${r.b}`} sort={{ key: 'strength', dir: -1 }} pageSize={15}
+      <h4 class="text-xs font-bold uppercase tracking-widest text-on-surface-variant mb-1">{notSignificant === 'remove' ? `Significant pairs (${shownPairs.length} of ${result.pairs.length})` : 'All pairs'}</h4>
+      <TableView {columns} rows={shownPairs} rowKey={(r) => `${r.a}-${r.b}`} sort={{ key: 'strength', dir: -1 }} pageSize={15}
         searchable searchPlaceholder="Search variables…" noun="pairs" csvName="metadata_associations" maxHeight="28rem"
         emphasize={(r) => r.qValue < 0.05} emptyText="No pair matches the current filters." />
       <p class="text-[10px] text-on-surface-variant mt-2 italic leading-snug">

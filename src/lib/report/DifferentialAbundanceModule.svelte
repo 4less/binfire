@@ -6,6 +6,9 @@
   import GroupDifferences from './GroupDifferences.svelte';
   import { applySampleFilter } from '$lib/computations.js';
   import TableView, { type TableColumn } from './TableView.svelte';
+  import PlotlyChart from '$lib/plots/PlotlyChart.svelte';
+  import { themedLayout, COLORS, CATEGORICAL_PALETTE } from '$lib/plotTheme.js';
+  import type { Data } from 'plotly.js';
 
   interface Props {
     analysis: TaxaAnalysis;
@@ -153,6 +156,10 @@
   const columns = $derived<TableColumn<DARow>[]>([
     { key: 'rank', label: 'Rank', type: 'text', value: r => r.rank },
     { key: 'taxon', label: 'Taxon', type: 'text', value: r => r.taxon, truncate: true },
+    ...(anySets() ? [{
+      key: 'sets', label: 'Taxon sets', type: 'text', value: r => setsOf(r), truncate: true,
+      title: 'Taxon sets the taxon is in. Type a set name under Column filters to see only its taxa.'
+    } satisfies TableColumn<DARow>] : []),
     {
       key: 'prevalence', label: 'Prevalence', type: 'number', filterHint: '>50',
       title: 'Share of tested samples in which the taxon is present (filter in percent)',
@@ -188,6 +195,80 @@
       options: [{ value: 'q<0.05', label: 'q<0.05' }, { value: 'n.s.', label: 'n.s.' }]
     } satisfies TableColumn<DARow>])
   ]);
+
+  // ─── Volcano plot: one point per taxon; marked taxa can be saved as a taxon set ───
+  /** Rank of each row label, as taxon sets name it ('' = taxa as loaded). */
+  const rankOfLabel = $derived(new Map((run?.ranks ?? []).map(rd => [rd.rankLabel, rd.rank ?? ''])));
+  let rankChoice = $state('');
+  const volcanoRank = $derived(run?.ranks.some(rd => rd.rankLabel === rankChoice) ? rankChoice : run?.ranks[run.ranks.length - 1]?.rankLabel ?? '');
+  let methodChoice = $state<number | null>(null);
+  const volcanoMethod = $derived(methodChoice !== null && methodChoice < (run?.methods.length ?? 0) ? methodChoice : effectIndex);
+  /** Taxon sets of the rank shown, which can colour the points. */
+  const rankSets = $derived(store.taxonSets.filter(s => s.rank === (rankOfLabel.get(volcanoRank) ?? '')));
+  let highlightChoice = $state('');
+  const highlight = $derived(rankSets.find(s => s.id === highlightChoice) ?? null);
+  let markedTaxa = $state<string[]>([]);
+  let chart = $state<{ clearSelection: () => void } | null>(null);
+
+  /** Largest effect drawn; a taxon found in one group only has no finite odds ratio. */
+  const EFFECT_CAP = 10;
+  const volcano = $derived.by(() => {
+    if (!run) return null;
+    const label = run.ranks[0]?.results[volcanoMethod]?.effectLabel ?? 'Effect';
+    const cap = label === 'log odds ratio' ? EFFECT_CAP : Infinity;
+    const points = allRows.filter(r => r.rank === volcanoRank).flatMap(r => {
+      const c = r.cells[volcanoMethod];
+      if (!c || !Number.isFinite(c.qValue)) return [];
+      return [{ taxon: r.taxon, x: Math.max(-cap, Math.min(cap, c.effect)), y: -Math.log10(Math.max(c.qValue, 1e-300)), sig: c.sig, hover: `${r.taxon}<br>effect ${fmtEff(c.effect)} · q ${fmtP(c.qValue)}<br>${trend ? c.direction : `higher in ${c.direction}`}` }];
+    });
+    if (points.length === 0) return null;
+    const members = highlight ? new Set(highlight.taxa) : null;
+    const groupsOf: { name: string; color: string; pick: (p: typeof points[number]) => boolean; top?: boolean }[] = members
+      ? [{ name: 'other taxa', color: COLORS.outline, pick: p => !members.has(p.taxon) }, { name: highlight!.name, color: CATEGORICAL_PALETTE[1], pick: p => members.has(p.taxon), top: true }]
+      : [{ name: 'not significant', color: COLORS.outline, pick: p => !p.sig }, { name: 'q < 0.05', color: CATEGORICAL_PALETTE[0], pick: p => p.sig, top: true }];
+    const data = groupsOf.map(g => {
+      const ps = points.filter(g.pick);
+      return {
+        type: 'scatter', mode: 'markers', name: `${g.name} (${ps.length})`, x: ps.map(p => p.x), y: ps.map(p => p.y),
+        customdata: ps.map(p => p.taxon), text: ps.map(p => p.hover), hoverinfo: 'text',
+        marker: { color: g.color, size: g.top ? 7 : 5, opacity: g.top ? 0.9 : 0.55 }
+      } as unknown as Data;
+    });
+    const line = -Math.log10(0.05);
+    const layout = themedLayout({
+      margin: { l: 60, r: 20, t: 30, b: 50 }, showlegend: true, dragmode: 'select',
+      // Above the plot area, where it is in the way of neither the toolbar nor a marking.
+      legend: { orientation: 'h', x: 0, y: 1.02, xanchor: 'left', yanchor: 'bottom' },
+      xaxis: { title: { text: EFFECT_NAMES[label] ?? label }, zeroline: true },
+      yaxis: { title: { text: '−log₁₀ q' }, rangemode: 'tozero' },
+      shapes: [{ type: 'line', xref: 'paper', x0: 0, x1: 1, y0: line, y1: line, line: { color: COLORS.outline, width: 1, dash: 'dot' } }]
+    });
+    return { data, layout, n: points.length };
+  });
+
+  // Marked taxa belong to the points shown.
+  $effect(() => { void volcanoRank; void volcanoMethod; void activeContrast; markedTaxa = []; });
+
+  let naming = $state(false);
+  let setName = $state('');
+  let savedAs = $state('');
+  const replaces = $derived(store.taxonSets.some(s => s.name === setName.trim()));
+  function saveSet() {
+    const column = store.saveTaxonSet(setName, rankOfLabel.get(volcanoRank) ?? '', markedTaxa);
+    if (!column) return;
+    savedAs = setName.trim();
+    highlightChoice = store.taxonSets.find(s => s.name === savedAs)?.id ?? '';
+    naming = false;
+    setName = '';
+  }
+
+  /** Names of the taxon sets a taxon of the table is in. */
+  function setsOf(r: DARow): string {
+    const rank = rankOfLabel.get(r.rank) ?? '';
+    return store.taxonSets.filter(s => s.rank === rank && s.taxa.includes(r.taxon)).map(s => s.name).join(', ');
+  }
+  /** A function, as the table's columns are declared above. */
+  function anySets(): boolean { return store.taxonSets.some(s => [...rankOfLabel.values()].includes(s.rank)); }
 
   const inAll = (r: DARow) => r.nTested > 0 && r.nSig === r.nTested;
   const nAll = $derived(allRows.filter(inAll).length);
@@ -347,8 +428,57 @@
       </div>
     {/if}
 
+    {#if volcano}
+      <div class="sort-row flex-wrap" data-testid="volcano-controls">
+        <span class="sort-caption">Plot</span>
+        {#if run.ranks.length > 1}
+          <select class="contrast-select" value={volcanoRank} onchange={(e) => (rankChoice = e.currentTarget.value)} aria-label="Rank shown in the plot" data-testid="volcano-rank">
+            {#each run.ranks as rd (rd.rankLabel)}<option value={rd.rankLabel}>{rd.rankLabel}</option>{/each}
+          </select>
+        {/if}
+        {#if compare}
+          <select class="contrast-select" value={volcanoMethod} onchange={(e) => (methodChoice = Number(e.currentTarget.value))} aria-label="Method shown in the plot">
+            {#each run.methods as m, i (m)}<option value={i}>{DA_METHODS[m].label}</option>{/each}
+          </select>
+        {/if}
+        <select class="contrast-select" value={highlight?.id ?? ''} onchange={(e) => (highlightChoice = e.currentTarget.value)} aria-label="Colour of the points" data-testid="volcano-highlight">
+          <option value="">Colour: significance</option>
+          {#each rankSets as s (s.id)}<option value={s.id}>Colour: taxon set “{s.name}”</option>{/each}
+        </select>
+      </div>
+      <div data-testid="volcano">
+        <PlotlyChart bind:this={chart} data={volcano.data} layout={volcano.layout} height={340} class="w-full"
+          onSelect={(points) => { markedTaxa = points.filter((p): p is string => typeof p === 'string'); }} selected={markedTaxa} />
+      </div>
+      <p class="foot-note">
+        One point per taxon at the rank {volcanoRank}: effect against significance; taxa above the dotted line have q &lt; 0.05.
+        {#if omnibus}With all groups at once, the effect is each taxon's strongest pair.{/if}
+      </p>
+      <div class="marked no-print" data-testid="taxa-marked">
+        {#if markedTaxa.length === 0}
+          Mark taxa with the box or lasso tool in the plot's toolbar to save them as a taxon set.
+        {:else}
+          <strong>{markedTaxa.length} of {volcano.n} taxa marked.</strong>
+          {#if !naming}<button type="button" class="setup" onclick={() => { naming = true; savedAs = ''; }} data-testid="taxa-save-set">Save as taxon set…</button>{/if}
+          <button type="button" class="setup" onclick={() => { markedTaxa = []; chart?.clearSelection(); }}>Clear</button>
+        {/if}
+      </div>
+      {#if naming && markedTaxa.length > 0}
+        <form class="marked no-print" onsubmit={(e) => { e.preventDefault(); saveSet(); }}>
+          <!-- svelte-ignore a11y_autofocus -->
+          <input class="contrast-select !w-56" placeholder="Name of the set" bind:value={setName} autofocus aria-label="Name of the taxon set" data-testid="taxon-set-name" />
+          <button type="submit" class="setup" disabled={!setName.trim()} data-testid="taxon-set-save">{replaces ? 'Replace the set' : 'Save'}</button>
+          <button type="button" class="setup" onclick={() => (naming = false)}>Cancel</button>
+          {#if replaces}<span>A set of this name exists; its taxa are replaced.</span>{/if}
+        </form>
+      {/if}
+      {#if savedAs}
+        <p class="marked no-print" data-testid="taxon-set-saved">Saved as taxon set <strong>{savedAs}</strong>. It now colours this plot and has its own column in the table. Make a taxon filter from it under Edit Data.</p>
+      {/if}
+    {/if}
+
     {#if allRows.length > 0}
-      {#key compare}
+      {#key `${compare}|${anySets()}`}
         <TableView {columns} rows={allRows} rowKey={(r) => `${r.rank}\u0000${r.taxon}`}
           sort={compare ? { key: 'agree', dir: -1 } : { key: `q-${run.methods[0]}`, dir: 1 }} pageSize={topN} searchable searchPlaceholder="Search taxa…"
           noun="taxa" csvName={`differential-abundance_${run.groupBy}_shown`} maxHeight="36rem"
@@ -446,5 +576,7 @@
     border: 1px solid var(--md-sys-color-outline-variant);
     color: var(--md-sys-color-on-surface);
   }
+  .marked { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: baseline; font-size: 0.6875rem; color: var(--md-sys-color-on-surface-variant); }
+  .marked strong { color: var(--md-sys-color-on-surface); }
   .foot-note { font-size: 0.625rem; font-style: italic; color: var(--md-sys-color-on-surface-variant); line-height: 1.4; }
 </style>

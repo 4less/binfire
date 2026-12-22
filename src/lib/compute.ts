@@ -326,6 +326,35 @@ class ComputeService {
     this.onChange();
   }
 
+  /**
+   * New metadata in which only `changed` columns differ from before (sample sets): the workers get
+   * it, and only the results that name one of these columns are forgotten. Everything else stays.
+   */
+  updateSampleColumns(sampleData: SampleMetadata[], changed: string[]): void {
+    this.forgetColumns(changed);
+    if (this.data) this.data = { ...this.data, sampleData };
+    const ready = this.dataReady ?? Promise.resolve();
+    this.dataReady = ready.then(() => this.broadcast({ type: 'setSampleData', sampleData }));
+    this.onChange();
+  }
+
+  /** The same for the taxonomy table, in which only `changed` columns differ (taxon sets). */
+  updateTaxonomyColumns(taxonomy: PhyloseqData['taxonomy'], changed: string[]): void {
+    this.forgetColumns(changed);
+    if (this.data) this.data = { ...this.data, taxonomy };
+    const ready = this.dataReady ?? Promise.resolve();
+    this.dataReady = ready.then(() => this.broadcast({ type: 'setTaxonomy', taxonomy }));
+    this.onChange();
+  }
+
+  /** Forget the results whose request names one of the columns. */
+  private forgetColumns(changed: string[]): void {
+    const names = changed.map(c => JSON.stringify(c));
+    const touches = (key: string) => names.some(n => key.includes(n));
+    this.cache.forget(e => touches(e.key));
+    for (const key of [...this.distances.keys()]) if (touches(key)) this.distances.delete(key);
+  }
+
   /** Run the differential-abundance methods off the main thread; one result per method. */
   diff(viewSpec: ViewSpec, options: DAOptions): Promise<DifferentialAbundance[] | null> {
     return this.ask('slow', { type: 'diff', viewSpec, options });

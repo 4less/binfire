@@ -6,6 +6,7 @@
  * Tests that are independent of each other (one per variable, one per method)
  * are spread over the workers of `pool.ts`.
  */
+import { isSetColumn } from '../sampleSets.js';
 import type {
   AlphaDiversityResult, AlphaParams, AssociationsResult, BetaParams, DAMethod, DAOptions, DbrdaResult, DifferentialAbundance, DistanceMatrix, EnvfitResult, EnvfitRow,
   MetadataAssociation, NormalizationMethod, PairwiseComparison, PCoAResult, PermanovaResult, PhyloseqData,
@@ -162,7 +163,7 @@ export async function computeMetadataPermanova(dist: DistanceMatrix, sampleData:
   const names: string[] = [];
   const seen = new Set<string>();
   for (const rec of sampleData) {
-    for (const k of Object.keys(rec ?? {})) if (k !== 'sample_id' && !seen.has(k)) { seen.add(k); if (!opts.variables || opts.variables.includes(k) || opts.covariates?.includes(k)) names.push(k); }
+    for (const k of Object.keys(rec ?? {})) if (k !== 'sample_id' && !seen.has(k)) { seen.add(k); if (opts.variables ? opts.variables.includes(k) || opts.covariates?.includes(k) : !isSetColumn(k) || opts.covariates?.includes(k)) names.push(k); }
   }
   const column = new Map(names.map(v => [v, encode(Array.from({ length: n }, (_, i) => sampleData[i]?.[v]))]));
   const adjustFor = (variable: string) => (opts.covariates ?? []).filter(c => c !== variable && seen.has(c));
@@ -296,7 +297,7 @@ export async function computeEnvfit(pcoa: PCoAResult, sampleData: SampleMetadata
   for (let i = 0; i < m; i++) for (let a = 0; a < k; a++) scores[i * k + a] = pcoa.coordinates[i * pcoa.nAxes + a];
   const names: string[] = [];
   const seen = new Set<string>();
-  for (const s of samples) for (const key of Object.keys(sampleData[s] ?? {})) if (key !== 'sample_id' && !seen.has(key)) { seen.add(key); if (!only || only.includes(key)) names.push(key); }
+  for (const s of samples) for (const key of Object.keys(sampleData[s] ?? {})) if (key !== 'sample_id' && !seen.has(key)) { seen.add(key); if (only ? only.includes(key) : !isSetColumn(key)) names.push(key); }
 
   const fits = await withHeld({ scores }, ({ scores: held }) => Promise.all(names.map(async (variable, index) => {
     const v = encode(samples.map(s => sampleData[s]?.[variable]));
@@ -336,7 +337,7 @@ export async function computeAssociations(sampleData: SampleMetadata[], chosen: 
   const n = sampleData.length;
   const all: string[] = [];
   const seen = new Set<string>();
-  for (const rec of sampleData) for (const key of Object.keys(rec ?? {})) if (key !== 'sample_id' && !seen.has(key)) { seen.add(key); all.push(key); }
+  for (const rec of sampleData) for (const key of Object.keys(rec ?? {})) if (key !== 'sample_id' && !seen.has(key)) { seen.add(key); if (!isSetColumn(key)) all.push(key); }
   const wanted = chosen.length > 0 ? chosen.filter(c => seen.has(c)) : all;
 
   const variables: string[] = [], columns: Encoded[] = [];

@@ -6,6 +6,7 @@
   import TextBlockView from './TextBlockView.svelte';
   import PlotBlockView from './PlotBlockView.svelte';
   import { blockPlaces } from './sections.js';
+  import { chartsOfBlock, openPlotExport } from '$lib/plots/plotExport.svelte.js';
 
   interface Props {
     store: AppStore;
@@ -78,6 +79,14 @@
               class="toolbar-btn {openParams[block.id] ? '!text-primary !border-primary' : ''}"
               title="Parameters" aria-label="Parameters">
               <span class="material-symbols-outlined" style="font-size:16px">tune</span>
+            </button>
+          {/if}
+          {#if block.kind === 'plot'}
+            {@const charts = chartsOfBlock(block.id)}
+            <button onclick={() => openPlotExport(charts[0], charts)} disabled={charts.length === 0}
+              class="toolbar-btn disabled:opacity-40" data-testid="export-block"
+              title={charts.length === 0 ? 'Nothing to export: this block shows no plot' : 'Export plot as SVG, PDF, PNG or JPG…'} aria-label="Export plot">
+              <span class="material-symbols-outlined" style="font-size:16px">download</span>
             </button>
           {/if}
           <button onclick={() => duplicate(block.id)}

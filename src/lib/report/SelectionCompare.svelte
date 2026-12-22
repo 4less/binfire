@@ -7,6 +7,7 @@
   import { compareSelection, type SelectionDifference } from '$lib/groupDifferences.js';
   import { mainStats, loadMainStats } from '$lib/stats/main.svelte.js';
   import TableView, { type TableColumn } from './TableView.svelte';
+  import { store } from '$lib/store.svelte.js';
 
   interface Props {
     sampleData: SampleMetadata[];
@@ -31,6 +32,21 @@
   $effect(() => { if (compared && !tooFew) loadMainStats(); });
   const result = $derived(compared && mainStats.ready && !tooFew ? compareSelection(sampleData, sampleNames.map(s => selected.includes(s))) : null);
 
+  // ── Saving the marked samples as a named set ──
+  let naming = $state(false);
+  let setName = $state('');
+  /** Variable of the set saved last, to tell the user where to find it. */
+  let savedAs = $state('');
+  const replaces = $derived(store.sampleSets.some(s => s.name === setName.trim()));
+
+  function saveSet() {
+    const column = store.saveSampleSet(setName, selected);
+    if (!column) return;
+    savedAs = column;
+    naming = false;
+    setName = '';
+  }
+
   const fmtP = (v: unknown) => ((v as number) < 0.001 ? (v as number).toExponential(1) : (v as number).toFixed(3));
   const columns: TableColumn<SelectionDifference>[] = [
     { key: 'variable', label: 'Variable', type: 'text', value: r => r.variable },
@@ -54,8 +70,23 @@
     {:else}
       <button type="button" class="link" onclick={onCompare} data-testid="selection-compare">Which variables set them apart?</button>
     {/if}
+    {#if !naming}
+      <button type="button" class="link" onclick={() => { naming = true; savedAs = ''; }} data-testid="selection-save-set">Save as sample set…</button>
+    {/if}
     <button type="button" class="link" onclick={onClear}>Clear</button>
   </p>
+  {#if naming}
+    <form class="bar no-print" onsubmit={(e) => { e.preventDefault(); saveSet(); }}>
+      <!-- svelte-ignore a11y_autofocus -->
+      <input class="select-field !w-56" placeholder="Name of the set, e.g. high host reads" bind:value={setName} autofocus aria-label="Name of the sample set" data-testid="set-name" />
+      <button type="submit" class="link" disabled={!setName.trim()} data-testid="set-save">{replaces ? 'Replace the set' : 'Save'}</button>
+      <button type="button" class="link" onclick={() => (naming = false)}>Cancel</button>
+      {#if replaces}<span>A set of this name exists; its samples are replaced.</span>{/if}
+    </form>
+  {/if}
+  {#if savedAs}
+    <p class="no-print" data-testid="set-saved">Saved {selected.length} samples as <strong>{savedAs}</strong>. Choose it like any metadata variable, for example under “Color by” in another plot. Sets are listed and edited under Edit Data.</p>
+  {/if}
   {#if compared && !tooFew}
     {#if !result}
       <p>Loading…</p>

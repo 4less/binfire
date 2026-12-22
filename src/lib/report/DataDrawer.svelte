@@ -4,6 +4,8 @@
   import type { ColumnType } from '$lib/types.js';
   import { recodeTarget } from '$lib/recode.js';
   import { COLUMN_TYPE_LABELS } from '$lib/columnTypes.js';
+  import SetsEditor from './SetsEditor.svelte';
+  import { isSetColumn } from '$lib/sampleSets.js';
 
   interface Props {
     store: AppStore;
@@ -19,7 +21,8 @@
   const TYPES = Object.entries(COLUMN_TYPE_LABELS) as [ColumnType, string][];
   let columnSearch = $state('');
   const shownColumns = $derived(
-    store.columnInfo.filter(c => c.name.toLowerCase().includes(columnSearch.trim().toLowerCase()))
+    // A sample set is a variable too, but its type is fixed.
+    store.columnInfo.filter(c => !isSetColumn(c.name) && c.name.toLowerCase().includes(columnSearch.trim().toLowerCase()))
   );
 </script>
 
@@ -134,6 +137,8 @@
         {/if}
       </div>
     {/each}
+
+    <SetsEditor {store} />
   </div>
 </aside>
 

@@ -40,6 +40,7 @@ type InMsg =
   | { type: 'setData'; id: number; data: PhyloseqData }
   | { type: 'threads'; id: number; threads: number }
   | { type: 'setSampleData'; id: number; sampleData: SampleMetadata[] }
+  | { type: 'setTaxonomy'; id: number; taxonomy: PhyloseqData['taxonomy'] }
   | { type: 'distances'; id: number; viewSpec: ViewSpec; distanceMetric: BetaParams['distanceMetric']; normalization: BetaParams['normalization'] }
   | { type: 'pcoa'; id: number; viewSpec: ViewSpec; dist: DistanceMatrix; nAxes: number; covariates: string[] }
   | { type: 'permanova'; id: number; viewSpec: ViewSpec; dist: DistanceMatrix; covariates: string[]; variables?: string[] }
@@ -102,6 +103,14 @@ self.onmessage = async (e: MessageEvent<InMsg>) => {
   // Metadata-only update (value recodes): keep the abundance matrix, drop caches.
   if (msg.type === 'setSampleData') {
     if (dataset) dataset = { ...dataset, sampleData: msg.sampleData };
+    viewCache.clear();
+    post({ id: msg.id, ok: true });
+    return;
+  }
+
+  // Taxonomy-only update (taxon sets): the abundances stay.
+  if (msg.type === 'setTaxonomy') {
+    if (dataset) dataset = { ...dataset, taxonomy: msg.taxonomy };
     viewCache.clear();
     post({ id: msg.id, ok: true });
     return;

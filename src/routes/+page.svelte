@@ -10,6 +10,8 @@
   import { analysisView } from '$lib/report/analysisView.svelte.js';
   import SaveDialog from '$lib/report/SaveDialog.svelte';
   import SettingsDialog from '$lib/report/SettingsDialog.svelte';
+  import ExportPlotDialog from '$lib/plots/ExportPlotDialog.svelte';
+  import { plotExport, closePlotExport } from '$lib/plots/plotExport.svelte.js';
   import VariableSelectDialog from '$lib/report/VariableSelectDialog.svelte';
   import { variablePicker } from '$lib/report/variablePicker.svelte.js';
   import PdfDialog from '$lib/report/PdfDialog.svelte';
@@ -459,6 +461,11 @@
 
 {#if variablePicker.open}
   <VariableSelectDialog {store} />
+{/if}
+{#if plotExport.request}
+  {#key plotExport.request}
+    <ExportPlotDialog request={plotExport.request} onClose={closePlotExport} />
+  {/key}
 {/if}
 {#if settingsOpen}
   <SettingsDialog onClose={() => (settingsOpen = false)} />

@@ -17,6 +17,8 @@ import type {
   SampleFilter,
   TaxonFilter,
   VariableFilter,
+  SampleSet,
+  TaxonSet,
   SavedFilter,
   RankLevel,
   RunningTask,
@@ -33,6 +35,7 @@ import { visibleUnits } from './report/sections.js';
 import { ANALYSIS_KIND, needsAnalysis, analysisParams, describeAlpha, describeSettings, describeTaxaAnalysis, migrateBlocks, newAnalysis, type AnalysisChanges } from './analyses.js';
 import { applyRecodes, recodeSourceValues } from './recode.js';
 import { applyColumnTypes, type ColumnInfo } from './columnTypes.js';
+import { applySampleSets, applyTaxonSets, isSetColumn, setColumn } from './sampleSets.js';
 
 import { collapseToLeafTaxa } from './computations.js';
 import { compute, statKey, STOPPED, type StatRequest, type ViewSpec } from './compute.js';
@@ -112,6 +115,10 @@ export class AppStore {
   sampleFilters = $state<SampleFilter[]>([]);
   taxonFilters = $state<TaxonFilter[]>([]);
   variableFilters = $state<VariableFilter[]>([]);
+  /** Samples marked in a plot and named; each is the metadata variable `Set: <name>`. */
+  sampleSets = $state<SampleSet[]>([]);
+  /** Taxa of one rank under a name; each is the taxonomy column `Set: <name>` for taxon filters. */
+  taxonSets = $state<TaxonSet[]>([]);
   /** Metadata value remappings, applied to the dataset in order. */
   recodes = $state<ValueRecode[]>([]);
   /** Column types set by the user; columns not listed are inferred from their values. */
@@ -197,7 +204,8 @@ export class AppStore {
 
   /** Resolve a plot block's full computation input (params + filter definitions). */
   blockInput(block: PlotBlock): BlockInput {
-    const { analysis: id, ...own } = block.params;
+    // Marked samples are no input: they change no result and need no Apply.
+    const { analysis: id, selection: _marked, selectionCompared: _compared, ...own } = block.params;
     const analysis = this.getAnalysis(id);
     // Only the settings count, not which analysis they come from.
     // A variable filter is passed on as the variables it leaves, so that a changed filter changes the request.
@@ -665,7 +673,8 @@ export class AppStore {
 
   /** The loaded data with recodes applied, then every column converted to its type. */
   private workingData(raw: PhyloseqData): PhyloseqData {
-    const data = applyRecodes(raw, $state.snapshot(this.recodes) as ValueRecode[]);
+    const withSets = applyTaxonSets(raw, $state.snapshot(this.taxonSets) as TaxonSet[]);
+    const data = applySampleSets(applyRecodes(withSets, $state.snapshot(this.recodes) as ValueRecode[]), $state.snapshot(this.sampleSets) as SampleSet[]);
     const { sampleData, columns } = applyColumnTypes(data.sampleData, $state.snapshot(this.columnTypes));
     this.columnInfo = columns;
     return { ...data, sampleData };
@@ -684,6 +693,161 @@ export class AppStore {
     const next = this.workingData(this.rawData);
     this.phyloseqData = next;
     compute.setSampleData(next.sampleData);
+    if (this.taxonSets.length > 0) compute.updateTaxonomyColumns(next.taxonomy, []);
+  }
+
+  // ─── Sample sets ───────────────────────────────────────────────────────────
+
+  /** The dataset with the sets as they are now; only results that use one of `changed` are forgotten. */
+  private refreshSets(changed: string[], taxa = false) {
+    if (!this.rawData) return;
+    const next = this.workingData(this.rawData);
+    this.phyloseqData = next;
+    if (taxa) compute.updateTaxonomyColumns(next.taxonomy, changed);
+    else compute.updateSampleColumns(next.sampleData, changed);
+    // Differential abundance keeps its tables; those that used a changed set are marked as outdated.
+    this.daResults = Object.fromEntries(Object.entries(this.daResults).map(([id, run]) =>
+      [id, changed.some(c => JSON.stringify(run).includes(JSON.stringify(c).slice(1, -1))) ? { ...run, inputKey: '' } : run]));
+  }
+
+  /** Swap one name for another in everything that can refer to a set. */
+  private renameSetColumn(before: string, after: string) {
+    const swap = <T,>(v: T): T => JSON.parse(JSON.stringify(v).split(JSON.stringify(before)).join(JSON.stringify(after))) as T;
+    this.blocks = swap($state.snapshot(this.blocks) as ReportBlock[]);
+    this.analyses = swap($state.snapshot(this.analyses) as Analysis[]);
+    this.sampleFilters = swap($state.snapshot(this.sampleFilters) as SampleFilter[]);
+    this.taxonFilters = swap($state.snapshot(this.taxonFilters) as TaxonFilter[]);
+    this.variableFilters = swap($state.snapshot(this.variableFilters) as VariableFilter[]);
+  }
+
+  private setUsers(column: string): string[] {
+    const name = JSON.stringify(column);
+    const uses = (v: unknown) => JSON.stringify(v).includes(name);
+    return [
+      ...this.blocks.filter(uses).map(b => (b.kind === 'plot' ? b.title || 'a plot block' : 'a block')),
+      ...this.analyses.filter(uses).map(a => `analysis “${a.name}”`),
+      ...[...this.sampleFilters, ...this.taxonFilters].filter(uses).map(f => `filter “${f.name}”`)
+    ];
+  }
+
+  /** Save samples under a name; a set of that name is replaced. Returns the name of its variable. */
+  saveSampleSet(name: string, samples: string[]): string | null {
+    const clean = name.trim();
+    if (!clean || samples.length === 0) return null;
+    const old = this.sampleSets.find(s => s.name === clean);
+    const set: SampleSet = { id: old?.id ?? uid('s'), name: clean, samples: [...samples] };
+    this.sampleSets = old ? this.sampleSets.map(s => (s === old ? set : s)) : [...this.sampleSets, set];
+    this.refreshSets([setColumn(clean)]);
+    return setColumn(clean);
+  }
+
+  /** False when another set has the name already. */
+  renameSampleSet(id: string, name: string): boolean {
+    const clean = name.trim();
+    const set = this.sampleSets.find(s => s.id === id);
+    if (!set || !clean || clean === set.name) return !!set && !!clean;
+    if (this.sampleSets.some(s => s.name === clean)) return false;
+    const before = setColumn(set.name), after = setColumn(clean);
+    this.sampleSets = this.sampleSets.map(s => (s.id === id ? { ...s, name: clean } : s));
+    // What used the set under its old name keeps using it.
+    this.renameSetColumn(before, after);
+    this.refreshSets([before, after]);
+    return true;
+  }
+
+  /** New members for a set, e.g. from an edited list of names. */
+  setSampleSetMembers(id: string, samples: string[]) {
+    const set = this.sampleSets.find(s => s.id === id);
+    if (!set) return;
+    this.sampleSets = this.sampleSets.map(s => (s.id === id ? { ...s, samples: [...samples] } : s));
+    this.refreshSets([setColumn(set.name)]);
+  }
+
+  removeSampleSet(id: string) {
+    const set = this.sampleSets.find(s => s.id === id);
+    if (!set) return;
+    this.sampleSets = this.sampleSets.filter(s => s.id !== id);
+    this.refreshSets([setColumn(set.name)]);
+  }
+
+  /** Blocks, analyses and filters that use a set, by what they are; empty = safe to delete. */
+  sampleSetUsers(id: string): string[] {
+    const set = this.sampleSets.find(s => s.id === id);
+    return set ? this.setUsers(setColumn(set.name)) : [];
+  }
+
+  // ─── Taxon sets ────────────────────────────────────────────────────────────
+
+  /** Save taxa of one rank ('' = as loaded) under a name; a set of that name is replaced. */
+  saveTaxonSet(name: string, rank: string, taxa: string[]): string | null {
+    const clean = name.trim();
+    if (!clean || taxa.length === 0) return null;
+    const old = this.taxonSets.find(s => s.name === clean);
+    const set: TaxonSet = { id: old?.id ?? uid('t'), name: clean, rank, taxa: [...taxa] };
+    this.taxonSets = old ? this.taxonSets.map(s => (s === old ? set : s)) : [...this.taxonSets, set];
+    this.refreshSets([setColumn(clean)], true);
+    return setColumn(clean);
+  }
+
+  /** False when another taxon set has the name already. */
+  renameTaxonSet(id: string, name: string): boolean {
+    const clean = name.trim();
+    const set = this.taxonSets.find(s => s.id === id);
+    if (!set || !clean || clean === set.name) return !!set && !!clean;
+    if (this.taxonSets.some(s => s.name === clean)) return false;
+    const before = setColumn(set.name), after = setColumn(clean);
+    this.taxonSets = this.taxonSets.map(s => (s.id === id ? { ...s, name: clean } : s));
+    // Only taxon filters ask for a taxon set, and they keep the value they compare with.
+    const swap = (f: TaxonFilter): TaxonFilter => ({ ...f, conditions: f.conditions.map(c => (c.field === before ? { ...c, field: after, value: c.value === set.name ? clean : c.value } : c)) });
+    this.taxonFilters = ($state.snapshot(this.taxonFilters) as TaxonFilter[]).map(swap);
+    this.refreshSets([before, after], true);
+    return true;
+  }
+
+  setTaxonSetMembers(id: string, rank: string, taxa: string[]) {
+    const set = this.taxonSets.find(s => s.id === id);
+    if (!set) return;
+    this.taxonSets = this.taxonSets.map(s => (s.id === id ? { ...s, rank, taxa: [...taxa] } : s));
+    this.refreshSets([setColumn(set.name)], true);
+  }
+
+  removeTaxonSet(id: string) {
+    const set = this.taxonSets.find(s => s.id === id);
+    if (!set) return;
+    this.taxonSets = this.taxonSets.filter(s => s.id !== id);
+    this.refreshSets([setColumn(set.name)], true);
+  }
+
+  /** Taxon filters that ask for the set. */
+  taxonSetUsers(id: string): string[] {
+    const set = this.taxonSets.find(s => s.id === id);
+    if (!set) return [];
+    const column = setColumn(set.name);
+    return this.taxonFilters.filter(f => f.conditions.some(c => c.field === column)).map(f => `filter “${f.name}”`);
+  }
+
+  /** A taxon filter that keeps only the taxa of a set (or, `keep` false, all others); the same one when it exists. */
+  taxonFilterForSet(id: string, keep = true): string | null {
+    const set = this.taxonSets.find(s => s.id === id);
+    if (!set) return null;
+    const name = keep ? `Only ${set.name}` : `Without ${set.name}`;
+    const old = this.taxonFilters.find(f => f.name === name);
+    if (old) return old.id;
+    const f = { ...this.newFilter(name), conditions: [{ field: setColumn(set.name), op: keep ? 'eq' : 'neq', value: set.name }] } as TaxonFilter;
+    this.taxonFilters.push(f);
+    return f.id;
+  }
+
+  /** What a taxon filter can ask for: the ranks, and the taxon sets. */
+  get taxonFilterFields(): string[] {
+    return [...this.taxonomyRanks, ...this.taxonSets.map(s => setColumn(s.name))];
+  }
+
+  /** Names of the taxa at a rank ('' = as loaded), for checking a list of names. */
+  taxaAtRank(rank: string): Set<string> {
+    const data = this.phyloseqData;
+    if (!data) return new Set();
+    return new Set(rank ? data.taxonomy.map(r => String((r as Record<string, unknown>)[rank] ?? '')).filter(Boolean) : data.taxaNames);
   }
 
   addRecode(column = '') {
@@ -920,7 +1084,8 @@ export class AppStore {
     const f = this.getVariableFilter(id);
     if (!f) return null;
     const listed = new Set(f.variables);
-    return this.metadataColumns.filter(c => listed.has(c) === (f.mode === 'include'));
+    // A sample set is only looked at when the filter names it.
+    return this.metadataColumns.filter(c => (f.mode === 'include' ? listed.has(c) : !listed.has(c) && !isSetColumn(c)));
   }
 
   getSampleFilter(id: string | null | undefined): SampleFilter | null {
@@ -952,6 +1117,8 @@ export class AppStore {
     this.sampleFilters = [];
     this.taxonFilters = [];
     this.variableFilters = [];
+    this.sampleSets = [];
+    this.taxonSets = [];
     this.appliedInputs = {};
     this.tasks = [];
     this.daResults = {};
@@ -975,6 +1142,8 @@ export class AppStore {
       if (config.sampleFilters) this.sampleFilters = config.sampleFilters;
       if (config.taxonFilters) this.taxonFilters = config.taxonFilters;
       if (config.variableFilters) this.variableFilters = config.variableFilters;
+      if (config.sampleSets) this.sampleSets = config.sampleSets;
+      if (config.taxonSets) this.taxonSets = config.taxonSets;
       if (config.recodes) this.recodes = config.recodes;
       if (config.columnTypes) this.columnTypes = config.columnTypes;
       if (config.spacing) this.spacing = config.spacing;
@@ -996,6 +1165,8 @@ export class AppStore {
       sampleFilters: this.sampleFilters,
       taxonFilters: this.taxonFilters,
       variableFilters: this.variableFilters,
+      sampleSets: this.sampleSets,
+      taxonSets: this.taxonSets,
       recodes: this.recodes,
       columnTypes: this.columnTypes,
       spacing: this.spacing,
@@ -1051,6 +1222,8 @@ export class AppStore {
     this.adoptTitle(config.title);
     this.recodes = config.recodes ?? [];
     this.columnTypes = config.columnTypes ?? {};
+    this.sampleSets = config.sampleSets ?? [];
+    this.taxonSets = config.taxonSets ?? [];
     this.spacing = config.spacing ?? 'normal';
     this.pdf = { ...DEFAULT_PDF_OPTIONS, ...config.pdf };
     this.appliedInputs = {};

@@ -39,6 +39,8 @@
   const meta = $derived(PLOT_META[block.plotType]);
   /** What the block shows, e.g. "Beta Diversity · PCoA (2D)". */
   /** Keep the samples marked in the plot with the block, so that they are saved with the report. */
+  // Read from the block itself, not from its applied settings: a marking changes no result, so it
+  // must show at once also in a block that waits for Apply.
   const saveSelection = (samples: string[], compared: boolean) =>
     store.updatePlotParams(block.id, { selection: samples.length ? samples : undefined, selectionCompared: compared || undefined });
   const typeLabel = $derived(blockTypeLabel(block.plotType, block.params.betaView));
@@ -59,7 +61,8 @@
   const params = $derived(input.params);
 
   // Legend / toolbar placement for every chart in this block.
-  setPlotDisplayCtx(() => ({ legendPos: params.legendPos, modebarPos: params.modebarPos, style: params.style }));
+  setPlotDisplayCtx(() => ({ legendPos: params.legendPos, modebarPos: params.modebarPos, style: params.style, name: block.title || typeLabel, blockId: block.id,
+    exports: block.exports, onExport: (index, settings) => store.updateBlock(block.id, { exports: { ...block.exports, [index]: settings } }) }));
 
   /**
    * Whether this block should compute/render now. Manual blocks on a large
@@ -543,9 +546,9 @@
           {:else if block.plotType === 'custom' && loaded.features}
             <CustomPlot data={loaded.view} features={loaded.features} spec={customSpec} taxa={loaded.taxa} taxonScale={params.taxonScale ?? 'relative'}
               excludeAbsent={params.excludeAbsent ?? false} combine={params.combine}
-              selection={params.selection} compared={params.selectionCompared} onSelection={saveSelection} />
+              selection={block.params.selection} compared={block.params.selectionCompared} onSelection={saveSelection} />
           {:else if block.plotType === 'metadata-associations' && loaded.associations}
-            <MetadataAssociations result={loaded.associations} cutoff={params.cutoff ?? 0.7} />
+            <MetadataAssociations result={loaded.associations} cutoff={params.cutoff ?? 0.7} sampleData={loaded.view?.sampleData} notSignificant={params.notSignificant ?? 'show'} />
           {:else if block.plotType === 'alpha-diversity' && loaded.alpha}
             <AlphaDiversity results={loaded.alpha} params={alphaParams} phyloseqData={loaded.view} {facetBy} {freeY} />
           {:else if block.plotType === 'beta-diversity' && (loaded.ordination || betaView === 'drivers' || betaView === 'simper' || betaView === 'dbrda' || betaView === 'envfit')}
@@ -555,7 +558,7 @@
               params={betaParams} phyloseqData={loaded.view} {betaView}
               {dbrda} {envfit} {fitError} constraints={params.constrainBy ?? []} fitShow={params.fitShow}
               onFitShow={(v) => store.updatePlotParams(block.id, { fitShow: v })}
-              selection={params.selection} compared={params.selectionCompared} onSelection={saveSelection}
+              selection={block.params.selection} compared={block.params.selectionCompared} onSelection={saveSelection}
               {permanova} {permanovaBusy} {permanovaError} ellipses={params.ellipses ?? false} {facetBy} simper={runSimper} onColorBy={(v) => store.updatePlotParams(block.id, { groupBy: v })} />
           {/if}
         </ResizablePlot>

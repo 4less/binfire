@@ -68,7 +68,7 @@
       {:else}
         <div class="space-y-3">
           {#each store.taxonFilters as f (f.id)}
-            <FilterEditor filter={f} fields={store.taxonomyRanks} kept={keptTaxa(f)}
+            <FilterEditor filter={f} fields={store.taxonFilterFields} kept={keptTaxa(f)}
               onChange={(u) => store.updateTaxonFilter(f.id, u)}
               onRemove={() => store.removeTaxonFilter(f.id)} />
           {/each}

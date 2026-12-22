@@ -578,6 +578,8 @@ export interface PlotParams {
   variables?: string[];
   /** Metadata associations: variables at least this strongly related (0 to 1) form a group. */
   cutoff?: number;
+  /** Metadata associations: pairs with q ≥ 0.05 are drawn in grey, or left out of heatmap and table; unset = shown like the others. */
+  notSignificant?: 'grey' | 'remove';
   /** Beta diversity: variables whose fit (envfit) is drawn onto the PCoA as arrows and centroids. */
   fitShow?: string[];
   /** From the analysis: variables the dbRDA is constrained by. */
@@ -667,6 +669,20 @@ export interface TextBlock {
   collapsed?: boolean;
 }
 
+/** The settings of the export window, kept per plot so that the next export starts from them. */
+export interface PlotExportSettings {
+  name: string;
+  format: 'svg' | 'pdf' | 'png' | 'jpg';
+  width: number;
+  height: number;
+  scale: number;
+  /** Text size in percent. */
+  font: number;
+  light: boolean;
+  transparent: boolean;
+  margin: { l: number | null; r: number | null; t: number | null; b: number | null };
+}
+
 export interface PlotBlock {
   id: string;
   kind: 'plot';
@@ -675,6 +691,8 @@ export interface PlotBlock {
   /** Given by the user; shown before the name of the plot type. Empty = only the type. */
   title?: string;
   params: PlotParams;
+  /** How each plot of the block was last exported, by its position in the block. */
+  exports?: Record<number, PlotExportSettings>;
   /** Recompute live on every change (default). When false, only on a manual Apply. */
   autoApply?: boolean;
 }
@@ -742,6 +760,23 @@ export interface PdfOptions {
   pageNumbers: boolean;
 }
 
+/** Samples marked in a plot and saved under a name; see sampleSets.ts. */
+export interface SampleSet {
+  id: string;
+  name: string;
+  /** Names of the samples in the set. */
+  samples: string[];
+}
+
+/** Taxa of one rank saved under a name; see sampleSets.ts. */
+export interface TaxonSet {
+  id: string;
+  name: string;
+  /** Rank the names belong to; '' = the taxa as loaded (OTU / ASV). */
+  rank: string;
+  taxa: string[];
+}
+
 export interface ReportConfig {
   /** Name of the report: shown above it, and the base of the names of saved files. Missing in older reports. */
   title?: string;
@@ -751,6 +786,8 @@ export interface ReportConfig {
   sampleFilters: SampleFilter[];
   taxonFilters: TaxonFilter[];
   variableFilters?: VariableFilter[];
+  sampleSets?: SampleSet[];
+  taxonSets?: TaxonSet[];
   /** Metadata value remappings, applied to the dataset in order. */
   recodes?: ValueRecode[];
   /** Column types set by the user, by column name; all other columns are inferred. */

@@ -8,7 +8,7 @@
  */
 import { getContext, setContext } from 'svelte';
 import type { Layout, Config, Data } from 'plotly.js';
-import type { LegendPos, ModebarPos, PlotStyle } from '../types.js';
+import type { LegendPos, ModebarPos, PlotExportSettings, PlotStyle } from '../types.js';
 import { CATEGORICAL_PALETTE, PALETTES } from '../plotTheme.js';
 
 export interface PlotDisplay {
@@ -18,6 +18,13 @@ export interface PlotDisplay {
   modebarPos?: ModebarPos;
   /** Appearance overrides; undefined = none. */
   style?: PlotStyle;
+  /** What the block is called, used as the file name of an exported plot. */
+  name?: string;
+  /** The block the chart is in, so that the block's export button finds it. */
+  blockId?: string;
+  /** How the block's plots were last exported, and where a new export is noted. */
+  exports?: Record<number, PlotExportSettings>;
+  onExport?: (index: number, settings: PlotExportSettings) => void;
 }
 
 const PLOT_DISPLAY = Symbol('plot-display');

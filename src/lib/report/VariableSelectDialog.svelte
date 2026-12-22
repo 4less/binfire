@@ -132,6 +132,19 @@
   }
   const visible = (c: string) => c.toLowerCase().includes(search.trim().toLowerCase());
 
+  /** Tick or untick every variable, or with a search only those it shows. Variables that cannot be analysed are never ticked. */
+  function setAll(on: boolean) {
+    const unusable = new Set(sections.unusable.map(u => u.variable));
+    const next = new Set(selected);
+    for (const c of columns.filter(visible)) {
+      if (!on) next.delete(c);
+      else if (!unusable.has(c)) next.add(c);
+    }
+    selected = next;
+    touched = true;
+  }
+  const searching = $derived(search.trim() !== '');
+
   onMount(() => {
     dialog.showModal();
   });
@@ -200,7 +213,9 @@
 
     <footer>
       <span class="hint" data-testid="picker-count">{selected.size} of {columns.length} variables selected</span>
-      <button type="button" class="link" onclick={suggest}>{result ? 'Reset to suggestion' : 'Select all'}</button>
+      <button type="button" class="link" onclick={() => setAll(true)} data-testid="picker-all">{searching ? 'Select all shown' : 'Select all'}</button>
+      <button type="button" class="link" onclick={() => setAll(false)} data-testid="picker-none">{searching ? 'Unselect all shown' : 'Unselect all'}</button>
+      {#if result}<button type="button" class="link" onclick={suggest}>Reset to suggestion</button>{/if}
       <span class="grow"></span>
       <button type="button" class="btn-ghost text-xs" onclick={() => dialog.close()}>Cancel</button>
       <button type="submit" class="btn-primary text-xs py-1.5 px-4" disabled={selected.size === 0}>{existing ? 'Save filter' : 'Create filter'}</button>

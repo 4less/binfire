@@ -1,5 +1,7 @@
-dev:
-    npm run dev
+# Development server on an IP address, as "localhost" is often taken by another program.
+# Another address:  just dev 192.168.1.20
+dev host="127.0.0.1":
+    npm run dev -- --host {{host}}
 
 # Rebuild the statistics library for the browser (needs Rust with the wasm32-unknown-unknown target).
 wasm:
